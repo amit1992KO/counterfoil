@@ -1,0 +1,427 @@
+"""Private, external session state. Project status remains in its existing home."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shlex
+import tempfile
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+
+def codex_session_id(path: Path, project: Path) -> str | None:
+    """Read the native identity only from an already launch-linked log header."""
+    if (
+        not path.is_absolute()
+        or ".." in path.parts
+        or path.suffix != ".jsonl"
+        or any(p.is_symlink() for p in (path, *path.parents) if str(p) not in {"/tmp", "/var"})
+    ):
+        return None
+    try:
+        with path.open("rb") as handle:
+            row = json.loads(handle.readline(2_000_000))
+        payload = row.get("payload", {})
+        if (
+            row.get("type") == "session_meta"
+            and isinstance(payload, dict)
+            and isinstance(payload.get("cwd"), str)
+            and Path(payload["cwd"]).resolve() == project.resolve()
+            and isinstance(payload.get("id"), str)
+            and 0 < len(payload["id"]) <= 500
+        ):
+            return payload["id"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def launch_source_binding(source: dict, receipt: dict, project: Path) -> dict:
+    """Copy a historical launch association without consulting current selection."""
+    native_id = receipt.get("provider_session_id")
+    if (
+        not native_id
+        and source["provider"] == "codex"
+        and receipt.get("log_path") == source["path"]
+        and receipt.get("observation") == "native-log-linked-by-unique-prompt"
+    ):
+        native_id = codex_session_id(Path(source["path"]), project)
+    return {
+        **source,
+        "work_ref": receipt.get("work_ref"),
+        "run_id": receipt["id"],  # Historical saved-source alias, not a native ID.
+        "launch_id": receipt["id"],
+        "provider_session_id": native_id,
+    }
+
+
+BASE_METHOD_2_0 = {
+    "WS00": (
+        "Preserve information identity, source versions and exclusions. "
+        "Distinguish direct observation, reported assertions, computation and "
+        "inference. Bind material claims to inspectable evidence and its "
+        "permitted use."
+    ),
+    "WS01": (
+        "State the intended outcome, beneficiary, interpretation, alternatives, "
+        "scope and acceptance. Respect the project's existing owners, lane "
+        "contracts and approval boundaries; keep readiness, approval and "
+        "execution separate."
+    ),
+    "WS02": (
+        "Investigate consequential uncertainty. Record what alternatives an "
+        "inquiry distinguishes, necessary support and the stopping condition. "
+        "Assess independence, counterevidence, causal limits and unresolved "
+        "questions."
+    ),
+    "WS03": (
+        "Compare dated evidence and measurement definitions. Separate observation "
+        "time from world time. Classify world, visibility, measurement or "
+        "interpretation change only when supported; preserve the previous claim "
+        "and its grounds."
+    ),
+    "WS04": (
+        "Resume through authoritative project pointers and handoffs. Recheck "
+        "material source versions and freshness, reopen affected conclusions, "
+        "preserve failed reads and omissions, and trace actual worker identities."
+    ),
+    "WS05": (
+        "Record learning as a scoped candidate with mechanism, supporting "
+        "incidents and counterexamples. Use the project's existing review and "
+        "promotion workflow. Assess structural fit before consequential reuse; "
+        "narrow or retire failed learning."
+    ),
+}
+
+
+METHOD_ADDITIONS = {
+    "WS00": (
+        " Use astra check for explicit structural findings; retain exact "
+        "deciding evidence and source pins. Required evidence cannot be "
+        "silently removed to fit a transport budget: use a lossless "
+        "representation, an explicitly revised contract or budget, or "
+        "stop."
+    ),
+    "WS01": (
+        " Select explicit work, lane and worker references. Run astra "
+        "check, correct findings at their named owners, then request an "
+        "explicit digest-bound astra review; a clean structural check is "
+        "not semantic acceptance."
+    ),
+    "WS02": (
+        " Reconcile required capabilities against actual loads. Compare "
+        "distinct control and treatment inputs, and require the baseline "
+        "to precede the event. Missing or partial observations remain "
+        "review questions."
+    ),
+    "WS03": (
+        " Partition connector accounting by connector, account, billing "
+        "period and lane; distinguish free calls, billed calls and unknown"
+        " coverage before making quota claims."
+    ),
+    "WS04": (
+        " Preview an exact astra handoff envelope, including metadata and "
+        "omissions, before packing. Use only a fresh assessment with an "
+        "explicit accepted or qualified review and preserve its limits. "
+        "Checks run on explicit requests, not automatically on every "
+        "native tool use."
+    ),
+    "WS05": (
+        " Preserve correction, owner update, review, application and "
+        "outcome as separate evidence. Citing or discussing an unpromoted "
+        "candidate is neither proven reuse nor a promotion violation; "
+        "applying it requires the existing owner's promotion and "
+        "structural-fit rules."
+    ),
+}
+DEFAULT_METHOD = {key: value + METHOD_ADDITIONS[key] for key, value in BASE_METHOD_2_0.items()}
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def state_root(value: str | Path | None = None) -> Path:
+    return (
+        Path(value or os.environ.get("ASTRA_STATE_DIR", "~/.local/state/astra"))
+        .expanduser()
+        .resolve()
+    )
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(prefix=".write-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+class Store:
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+
+    def directory(self, session_id: str) -> Path:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", session_id):
+            raise ValueError("Invalid session ID")
+        return self.root / "sessions" / session_id
+
+    def read(self, session_id: str) -> dict:
+        return json.loads((self.directory(session_id) / "session.json").read_text())
+
+    def create(
+        self,
+        project: Path,
+        purpose: str = "",
+        sources: list[dict] | None = None,
+        *,
+        project_bound: bool = False,
+    ) -> dict:
+        project = project.expanduser().resolve(strict=True)
+        if not project.is_dir():
+            raise ValueError("Project must be a directory")
+        if self.root.is_relative_to(project):
+            raise ValueError("Astra state must be outside the project; select --state-dir")
+        session_id = datetime.now(UTC).strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
+        created_at = now()
+        value = {
+            "id": session_id,
+            "project": str(project),
+            "purpose": purpose[:4000],
+            "work_ref": None,
+            "lane_ref": None,
+            "worker_ref": None,
+            "created_at": created_at,
+            "method_revision": 1,
+            "method": dict(DEFAULT_METHOD),
+            "sources": sources or [],
+            "revisions": [
+                {
+                    "revision": 1,
+                    "at": created_at,
+                    "reason": "Session created",
+                    "method": dict(DEFAULT_METHOD),
+                }
+            ],
+            "launches": [],
+            "source_versions": {},
+            "source_changes": [],
+        }
+        if project_bound:
+            from .project import project_context
+
+            value.update(project_context(project))
+            value["revisions"] = []
+        atomic_json(self.directory(session_id) / "session.json", value)
+        return value
+
+    def for_launch(self, session_id: str) -> dict:
+        """Resolve project policy at launch; a session draft never overrides it."""
+        value = self.read(session_id)
+        if value.get("method_source") == "project":
+            from .project import project_context
+
+            context = project_context(Path(value["project"]))
+            if context["project_id"] != value["project_id"]:
+                raise ValueError("Project identity changed; select the intended project again")
+            value.update(context)
+        return value
+
+    def project_session(self, project: Path, purpose: str = "") -> dict:
+        """Reuse only a session bound to this exact canonical checkout and identity."""
+        from .project import project_context
+
+        project = project.expanduser().resolve(strict=True)
+        context = project_context(project)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(
+            self.root / ".project-sessions.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for entry in self.sessions():
+                if entry["project"] != str(project):
+                    continue
+                value = self.read(entry["id"])
+                if (
+                    value.get("project_id") == context["project_id"]
+                    and value.get("method_source") == "project"
+                ):
+                    return self.for_launch(value["id"])
+            return self.create(project, purpose, project_bound=True)
+
+    def update(self, session_id: str, change: Callable[[dict], Any]) -> Any:
+        folder = self.directory(session_id)
+        if not (folder / "session.json").is_file():
+            raise FileNotFoundError("Session does not exist")
+        fd = os.open(folder / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            value = self.read(session_id)
+            result = change(value)
+            atomic_json(folder / "session.json", value)
+            return result
+
+    def sessions(self) -> list[dict]:
+        result = []
+        for path in (self.root / "sessions").glob("*/session.json"):
+            try:
+                value = self.read(path.parent.name)
+                result.append(
+                    {
+                        key: value[key]
+                        for key in ("id", "project", "purpose", "created_at", "method_revision")
+                    }
+                )
+            except (OSError, ValueError, KeyError):
+                continue
+        return sorted(result, key=lambda item: item["created_at"], reverse=True)
+
+    def revise(self, session_id: str, expected: int, method: dict, reason: str) -> dict:
+        if type(expected) is not int:
+            raise ValueError("expected_revision must be an integer")
+        if not isinstance(method, dict) or set(method) != set(DEFAULT_METHOD):
+            raise ValueError("Provide all six WS00–WS05 instructions")
+        if any(
+            not isinstance(v, str) or not v.strip() or len(v) > 8000 for v in method.values()
+        ):
+            raise ValueError("Each workstream needs 1–8000 characters")
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 2000:
+            raise ValueError("Provide a change reason of 1–2000 characters")
+
+        if self.read(session_id).get("method_source") == "project":
+
+            def draft(value: dict) -> dict:
+                current = self.for_launch(session_id)
+                if current["method_revision"] != expected or value.get("method_draft"):
+                    raise RevisionConflict(
+                        "Project changed or a draft exists. "
+                        "Apply or discard the saved draft first."
+                    )
+                value["method_draft"] = {
+                    "expected_revision": expected,
+                    "expected_digest": current["method_digest"],
+                    "method": dict(method),
+                    "reason": reason.strip(),
+                    "at": now(),
+                }
+                return {
+                    "draft": True,
+                    "revision": expected,
+                    "method": dict(method),
+                    "apply_command": f"astra --state-dir {shlex.quote(str(self.root))} "
+                    f"method apply --session {session_id} "
+                    f"--expected-revision {expected}",
+                }
+
+            return self.update(session_id, draft)
+
+        def change(value: dict) -> dict:
+            if value["method_revision"] != expected:
+                raise RevisionConflict(
+                    "Method changed since you opened it. Reload before saving."
+                )
+            revision = expected + 1
+            value["method_revision"] = revision
+            value["method"] = dict(method)
+            value["revisions"].append(
+                {
+                    "revision": revision,
+                    "at": now(),
+                    "reason": reason.strip(),
+                    "method": dict(method),
+                }
+            )
+            return {"revision": revision, "method": dict(method)}
+
+        return self.update(session_id, change)
+
+    def select_work(
+        self,
+        session_id: str,
+        work_ref: str | None,
+        *,
+        lane: str | None = None,
+        worker: str | None = None,
+    ) -> dict:
+        from .assessment import inspect_work
+
+        session = self.for_launch(session_id)
+        if session.get("method_source") != "project":
+            raise ValueError("Work selection requires a project-bound session")
+        for value in (lane, worker):
+            if value is not None and (
+                not isinstance(value, str) or not value.strip() or len(value) > 500
+            ):
+                raise ValueError("Lane and worker references need 1–500 characters")
+        if work_ref is not None:
+            inspect_work(Path(session["project"]), work_ref, sources=[])
+        association = {
+            "work_ref": work_ref,
+            "lane_ref": lane if work_ref else None,
+            "worker_ref": worker if work_ref else None,
+        }
+
+        def change(value: dict) -> dict:
+            if value.get("project_id") != session["project_id"]:
+                raise ValueError("Session project identity changed")
+            value.update(association)
+            return {
+                "session_id": session_id,
+                "project_id": session["project_id"],
+                **association,
+            }
+
+        return self.update(session_id, change)
+
+    def add_source(
+        self, session_id: str, provider: str, path: Path, *, launch_id: str | None = None
+    ) -> None:
+        if provider not in ("claude", "codex"):
+            raise ValueError("Provider must be claude or codex")
+        source = {"provider": provider, "path": str(path.expanduser().resolve())}
+        if path.suffix not in (".jsonl", ".output"):
+            raise ValueError("Source must be a provider .jsonl or .output log")
+
+        def change(value: dict) -> None:
+            # Existing source associations never change when work selection changes.
+            if any(
+                item["provider"] == provider and item["path"] == source["path"]
+                for item in value["sources"]
+            ):
+                return
+            associated = dict(source)
+            if launch_id is not None:
+                receipt = next(
+                    (
+                        item
+                        for item in value["launches"]
+                        if item["id"] == launch_id and item["provider"] == provider
+                    ),
+                    None,
+                )
+                if receipt is None:
+                    raise ValueError("Native source requires a matching saved launch receipt")
+                associated = launch_source_binding(source, receipt, Path(value["project"]))
+            else:
+                associated.update(work_ref=None, run_id=None)
+            value["sources"].append(associated)
+
+        self.update(session_id, change)
+
+
+class RevisionConflict(ValueError):
+    pass

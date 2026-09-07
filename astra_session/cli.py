@@ -1,0 +1,523 @@
+"""Installed Astra session shell: enter first, select a provider afterwards."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+from . import __version__
+from .launch import launch
+from .providers import provider_names
+from .store import Store, state_root
+
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def base_command(store: Store) -> list[str]:
+    return [
+        sys.executable,
+        str(Path(__file__).with_name("run.py")),
+        "--state-dir",
+        str(store.root),
+    ]
+
+
+def server_info(store: Store, session_id: str) -> dict | None:
+    try:
+        info = json.loads((store.directory(session_id) / "server.json").read_text())
+        port = info["port"]
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/health", headers={"X-Astra-Token": info["token"]}
+        )
+        # No proxy environment may forward local session credentials elsewhere.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+            request, timeout=1
+        ) as response:
+            health = json.load(response)
+        if not isinstance(health, dict):
+            return None
+        return (
+            {**info, "app_version": health.get("app_version")}
+            if health.get("session") == session_id
+            else None
+        )
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ensure_server(store: Store, session_id: str) -> dict:
+    store.read(session_id)
+    folder = store.directory(session_id)
+    fd = os.open(folder / ".server-start.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if info := server_info(store, session_id):
+            if info.get("app_version") == __version__:
+                return info
+            # Only replace a positively identified older inspector, never a PID
+            # or a native worker. Missing version is the original health schema.
+            version = info.get("app_version")
+            try:
+                outdated = version is None or (
+                    len(version.split(".")) == 3
+                    and tuple(int(v) for v in version.split("."))
+                    < tuple(int(v) for v in __version__.split("."))
+                )
+            except (AttributeError, ValueError, TypeError):
+                outdated = False
+            if not outdated:
+                raise RuntimeError(
+                    "Inspector version is newer or unknown; "
+                    "use the matching installed Astra version"
+                )
+            _stop_server(store, session_id, info)
+        with (folder / "server.log").open("ab") as output:
+            process = subprocess.Popen(
+                base_command(store) + ["serve", session_id],
+                cwd=PACKAGE_ROOT,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=output,
+                start_new_session=True,
+            )
+        for _ in range(80):
+            if (info := server_info(store, session_id)) and info.get(
+                "app_version"
+            ) == __version__:
+                return info
+            if process.poll() is not None:
+                raise RuntimeError(f"Inspector did not start; see {folder / 'server.log'}")
+            time.sleep(0.1)
+        raise RuntimeError(f"Inspector did not become ready; see {folder / 'server.log'}")
+
+
+def inspect_session(store: Store, session_id: str, browser: bool = True) -> str:
+    info = ensure_server(store, session_id)
+    url = f"http://127.0.0.1:{info['port']}/#token={info['token']}"
+    if browser:
+        webbrowser.open(url)
+    return url
+
+
+def stop_inspector(store: Store, session_id: str) -> None:
+    info = server_info(store, session_id)
+    if not info:
+        print("Inspector is not running. Session state is preserved.")
+        return
+    _stop_server(store, session_id, info)
+    print("Inspector stopped. Native workers and session state are preserved.")
+
+
+def _stop_server(store: Store, session_id: str, info: dict) -> None:
+    """Use the original authenticated stop contract, including old servers."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{info['port']}/api/stop",
+        data=b"{}",
+        headers={"X-Astra-Token": info["token"], "Content-Type": "application/json"},
+    )
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+        request, timeout=3
+    ) as response:
+        json.load(response)
+    for _ in range(40):
+        current = server_info(store, session_id)
+        if current is None or current["token"] != info["token"]:
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Inspector acknowledged stop but shutdown is not yet confirmed")
+
+
+def select_session(store: Store, session_id: str | None) -> str:
+    if session_id:
+        store.read(session_id)
+        return session_id
+    sessions = store.sessions()
+    if not sessions:
+        raise ValueError("No sessions yet. Run astra open /path/to/project")
+    if len(sessions) > 1:
+        raise ValueError("Select a session ID from astra sessions")
+    return sessions[0]["id"]
+
+
+def print_status(store: Store, session_id: str, view: str = "status") -> None:
+    from .app import Inspector
+
+    data = Inspector(store, session_id).state()
+    session = data["session"]
+    print(f"Astra {session_id} · revision {session['method_revision']}\n{session['project']}")
+    if view in ("status", "lanes"):
+        for lane in data.get("lanes", []):
+            print(
+                f"  {lane['id']:<14} {lane.get('status', 'unknown'):<22} "
+                f"worker: {lane.get('worker_status', 'unobserved')}"
+            )
+    if view in ("status", "ws"):
+        for workstream in data.get("workstreams", []):
+            print(
+                f"  {workstream['id']} {workstream['name']}: "
+                f"{len(workstream.get('items', []))} evidence items; "
+                f"{len(workstream.get('gaps', []))} gaps"
+            )
+    if view == "events":
+        for event in data.get("events", [])[-25:]:
+            print(
+                f"  {event.get('time', '?')} [{event.get('lane', '?')}] "
+                f"{event.get('label', event.get('kind', '?'))}"
+            )
+    for error in data.get("errors", [])[:8]:
+        print(f"  observation issue: {error}")
+    print("Inspect with 'inspect'; evidence counts do not establish acceptance.")
+
+
+def terminal_command(store: Store, session_id: str, terminal: str) -> list[str]:
+    session = store.read(session_id)
+    command = base_command(store) + ["resume", session_id]
+    if terminal == "tmux":
+        executable = shutil.which("tmux")
+        if not executable:
+            raise ValueError("tmux is not installed")
+        return [
+            executable,
+            "new-session",
+            "-A",
+            "-s",
+            f"astra-{session_id}",
+            "-c",
+            session["project"],
+            *command,
+        ]
+    if terminal == "cmux":
+        executable = shutil.which("cmux")
+        if not executable:
+            raise ValueError("cmux is not installed")
+        return [
+            executable,
+            "new-workspace",
+            "--name",
+            f"Astra {session_id}",
+            "--cwd",
+            session["project"],
+            "--command",
+            shlex.join(command),
+        ]
+    return command
+
+
+HELP = """Astra owns this session. Choose a model only when you are ready.
+  claude [native options]    Start interactive Claude with this method revision
+  codex [native options]     Start interactive Codex with this method revision
+  gemini [native options]    Start interactive Gemini with this project's method
+  work list|select REF|clear Select work for subsequent launches (--lane/--worker)
+  check [--work REF]         Assess evidence; --read-only or --input-template available
+  review [--work REF]        Inspect; explicit verdict/reviewer/rationale/digest saves
+  handoff preview|pack|verify Exact review-bound envelopes; pack requires --output
+  method show|upgrade        Inspect or preview upgrade; --apply requires version pins
+  inspect                   Open the live workstream/process inspector
+  status | lanes | ws        Read current evidence coverage
+  events                    Read recent observable process events
+  sources                   Show explicitly connected provider logs
+  source PROVIDER PATH      Connect a Claude/Codex log to this session
+  discover                  List matching project logs; choose one with source
+  sessions                  List durable Astra sessions
+  detach | exit             Leave the shell; keep observation/session state
+  help                      Show commands
+In tmux, Ctrl-B D detaches the terminal while a provider continues running.
+"""
+
+
+def shell(store: Store, session_id: str) -> int:
+    session = store.for_launch(session_id)
+    info = ensure_server(store, session_id)
+    print(f"\nASTRA {__version__}  /  session {session_id}")
+    print(
+        f"Project: {session['project']}\nInspector: http://127.0.0.1:{info['port']} "
+        "(use inspect to authorize a tab)"
+    )
+    print(HELP)
+    try:
+        import readline  # noqa: F401 -- enables native line editing, no disk history
+    except ImportError:
+        pass
+    while True:
+        try:
+            try:
+                current = store.for_launch(session_id)
+            except ValueError as exc:
+                # Keep a recovery prompt available after a failed policy upgrade.
+                # Provider launch still independently requires fresh project context.
+                print(f"Astra policy unavailable: {exc}", file=sys.stderr)
+                current = store.read(session_id)
+            revision = current["method_revision"]
+            parts = shlex.split(input(f"astra:{session_id[-10:]} r{revision}> "))
+            if not parts:
+                continue
+            command, *rest = parts
+            if command in ("exit", "detach", "quit"):
+                return 0
+            if command in provider_names(current):
+                code = launch(store, session_id, command, rest)
+                print(f"{command} exited with code {code}. Returned to Astra.")
+            elif command in {"work", "check", "review", "handoff", "method"}:
+                try:
+                    args = parser().parse_args(parts)
+                except SystemExit:
+                    continue  # argparse help/errors must not terminate a resumed shell.
+                if command == "method":
+                    from .project_cli import dispatch
+
+                    dispatch(args, store, project=Path(current["project"]))
+                else:
+                    from .review_cli import dispatch
+
+                    dispatch(args, store, Path(current["project"]), session_id)
+            elif command in ("help", "?"):
+                print(HELP)
+            elif command == "inspect":
+                inspect_session(store, session_id)
+            elif command in ("status", "lanes", "ws", "events"):
+                print_status(store, session_id, command)
+            elif command == "sessions":
+                print_sessions(store)
+            elif command == "sources":
+                for source in store.read(session_id)["sources"]:
+                    print(f"  {source['provider']}: {source['path']}")
+            elif command == "source" and len(rest) == 2:
+                store.add_source(session_id, rest[0], Path(rest[1]))
+                print(
+                    "Log connected. The next observation will inspect "
+                    "available visible evidence."
+                )
+            elif command == "discover":
+                from .observer import discover_sources
+
+                for source in discover_sources(Path(session["project"])):
+                    print(f"source {source['provider']} {shlex.quote(source['path'])}")
+                print("Discovery is project matching; it does not prove worker identity.")
+            else:
+                print("Unknown command. Type help.")
+        except EOFError:
+            print("\nDetached. Resume with astra resume " + session_id)
+            return 0
+        except KeyboardInterrupt:
+            print("\nType detach to leave Astra.")
+        except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+            print(f"Astra: {exc}", file=sys.stderr)
+
+
+def print_sessions(store: Store) -> None:
+    for session in store.sessions():
+        print(
+            f"{session['id']}  r{session['method_revision']}  "
+            f"{session['project']}  {session['purpose']}"
+        )
+
+
+def welcome(store: Store) -> int:
+    """Start safely even when the terminal opens in the user's home directory."""
+    sessions = store.sessions()
+    print(f"\nASTRA {__version__} — choose a session before opening a model")
+    for index, session in enumerate(sessions, 1):
+        print(f"  {index}. {session['id']}  {session['project']}")
+    print("Enter a number, session ID, or project directory. Type exit to leave.")
+    while True:
+        try:
+            choice = input("astra> ").strip()
+            if choice in ("exit", "quit"):
+                return 0
+            if choice.isdigit() and 1 <= int(choice) <= len(sessions):
+                return shell(store, sessions[int(choice) - 1]["id"])
+            if choice in {session["id"] for session in sessions}:
+                return shell(store, choice)
+            if choice:
+                project = Path(choice).expanduser()
+                if project.is_dir():
+                    from .project_cli import enter
+
+                    return enter(store, project.resolve())
+            print("Choose a listed session or enter an existing project directory.")
+        except (EOFError, KeyboardInterrupt):
+            print("\nAstra closed. Saved sessions are preserved.")
+            return 0
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"Astra: {exc}", file=sys.stderr)
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="astra",
+        description="Persistent model-agnostic session shell and live WS00–WS05 inspector",
+    )
+    root.add_argument("--version", action="version", version=f"Astra {__version__}")
+    root.add_argument(
+        "--state-dir", help="External private state directory (default ~/.local/state/astra)"
+    )
+    commands = root.add_subparsers(dest="command")
+    create = commands.add_parser(
+        "open", help="Create an Astra session before opening any model"
+    )
+    create.add_argument("project", nargs="?", default=".")
+    create.add_argument("--purpose", default="")
+    create.add_argument("--terminal", choices=("current", "tmux", "cmux"), default="current")
+    create.add_argument("--source", help="Explicit provider log to observe")
+    create.add_argument("--provider", choices=("claude", "codex"))
+    create.add_argument("--no-shell", action="store_true", help="Create only, print session ID")
+    create.add_argument(
+        "--web", action="store_true", help="Open the inspector as the shell starts"
+    )
+    resume = commands.add_parser("resume", help="Return to an Astra session")
+    resume.add_argument("session", nargs="?")
+    resume.add_argument("--terminal", choices=("current", "tmux", "cmux"), default="current")
+    commands.add_parser("sessions", help="List saved sessions")
+    for name in ("status", "inspect", "serve", "stop-inspector"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("session", nargs="?")
+        if name == "inspect":
+            cmd.add_argument(
+                "--url",
+                action="store_true",
+                help="Print authorized local URL instead of opening browser",
+            )
+        if name == "serve":
+            cmd.add_argument("--port", type=int, default=0)
+    attach = commands.add_parser(
+        "attach", help="Start a native model in an existing Astra session"
+    )
+    attach.add_argument("session")
+    attach.add_argument("provider", help="claude, codex, gemini or a project adapter name")
+    attach.add_argument("provider_args", nargs=argparse.REMAINDER)
+    observe = commands.add_parser("observe", help="Connect an explicit provider log")
+    observe.add_argument("session")
+    observe.add_argument("provider", choices=("claude", "codex"))
+    observe.add_argument("path")
+    discover = commands.add_parser(
+        "discover", help="List matching logs, without silently associating them"
+    )
+    discover.add_argument("project", nargs="?", default=".")
+    commands.add_parser("doctor", help="Check native executables without starting a model")
+    from .project_cli import configure
+
+    configure(commands)
+    from .review_cli import configure as configure_review
+
+    configure_review(commands)
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    store = Store(state_root(args.state_dir))
+    try:
+        if args.command is None:
+            from .project import discover_project
+            from .project_cli import enter
+
+            project = discover_project(Path.cwd())
+            return enter(store, project) if project else welcome(store)
+        from .review_cli import COMMANDS as REVIEW_COMMANDS
+        from .review_cli import dispatch as dispatch_review
+
+        if args.command in REVIEW_COMMANDS:
+            from .project_cli import current_project
+
+            return dispatch_review(args, store, current_project())
+        from .project_cli import COMMANDS, dispatch
+
+        if args.command in COMMANDS:
+            return dispatch(args, store)
+        if args.command == "doctor":
+            print(f"Astra {__version__}\nPython: {sys.executable}\nState: {store.root}")
+            for name in ("astra", "claude", "codex", "gemini", "tmux", "cmux"):
+                print(f"{name}: {shutil.which(name) or 'not installed'}")
+            print("Executable presence does not establish account or connector access.")
+            return 0
+        if args.command == "sessions":
+            print_sessions(store)
+            return 0
+        if args.command == "discover":
+            from .observer import discover_sources
+
+            print(
+                json.dumps(
+                    discover_sources(Path(args.project).expanduser().resolve()), indent=2
+                )
+            )
+            return 0
+        if args.command == "open":
+            if bool(args.source) != bool(args.provider):
+                raise ValueError("Use --source and --provider together")
+            sources = []
+            if args.source:
+                path = Path(args.source).expanduser().resolve()
+                if path.suffix not in (".jsonl", ".output"):
+                    raise ValueError("Source must be .jsonl or .output")
+                sources = [{"provider": args.provider, "path": str(path)}]
+            if args.source:
+                session = store.create(Path(args.project), args.purpose, sources)
+            else:
+                from .project import discover_project, initialize
+
+                project = discover_project(Path(args.project))
+                if project is None:
+                    raise ValueError("Select a project directory")
+                initialize(project)
+                session = store.project_session(project, args.purpose)
+            session_id = session["id"]
+            if args.no_shell:
+                print(session_id)
+                return 0
+            if args.web:
+                inspect_session(store, session_id)
+            if args.terminal != "current":
+                return subprocess.call(terminal_command(store, session_id, args.terminal))
+            return shell(store, session_id)
+        session_id = select_session(store, getattr(args, "session", None))
+        if args.command == "resume":
+            if args.terminal != "current":
+                return subprocess.call(terminal_command(store, session_id, args.terminal))
+            return shell(store, session_id)
+        if args.command == "inspect":
+            url = inspect_session(store, session_id, not args.url)
+            if args.url:
+                print(url)
+        elif args.command == "serve":
+            from .app import serve
+
+            serve(store, session_id, args.port)
+        elif args.command == "status":
+            print_status(store, session_id)
+        elif args.command == "stop-inspector":
+            stop_inspector(store, session_id)
+        elif args.command == "observe":
+            store.add_source(session_id, args.provider, Path(args.path))
+            print("Source connected")
+        elif args.command == "attach":
+            extra = args.provider_args
+            if extra[:1] == ["--"]:
+                extra = extra[1:]
+            ensure_server(store, session_id)
+            return launch(store, session_id, args.provider, extra)
+        return 0
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+        print(f"Astra: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,292 @@
+# Astra — one command, a method owned by each project
+
+From a project directory, including an IDE terminal, zsh, tmux or cmux:
+
+```sh
+astra
+```
+
+Astra detects the current project, creates missing local primitives, and opens that
+project's session. At the prompt type `claude`, `codex` or `gemini`. To launch immediately:
+
+```sh
+astra claude
+astra codex
+astra gemini
+```
+
+Native options follow `--`, for example `astra codex -- -m MODEL_NAME`. Account setup
+stays native. A missing executable is reported; Astra does not install a provider, copy
+credentials, change connector registrations or authenticate on your behalf.
+
+`astra init /path/to/project` explicitly adopts that directory without starting a model.
+Repeating it preserves project identity and method revision. Bare `astra` uses the nearest
+adopted, Git or package root; from home/filesystem roots it uses a picker. Nested repositories
+and package roots do not inherit an outer project's Astra state.
+
+To create or attach a tmux terminal, use `astra open . --terminal tmux --web`. Inside an
+existing tmux or ordinary terminal, `astra` is sufficient. Ctrl-B then D detaches tmux
+without stopping its worker. `astra resume SESSION_ID --terminal tmux` returns to a saved
+session. `--terminal cmux` creates a cmux workspace. Typing `tmux` alone does not invoke Astra.
+
+## Project ownership
+
+| Path | Responsibility |
+|---|---|
+| `.astra/project.json` | Project ID, pinned method version, owner bindings, optional provider adapters |
+| `.astra/METHOD.md` | Operating method, learned review rules and record workflow |
+| `.astra/method.json` | Current WS clauses and revision history |
+| `.astra/state/work.db` | Private SQLite fallback primitives and relationships |
+| `.astra/.gitignore` | Keeps runtime database and lock out of Git |
+| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | Managed entry blocks appended to existing instruction text |
+
+Existing project-declared registry, graph and ledger owners are mapped rather than replaced.
+Missing primitives use SQLite: work,
+evidence, claim, inquiry, change, handoff, review, learning, reuse and shared-resource
+accounting. Records have revisions, idempotent write keys and explicit graph links.
+Validation checks structure and required evidence declarations, not truth or authorization.
+SQLite is this implementation's fallback, not a WS00–WS05 conceptual requirement.
+
+An existing `.astra/work.db` is referenced without opening or migrating it. Arbitrary lane
+or graph layouts need explicit owner bindings; directory names alone do not establish their
+meaning. Interrupted initialization keeps a private `.astra/.adoption.json` recovery journal;
+retry resumes only unchanged original or planned files. Changed partial files and missing or
+edited managed entry blocks are reported for reconciliation, never silently overwritten.
+New adoptions append navigation links between the three root entry cards; existing adopted
+cards remain valid and are not rewritten to add navigation.
+
+Other existing local stores can be bound by project-relative paths in the manifest. Their
+write workflows stay authoritative. Astra does not introspect remote databases or migrate
+unknown schemas automatically. Each project retains its own method and learning; no central
+cross-project knowledge pool or automatic global learning promotion is created.
+
+Method files can travel with the repository. Private runtime records are local to the
+checkout and ignored by Git. SSH into the same checkout sees the same database; another
+machine needs an explicitly selected handoff for private work. A clone's private work is
+not synchronized automatically.
+
+## Provider injection
+
+Every launch rereads project policy and records the exact supplied prompt, project identity,
+method digest and revision. Claude uses an appended system prompt; Codex an initial prompt;
+Gemini its documented interactive initial prompt. Project entry files also expose the method
+when opening native CLIs directly, subject to their instruction discovery and trust rules.
+
+The method checks scope, valid baselines and controls, actual capability loads, evidence
+limits, ownership of corrections and learning fit on reuse. It is an operating method, not
+model weights, scheduling or universal permission enforcement. Invoke relevant lanes and
+tools; a dormant lane does not need to run merely to fill a checklist.
+
+For another CLI, add an explicit adapter to the existing manifest's `providers` object:
+
+```json
+{"my-agent": {"command": ["my-agent", "--message", "{prompt}"]}}
+```
+
+Then use `astra run my-agent`. Exactly one argument is `{prompt}`. Commands are argument
+vectors, not shell snippets. Custom adapter semantics need validation; unsupported native
+log capture remains marked unavailable. Ordinary browser ChatGPT has no local process here;
+use the project's explicit portable handoff workflow. Tools and credentials do not travel.
+Custom executables are trusted project configuration, not isolated programs. Explicit native
+permission and tool options remain native; Astra reserves prompt and recorded identity options.
+
+## Records and method revisions
+
+```sh
+astra records schema
+astra records put --file record.json
+astra records list --kind inquiry
+astra graph
+astra context
+```
+
+The schema command prints exact fields and choices. Records use `id`, `kind`,
+`expected_revision` (0 for new), `write_key`, `body` and `links`. An identical retry returns
+the original receipt. Conflicting keys, stale revisions and unknown graph targets reject.
+Writing a primitive mapped to an existing file owner rejects with its owning path.
+
+Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
+
+```sh
+astra method apply --file revised-method.json --expected-revision 1 --reason 'Improve inquiry controls'
+```
+
+The inspector's Edit process saves a draft for project-bound sessions and prints its local
+`astra method apply --session SESSION_ID --expected-revision N` command. Applying checks
+project freshness. `astra method discard --session SESSION_ID` discards the saved draft.
+Existing workers retain their launch snapshot; later launches load current project policy.
+Updating the application does not silently rewrite a project's adopted method version.
+
+## Observation and existing sessions
+
+```sh
+astra sessions
+astra inspect SESSION_ID
+astra attach SESSION_ID claude
+astra discover /path/to/project
+astra open /path/to/project --provider claude --source /absolute/session.jsonl --no-shell
+```
+
+Explicit-source observation does not initialize the target. Historical unbound sessions
+retain session-only revisions; they are not silently migrated. Use cwd entry for a new
+project-bound session. Observing an already-running model cannot inject instructions into it.
+The inspector covers all six WS and the declared structural owner formats. It does not
+contain a client adapter or infer a domain from a directory name.
+Calls and reviews retain provenance and do not certify semantic acceptance. Hidden reasoning
+and common credential patterns are excluded/redacted. Gemini and custom native log schemas
+are not implemented in this version.
+
+## Install and verify
+
+```sh
+python3 -m astra_session.install
+astra doctor
+ruff format --check astra_session session_tests
+ruff check astra_session session_tests
+python3 -m unittest discover -s session_tests -v
+python3 -m unittest discover -s tests -v
+```
+
+Python 3.11+ and standard SQLite are sufficient. Installation uses
+`~/.local/share/astra/app` and `~/.local/bin/astra`; the latter must be on PATH. `--prefix`
+selects another installation root. Execution metadata, launch snapshots and inspector
+credentials live at `~/.local/state/astra`, keyed by session and project path.
+The private `.project-sessions.lock` serializes first-session selection and creation there.
+
+The inspector binds authenticated HTTP to 127.0.0.1. Use SSH port forwarding remotely; no
+public relay or voice service is installed. `astra stop-inspector SESSION_ID` stops only
+that inspector. `astra inspect` checks the authenticated server's application version;
+an older or original versionless inspector is stopped through its authenticated endpoint
+and replaced before returning its new URL. Unknown or newer versions refuse automatic
+replacement. Failed shutdown does not start another server. Native workers and session
+records stay intact; open the newly printed URL after an application update.
+
+Fixture tests prove argv, cwd and supplied instructions, not model obedience or connector
+health. Gemini is currently absent here; its adapter is documented and fixture-tested.
+Verification, reviews and preservation receipts are in `outputs/project-entry-build/`.
+
+The 2026-09-06 installed build also passed a native Claude synthetic activation: four visible
+Read calls opened the task and project method files, with matching identity/revision and no
+write or connector calls. Full delivery proof: `outputs/project-entry-build/DELIVERY.md`.
+
+## Work, explicit checks and review-bound handoffs
+
+The CLI and resumed interactive shell expose the same project-bound commands:
+
+```sh
+astra work list --json
+astra work select file:work/example.astra.json --lane measurement --worker analyst
+astra check --read-only --json
+astra check --input-template
+astra check --input .astra/review-inputs/example.json --json
+astra review --work file:work/example.astra.json --json
+astra review --work file:work/example.astra.json --assessment assessment:EXACT_ID \
+  --verdict accepted-with-gaps --reviewer 'Named reviewer' \
+  --rationale 'Explicit limits and unresolved findings for this continuation' \
+  --expected-digest EXACT_ASSESSMENT_DIGEST
+astra handoff preview --budget 256000 --json
+astra handoff pack --output handoffs/next-worker.json --budget 256000
+astra handoff verify --file handoffs/next-worker.json
+astra work clear
+```
+
+Replace the example reference/IDs with listed owner work and the saved assessment's
+actual digest; `handoffs/` must already exist and the output filename must be new.
+`check` defaults to the selected work and persists unless `--read-only` is supplied.
+Its text output names findings, owners and next corrections; proven blocking errors
+return exit code 1. `--input-template` emits a source-pinned descriptor without any
+writes. Save it explicitly under `.astra/review-inputs/`, populate its `checks` using
+the documented check schema, then apply it with `--input`. This keeps strict domain
+record schemas unchanged. No descriptor is automatically applied.
+
+`review` without a verdict inspects the latest saved assessment and its decision.
+A mutation requires reviewer, rationale and expected digest. Unqualified acceptance
+refuses errors and material questions; accepted-with-gaps retains unresolved findings
+and limits. Neither grants permission for external action. A newer assessment or
+changed source/method needs its own explicit review before another current handoff.
+
+The exact UTF-8 JSON envelope includes method, metadata, mandatory source/evidence
+content and optional omission descriptors. The default 256,000-byte transport budget
+is configurable, and includes all envelope overhead. Required evidence is never
+truncated to fit. Redacted required evidence blocks packing even with a qualified
+review. Preview explains overflow/missing review; pack refuses and preserves existing
+files. Verify checks exact canonical bytes against current saved review/source/method
+state. A copied packet still needs the corresponding project identity and local saved
+assessment to be verified; it is not an independent authorization or a state importer.
+
+Work/lane/worker selection affects subsequent launch prompts and receipts. Old launches
+and old unassigned logs stay unchanged. Explicit launch-linked native logs carry work
+and separate Astra launch/native session identities. Only matching native events
+inherit that work association; manual sources remain unassigned. Old launch-linked
+source formats can be read through their own saved receipt without rewriting them
+or borrowing the current selection. Related work records' required file dependencies
+and their transitive evidence remain mandatory and freshness-pinned in handoffs.
+A resumed shell uses its saved project and session even when started in another
+checkout. Native tool permissions and
+provider arguments retain their existing behavior; checks run only when requested.
+
+## Explicit method upgrades
+
+New projects adopt method version 2.1.0. Existing projects retain their pinned method
+until an explicit preview and apply:
+
+```sh
+astra method upgrade --json
+astra method upgrade --apply --expected-revision 1 --expected-digest EXACT_PREVIEW_DIGEST
+```
+
+The preview includes exact file changes and any conflicts. Apply preserves custom
+content around the known unchanged 2.0.0 base clauses and guide. Unknown or edited
+base content requires explicit reconciliation; it is never silently overwritten.
+A fresh preview of an already-current method is an explicit no-op. Old expected pins
+cannot apply after the method changes. Existing worker instruction snapshots stay intact.
+
+Method/guide/manifest replacement uses the project lock and a durable recovery journal.
+On a write failure, originals are restored. An interrupted rollback blocks policy reads;
+retry the explicit apply with the interrupted operation's original revision/digest to
+recover and retry. If external edits no longer match either journaled version, recovery
+stops and preserves them for reconciliation. These guarantees cover cooperating Astra
+readers; native processes retain their own reads and permissions.
+
+## Inspector work review
+
+Open **Work & review**, then choose an existing owner work record. The index is bounded
+to 500 records; it never selects arbitrary work. The launch-assignment strip always
+shows the separate saved work, lane and worker for the next provider launch. Viewing
+another work has no assignment effect. Use `astra work select` or `astra work clear`
+explicitly in the project terminal to change that assignment.
+
+The view reads current source pins and saved assessment history without creating an
+assessment. It retains your chosen historical receipt as sources refresh, showing its
+capture date, exact digest, method revision and stale reasons. Source/version differences
+remain visible. Six concurrent WS rows separate owner declarations, public observations,
+structural assessments and explicit whole-assessment review. Expand a row or filter work
+nodes, findings, events, dependency links and source pins. A finding opens the correction
+owner, next action, and captured source context; no generic domain editor is provided.
+
+**Check current work** explicitly persists a new assessment through the same engine as
+the CLI. For unadopted or legacy unbound sessions the action is **Check without saving**;
+it creates no project paths and cannot record reviews. Existing domain ownership remains
+authoritative. Where strict owner schemas cannot carry typed checks, the view shows
+the exact session resume command and `check --work REF --input-template --json`,
+and lists matching project-local
+`.astra/review-inputs/NAME.json` descriptors. Prepare and save those through the terminal
+and existing owner workflow. Select an exact descriptor before checking; nothing is
+silently selected or applied. Checking validates its project/work/method/source bindings,
+and the resulting receipt exposes its exact path, source pin and owner-assertion provenance.
+Missing typed checks remain questions; Astra does not infer semantic checks from prose.
+
+**Record review** requires an explicit verdict, reviewer and rationale against the exact
+selected saved assessment digest. Errors or material questions block unqualified
+acceptance. Qualified acceptance retains unresolved findings, rationale and named limits.
+Stale receipts and second decisions are refused; run a new check for a later decision.
+The reviewer name is a local assertion, not verified identity or external authorization.
+Execution, bounded capture coverage, dated remote receipts and artifact acceptance are
+displayed separately. The inspector performs no fresh remote verification.
+
+**Preview handoff** evaluates the latest saved assessment and explicit accepted review
+against a 1–32,000,000-byte complete-envelope transport budget. It shows readiness,
+required size, refusal reasons, explicit omissions and carried review limits. It writes
+no handoff file; packing remains an explicit terminal command with a new output path.
+**Edit method draft** opens the existing six-clause draft editor. Project drafts still
+require local application; running workers retain their launch snapshots.

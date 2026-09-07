@@ -1,0 +1,15 @@
+{
+  "archive_sha256": "23aec724bc61884a6c201bebacd8cbc0e945043f211fb54c10163e34dcad3eb5",
+  "files": {
+    "workstream_00_final.md": "99dcdfca32f342e8ed5bf2b34a3e92a21454319aa443435fc1dfd231dadad234",
+    "workstream_01_final.md": "9e1f696635067acabb8618fa4f834730618126d561e8d77652baa2363cc08cbf",
+    "workstream_02_final.md": "d23567dd8e579363954c5c4aa783f2c993964b0e7c67d1cf15e482bebc1d1f44",
+    "workstream_03_final.md": "0e260c4426e0f6180c2d82aac282ab737d79238eb97d873b13782a05d1ed2416",
+    "workstream_04_final.md": "a9c8b5a2a8105734eb4341c7ec309d99d8329200957dec337ae2b87dd7a13943",
+    "workstream_05_final.md": "3107448bae5bd15cde1ad8533d4283fb14dcc54c6085cfb4a10610e91e2cc1ac",
+    "adversarial_alignment_review.md": "8100367588d57bae9713440c9b21c5a43490228043aab94fdb56d94d05862cdc",
+    "architecture_ws00_ws05_final_index.md": "07c839ae51a9507a6d1804298d80c97267fce6efad425f27d4f5ed22f9797936",
+    "architecture_ws00_ws05_final.md": "c3f27b0a90b7757c38c2fa744ceca5f06aa91f18195e4daaad2ea11814f4223b"
+  },
+  "user_request_sha256": "de1f91317e7402b779f4de335b40afb66f6b126f2b544c3f5dea940191694bb0"
+}

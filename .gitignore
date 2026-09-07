@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.venv/
+.env
+.env.*
+!.env.example
+node_modules/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.gstack/
+
+# Local case evidence, provider traces and copied working files.
+/outputs/
+.DS_Store

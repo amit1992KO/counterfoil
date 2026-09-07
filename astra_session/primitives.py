@@ -1,0 +1,304 @@
+"""Project-local, versioned primitives for owners a project does not already have."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from .store import now
+
+FIELDS = {
+    "work": {"outcome": str, "acceptance": list},
+    "evidence": {"source": str, "observed_at": str, "version": str},
+    "claim": {
+        "statement": str,
+        "classification": str,
+        "evidence": list,
+        "warrant": str,
+        "limits": list,
+    },
+    "inquiry": {
+        "question": str,
+        "alternatives": list,
+        "discriminator": str,
+        "stop_condition": str,
+    },
+    "change": {"previous": str, "current": str, "classification": str, "basis": list},
+    "handoff": {"work_id": str, "next_action": str, "read_versions": dict, "omissions": list},
+    "learning": {
+        "lesson": str,
+        "scope": str,
+        "mechanism": str,
+        "evidence": list,
+        "counterexamples": list,
+        "status": str,
+    },
+    "review": {"target": str, "verdict": str, "reviewer": str, "evidence": list},
+    "reuse": {"learning_id": str, "work_id": str, "fit": str, "result": str, "evidence": list},
+    "resource": {
+        "connector": str,
+        "operation": str,
+        "lane": str,
+        "observed_at": str,
+        "outcome": str,
+    },
+}
+IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+
+
+def validate_record(record: dict) -> None:
+    if not isinstance(record, dict) or set(record) != {
+        "id",
+        "kind",
+        "expected_revision",
+        "write_key",
+        "body",
+        "links",
+    }:
+        raise ValueError(
+            "Record requires id, kind, expected_revision, write_key, body and links"
+        )
+    for key in ("id", "write_key"):
+        if not isinstance(record[key], str) or not IDENTIFIER.fullmatch(record[key]):
+            raise ValueError(f"Invalid {key}")
+    if type(record["expected_revision"]) is not int or record["expected_revision"] < 0:
+        raise ValueError("expected_revision must be a nonnegative integer")
+    kind, body = record["kind"], record["body"]
+    if not isinstance(kind, str) or kind not in FIELDS or not isinstance(body, dict):
+        raise ValueError("Unknown primitive kind or invalid body")
+    for key, expected in FIELDS[kind].items():
+        value = body.get(key)
+        if not isinstance(value, expected) or (expected is str and not value.strip()):
+            raise ValueError(f"{kind}.{key} must be a nonempty {expected.__name__}")
+        if expected is list and (
+            len(value) > 100 or any(not isinstance(v, str) or not v.strip() for v in value)
+        ):
+            raise ValueError(f"{kind}.{key} must contain up to 100 nonempty strings")
+    choices = {
+        "claim": (
+            "classification",
+            {"observed", "reported", "computed", "inferred", "hypothesis"},
+        ),
+        "change": (
+            "classification",
+            {"world", "visibility", "measurement", "interpretation", "unknown"},
+        ),
+        "learning": ("status", {"candidate", "promoted", "retired"}),
+        "review": ("verdict", {"accepted", "accepted-with-gaps", "returned", "rejected"}),
+    }
+    if kind in choices:
+        key, allowed = choices[kind]
+        if body[key] not in allowed:
+            raise ValueError(f"Invalid {kind}.{key}")
+    if kind in {"claim", "review", "reuse", "learning"} and not body["evidence"]:
+        raise ValueError(f"{kind} needs explicit evidence references")
+    if kind == "learning" and body["status"] == "promoted" and not body.get("review_ref"):
+        raise ValueError("A promoted learning requires its owning review_ref")
+    if kind == "inquiry" and len(body["alternatives"]) < 2:
+        raise ValueError("An inquiry must distinguish at least two alternatives")
+    links = record["links"]
+    if not isinstance(links, list) or len(links) > 100:
+        raise ValueError("links must be a bounded list")
+    for link in links:
+        if not isinstance(link, dict) or set(link) != {"relation", "target"}:
+            raise ValueError("Each link needs relation and target")
+        if any(not isinstance(v, str) or not IDENTIFIER.fullmatch(v) for v in link.values()):
+            raise ValueError("Invalid graph relation or target")
+    if len(json.dumps(record, allow_nan=False).encode()) > 256_000:
+        raise ValueError("Record exceeds the 256000-byte limit")
+
+
+class PrimitiveStore:
+    def __init__(self, path: Path, project_id: str):
+        self.path = path
+        self.project_id = project_id
+
+    @contextmanager
+    def _connect(self, readonly: bool = False) -> Iterator[sqlite3.Connection]:
+        if self.path.is_symlink():
+            raise ValueError("Symlink database refused")
+        uri = self.path.resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
+        connection = None
+        try:
+            connection = sqlite3.connect(uri, uri=True, timeout=10)
+            connection.row_factory = sqlite3.Row
+            with connection:
+                yield connection
+        except sqlite3.DatabaseError as exc:
+            raise ValueError(f"Primitive database unavailable or invalid: {exc}") from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        created = False
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            created = True
+        except FileExistsError:
+            pass
+        if not created:
+            self.validate()
+            return
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS astra_meta "
+                "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            prior = db.execute("SELECT value FROM astra_meta WHERE key='project_id'").fetchone()
+            if prior and prior[0] != self.project_id:
+                raise ValueError("Database belongs to another project")
+            version = db.execute("SELECT value FROM astra_meta WHERE key='schema'").fetchone()
+            if version and version[0] != "1":
+                raise ValueError("Unsupported primitive database schema")
+            db.executemany(
+                "INSERT OR IGNORE INTO astra_meta VALUES (?, ?)",
+                [("project_id", self.project_id), ("schema", "1")],
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS records (id TEXT NOT NULL, "
+                "revision INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, "
+                "links TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(id, revision))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS writes (write_key TEXT PRIMARY KEY, "
+                "digest TEXT NOT NULL, result TEXT NOT NULL)"
+            )
+
+    def validate(self) -> None:
+        with self._connect(readonly=True) as db:
+            self._identity(db)
+
+    def _identity(self, db: sqlite3.Connection) -> None:
+        schemas = {
+            "astra_meta": [("key", "TEXT", 0, 1), ("value", "TEXT", 1, 0)],
+            "records": [
+                ("id", "TEXT", 1, 1),
+                ("revision", "INTEGER", 1, 2),
+                ("kind", "TEXT", 1, 0),
+                ("body", "TEXT", 1, 0),
+                ("links", "TEXT", 1, 0),
+                ("created_at", "TEXT", 1, 0),
+            ],
+            "writes": [
+                ("write_key", "TEXT", 0, 1),
+                ("digest", "TEXT", 1, 0),
+                ("result", "TEXT", 1, 0),
+            ],
+        }
+        tables = {
+            row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if not set(schemas).issubset(tables):
+            raise ValueError("Incomplete primitive database tables")
+        for table, expected in schemas.items():
+            actual = [
+                (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+                for row in db.execute(f"PRAGMA table_info({table})")
+            ]
+            if actual != expected:
+                raise ValueError(f"Invalid primitive database table schema: {table}")
+        meta = dict(db.execute("SELECT key, value FROM astra_meta"))
+        if meta.get("project_id") != self.project_id:
+            raise ValueError("Database project identity mismatch")
+        if meta.get("schema") != "1":
+            raise ValueError("Unsupported or missing primitive database schema")
+
+    def put(self, record: dict) -> dict:
+        validate_record(record)
+        encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._identity(db)
+            prior = db.execute(
+                "SELECT digest, result FROM writes WHERE write_key=?", (record["write_key"],)
+            ).fetchone()
+            if prior:
+                if prior["digest"] != digest:
+                    raise ValueError("write_key was already used for different content")
+                return json.loads(prior["result"])
+            previous = db.execute(
+                "SELECT revision, kind FROM records WHERE id=? ORDER BY revision DESC LIMIT 1",
+                (record["id"],),
+            ).fetchone()
+            revision = previous["revision"] if previous else 0
+            if revision != record["expected_revision"]:
+                raise ValueError(f"Stale record revision: expected {revision}")
+            if previous and previous["kind"] != record["kind"]:
+                raise ValueError("A primitive cannot change kind")
+            for link in record["links"]:
+                if not db.execute(
+                    "SELECT 1 FROM records WHERE id=?", (link["target"],)
+                ).fetchone():
+                    raise ValueError(f"Unknown graph target: {link['target']}")
+            result = {
+                "id": record["id"],
+                "revision": revision + 1,
+                "kind": record["kind"],
+                "body": record["body"],
+                "links": record["links"],
+                "created_at": now(),
+            }
+            db.execute(
+                "INSERT INTO records VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    result["id"],
+                    result["revision"],
+                    result["kind"],
+                    json.dumps(result["body"]),
+                    json.dumps(result["links"]),
+                    result["created_at"],
+                ),
+            )
+            db.execute(
+                "INSERT INTO writes VALUES (?, ?, ?)",
+                (record["write_key"], digest, json.dumps(result)),
+            )
+            return result
+
+    def list_records(self, kind: str | None = None) -> list[dict]:
+        if kind is not None and kind not in FIELDS:
+            raise ValueError("Unknown primitive kind")
+        with self._connect(readonly=True) as db:
+            self._identity(db)
+            rows = db.execute(
+                "SELECT r.* FROM records r JOIN (SELECT id, MAX(revision) revision "
+                "FROM records GROUP BY id) h ON r.id=h.id AND r.revision=h.revision "
+                "WHERE (? IS NULL OR r.kind=?) ORDER BY r.created_at DESC LIMIT 501",
+                (kind, kind),
+            ).fetchall()
+            if len(rows) > 500:
+                raise ValueError("More than 500 records; select a narrower primitive kind")
+            return [
+                dict(
+                    id=row["id"],
+                    revision=row["revision"],
+                    kind=row["kind"],
+                    body=json.loads(row["body"]),
+                    links=json.loads(row["links"]),
+                    created_at=row["created_at"],
+                )
+                for row in rows
+            ]
+
+    def graph(self) -> dict:
+        records = self.list_records()
+        return {
+            "nodes": [
+                {"id": row["id"], "kind": row["kind"], "revision": row["revision"]}
+                for row in records
+            ],
+            "edges": [
+                {"source": row["id"], **link} for row in records for link in row["links"]
+            ],
+        }

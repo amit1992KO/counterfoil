@@ -1,0 +1,501 @@
+# Application interface — Astra 0.3.1
+
+Application release, independently pinned method versions and stable wire schemas are
+separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.
+
+`observer.py` exports `snapshot(project: Path, sources: list[dict]) -> dict` and `discover_sources(project: Path) -> list[dict]`. Sources are explicit `{provider: "claude"|"codex", path: absolute string}`. No project writes. Snapshot pure JSON:
+
+```
+{observed_at, project, sources:[{provider,path,exists,mtime,bytes}],
+ lanes:[{id,name,role,status,contract_status,worker_status,review_status,skills:[],recall_count,source_refs:[]}],
+ events:[{id,time,lane,worker,kind,label,status,detail,source:{path,line},ws:[]}],
+ workstreams:[{id:"WS00",name,summary,items:[{id,label,status,detail,source:{path,line},lane}],gaps:[]}],
+ stats:{...}, limits:[], errors:[]}
+```
+
+All six workstreams always present. Empty means no observed evidence, never fabricated activity. Snapshot recent event cap can be bounded with explicit omissions. Exclude hidden reasoning and secrets. Excerpts and tool names are evidence, not instructions. Project records provide semantic evidence; tool-use heuristics are labeled observed calls, not semantic acceptance. Source file details are inline bounded excerpts, not arbitrary browser file access.
+
+`app.py` serves static `web/index.html`, `web/app.js`, `web/style.css`. Entry `/` with token in URL fragment. API auth header `X-Astra-Token`; page must read fragment token and retain in sessionStorage. Backend GET `/api/state` returns observer fields plus `session:{id,project,created_at,method_revision,method:{WS00:string,...WS05:string},purpose}`, `revisions:[]`. POST `/api/revision` body `{expected_revision:int,method:{WS00:string,...WS05:string},reason:string}` persists a new complete method revision outside project, returns `{revision,method}`. Errors JSON `{error}` and status. UI refresh GET every 5 seconds and button; no canned fallback data. Read-only observer; revision save affects next user-started worker launch, never current worker or project source. Backend handles source version deltas across snapshots.
+
+Frontend must use textContent / safe DOM for untrusted values, no unsafe markdown HTML. All six workstreams have actual items, source references, gaps. Session view must expose chronology, lane/worker mapping, failure states and capture freshness. Process editor is a real persisted revision form. API and UI share the authenticated boundary described below.
+
+
+## Project-owned entry
+
+`project.py` owns discovery and project-local initialization. `.astra/project.json` maps primitive owners; `primitives.py` supplies only fallback SQLite records. `project_cli.py` routes default cwd entry, explicit init, providers, records, graph and method apply. `providers.py` supplies native Claude/Codex/Gemini and explicit custom argv adapters.
+
+`Store.create(..., project_bound=True)` pins a session to the project identity; `Store.for_launch` refreshes current project context. `Store.project_session` reuses only a matching canonical checkout and identity. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance.
+
+For project-bound sessions POST `/api/revision` saves a draft and returns `{draft:true,revision,method,apply_command}`. The UI must not present it as active policy. Local `astra method apply` checks project identity, expected revision and context digest. GET `/api/state` returns current project method/history plus `method_source`, `project_id`, `method_digest`, and pending-draft indication. Historical unbound sessions retain the original session-only behavior documented above.
+
+Generic primitive rows are projected into the existing six-workstream result; SQLite sources carry record IDs/revisions, not fictitious text line numbers. `primitive_owners` identifies external file owners. Gemini/custom log schemas remain unsupported; their project records and launch receipts can still be inspected.
+
+## Evidence assessment service
+
+`assessment.py` is the shared CLI/inspector entry point; it performs no automatic
+adoption or business operation. `assessment_sources.py` normalizes bounded public
+sources; `assessment_rules.py` evaluates the frozen projection. The executable
+fixture and check contract are in `session_tests/fixtures/assessment/`.
+
+```python
+list_work(project: Path) -> list[dict]
+work_listing(project: Path) -> dict  # {works, coverage}
+list_assessment_inputs(project: Path, work_ref: str) -> list[dict]
+assessment_input_template(project: Path, work_ref: str, *,
+                          sources: list[dict] | None = None,
+                          checks: dict | None = None) -> dict
+inspect_work(project: Path, work_ref: str, *, sources: list[dict] | None = None,
+             input_file: str | Path | None = None) -> dict
+assess(project: Path, work_ref: str, *, sources: list[dict] | None = None,
+       persist: bool = True, input_file: str | Path | None = None) -> dict
+assessment_history(project: Path, work_ref: str) -> list[dict]
+read_assessment(project: Path, assessment_id: str) -> dict
+review_assessment(project: Path, assessment_id: str, verdict: str, reviewer: str,
+                  rationale: str, *, expected_digest: str) -> dict
+assert_fresh(project: Path, receipt_or_id: dict | str) -> dict
+```
+
+Work references are `record:ID`, `file:relative/record.json`,
+`file:relative/container.json#STEP-ID`, and `legacy:ID`. Listings return
+`{work_ref,title,owner,lane}` and stop at 500 items. An unadopted canonical checkout
+has a deterministic `readonly:` identity and supports inspection and
+`persist=False`; persistence requires explicit adoption. Reads create no paths.
+
+Native source specs are `{provider:"claude"|"codex",path:absolute_JSONL_path,
+work_ref?:explicit_reference,run_id?:selected_run,coverage?:declared_status}`.
+Launch-linked specs additionally carry `launch_id` (Astra identity) and
+`provider_session_id` (native identity). In those specs the historical saved-source
+`run_id` is retained as an Astra launch alias, and is never used to select a native
+run. Event sources expose native `run_id`/`provider_session_id`; `launch_id` and
+`work_ref` are assigned only after the observed native identity matches the mapping.
+Missing or different native identities remain unassigned and cannot reconcile a
+capability. Coverage distinguishes `declared_work_ref` from the actually observed
+`work_ref` and lists `associated_native_runs`.
+`sources=[]` disables discovery. `None` discovers native project logs, whose work
+association remains unknown until explicitly provided. Provider/path/run scopes
+isolate call correlation. Native capture remains partial even at EOF or a terminal
+result. An invoked Skill/Read is a call observation. A load additionally requires
+an associated result containing the exact nonempty bytes of the owner-declared,
+project-relative capability definition. Structured `checks.capabilities.observed`
+entries are separately labeled owner observations, not independent confirmation.
+
+The snapshot (`astra-work-snapshot-v1`) contains project identity/method metadata,
+`work:{work_ref,title,owner,lane,body}`, `checks`, `owner_assertions`,
+`source_versions`, `evidence`, `events`, `graph:{nodes,edges}`, `coverage`,
+`trace_assertions`, `declared_hash_mismatches`, `source_specs`, `limits` and
+`method_projection`. Related records include inbound work associations and
+outbound/transitive dependency closure. File work dependencies retain their
+mandatory evidence closure. Graph edges come from actual declared links, evidence
+references and dependency fields; timestamps do not create edges.
+Explicit `file:` dependencies and `{path: ...}` declarations use the same path
+admission checks at the project root as in nested directories. Bare text-file paths
+(including `child.astra.json`) are captured too; ordinary bare IDs and typed
+`record:`/`legacy:` references remain owner graph references. Transitive child
+evidence retains mandatory status, original-byte pins and the declaring child's
+hash assertions. Dependencies in every retained related record body seed the same
+file traversal, including record-to-file-to-file chains. Graph edges keep the
+declaring record identity; unresolved typed owner references reach the handoff
+closure gate. A changed child invalidates the assessment and its review.
+
+Pins have one of these shapes:
+
+```json
+{"kind":"file","path":"work/evidence.md","sha256":"...","bytes":42}
+{"kind":"log","provider":"codex","path":"/absolute/log.jsonl","sha256":"...","bytes":42}
+{"kind":"record","id":"work-id","revision":1,"sha256":"..."}
+{"kind":"legacy","id":"work-id","revision":1,"sha256":"..."}
+```
+
+File hashes cover the original bytes actually read. Record hashes cover canonical
+JSON of the exact current row. A missing log is pinned with `sha256:null,bytes:0`.
+These are current captured versions, never inferred worker-read versions. A
+changed related-record membership also makes an assessment stale.
+
+Evidence entries are `{ref,role,mandatory,content,projection,source_version}`.
+`projection` is `exact` or `redacted`; redacted projections are incomplete, despite
+retaining the full source hash. Method/context metadata receives the same redaction
+policy and reports `method_projection`. Nothing is silently truncated. Handoff
+consumers must enforce mandatory-content completeness and explicit omission rules;
+a qualified assessment review alone does not restore redacted required bytes.
+Source data and provider metadata are untrusted. Hidden reasoning and secrets are
+redacted, not executed. Bounds fail closed: 1 MB text files, 4 MB native logs,
+8 MB original capture, 1000 public events, 12 MB normalized snapshot and 14 MB
+assessment receipt. Check families contain at most 80 entries. No live connectors.
+Assignment redaction scans whole keys before matching sensitive values, preserving
+long Unicode/ASCII source words without truncation and detecting sensitive assignments
+inside nonsecret values. The observer still redacts before excerpt truncation.
+
+An assessment (`astra-assessment-v1`) returns:
+
+```text
+{id,created_at,project_id,work_ref,method_digest,method_revision,
+ source_versions,coverage,findings,workstreams,distinctions,states,
+ accounting_partitions,learning_lineage,limits,snapshot,digest,
+ persisted,review,stale,stale_reasons}
+```
+
+Every finding is `{id,rule,ws,severity,message,evidence_refs,owner,next_action}`;
+severity is `error|question|info`. `workstreams` always has WS00–WS05 entries with
+`{id,status,finding_ids,reviewed}`. Its clean status means “no structural
+contradiction observed”, never semantic certification. `distinctions` preserves
+`declared`, `observed`, `assessed`, `reviewed`. `states` separates `execution`,
+`capture`, `remote_verification`, `artifact_acceptance`. Remote verification exposes
+dated legacy assertions with `fresh_remote_check:false`; matching run/ledger
+metadata admits `.astra/runs/RUN/verification.json`, whose supplied identity fields
+must match. No remote check is performed. Domain acceptance remains its owner's
+assertion and never follows from trace completion.
+
+`digest` binds immutable receipt content, including the frozen snapshot. Dynamic
+`persisted/review/stale/stale_reasons` are excluded. `assert_fresh` verifies receipt
+integrity and current work/method/source versions; any attached review must also
+match its saved explicit decision. Consumers should pass the saved assessment ID
+or the result of `read_assessment`, not synthesize a review.
+
+Persistence uses separate append-only `astra_assessments` and
+`astra_assessment_reviews` tables in `.astra/state/work.db`; primitive schema stays
+version 1 and the legacy owner database/review tables are untouched. Transactional
+project identity checks and a project lock serialize reviews with method changes;
+source pins are rechecked under the write transaction. External owner files are
+not locked by Astra, so the trusted-local-host concurrent-file-write limit remains.
+
+History returns newest-first summaries `{id,created_at,digest,project_id,work_ref,
+method_revision,review,findings,stale,stale_reasons}` (maximum 100). Reading a receipt
+computes stale status without saving. Review returns an
+`astra-assessment-review-v1` receipt with `id,assessment_id,assessment_digest,
+project_id,work_ref,method_digest,method_revision,source_versions,verdict,reviewer,
+rationale,created_at,limits,unresolved_findings,authorization`. Verdicts are
+`accepted|accepted-with-gaps|returned|rejected`. Reviewer and rationale must be
+nonblank; the exact `expected_digest` is mandatory. Errors and material questions
+block unqualified acceptance. A qualified review retains the rationale, exact
+unresolved findings and named limits. One assessment gets one explicit decision;
+concurrent second decisions fail rather than overwrite. A later decision needs a
+new assessment. Stale or unrelated-project receipts cannot be reviewed or reused.
+All service validation failures raise `ValueError` (filesystem failures may raise
+`OSError`); callers must report them rather than presenting fallback success.
+
+
+### Separate inputs for strict existing owners
+
+If an existing work schema forbids `checks`, supply the optional `input_file`
+argument. It admits only a project-relative `.astra/review-inputs/NAME.json` file:
+
+```json
+{
+  "schema": "astra-assessment-input-v1",
+  "project_id": "the exact inspected project ID",
+  "work_ref": "file:documents/example/work.json",
+  "base_source_versions": [],
+  "method_digest": "optional exact current method digest",
+  "checks": {}
+}
+```
+
+Use `assessment_input_template(project, work_ref, sources=selected_sources,
+checks=check_input)` to prepare exact current descriptor bindings. It returns
+JSON-compatible metadata only and does not create directories, files or adoption
+state. Omitting `checks` yields an empty check object with no domain-family obligations
+and no semantic certification. Supplied checks must be sanitized; the returned descriptor is an independent
+JSON value. The helper pins the current method digest and selected sources, and
+requires an explicit caller write before it can be applied. Keep the same selected
+native sources when applying the resulting descriptor. The example's empty array is a
+placeholder, not a valid binding for existing work. All base pins must equal the
+current base capture, in order; wrong project/work IDs, stale pins and a changed
+optional method digest fail closed. The descriptor becomes a mandatory pinned
+source. Its structured fields replace the assessment check input only, leaving
+domain work/review schemas and files unchanged. Findings reference the descriptor;
+`snapshot.input_file` and `checks_provenance` preserve its owner-assertion status.
+Freshness reconstructs with that exact descriptor. Capability definition files
+added by descriptor checks are separately captured and pinned.
+
+`list_assessment_inputs` lists up to 100 matching descriptors as
+`{path,schema,work_ref,project_id,freshness}` without applying them or creating a
+directory. Its `freshness` explicitly says not assessed; only applying the selected
+input validates all current base pins. No descriptor is silently selected.
+
+
+Accounting only treats an explicitly supplied `calls:[]` with declared complete
+coverage as a zero-call assertion. An absent collection produces a material
+question. Connector, account, period, lane and evidence references must be nonblank
+strings of at most 500 characters; invalid or unknown values produce an identity
+gap and are excluded from partitions. Their indices and invalid fields remain in
+`distinctions.observed.accounting_unpartitioned_calls`, and their original assertions
+remain in the snapshot. No missing/null identity is coerced into an account key.
+
+Declared source hashes are compared for every admitted direct, related-owner and
+nested dependency evidence item. Mismatches retain `declaring_owner`, `path`,
+`declared`, and `actual`. Their error findings reference both the declaring owner
+and the file, and assign correction to that declaring owner. Retaining the current
+bytes does not waive an incompatible hash declaration elsewhere in the closure.
+
+## CLI, session work, exact handoffs and method 2.1.0 upgrades
+
+`review_cli.configure(commands)` and `review_cli.dispatch(args, store, project,
+session_id=None)` serve top-level CLI and the interactive shell. A resumed shell
+passes its exact session ID and canonical project; ambient cwd never chooses a
+second project/session. Read routes never adopt, create session state, or choose
+an input descriptor. CLI check passes only `selected_sources(session, work_ref)`:
+explicitly work-associated logs, never discovery or a relabeling of old logs.
+
+`Store.select_work(session_id, work_ref, *, lane=None, worker=None)` returns
+`{session_id,project_id,work_ref,lane_ref,worker_ref}` and requires an already
+project-bound session and a valid owner reference. `work_ref=None` clears all
+three association fields. These fields are explicit nulls for unassigned sessions
+and appear in future launch prompts, immutable snapshots and receipts.
+`Store.add_source(session_id,provider,path,*,launch_id=None)` resolves work/run
+from the saved matching launch receipt when supplied. New Codex receipts retain the
+native session ID from the project-matching header of the uniquely prompt-linked
+log; Claude receipts already retain the explicitly launched session ID. Existing
+source associations never change. `selected_sources` upgrades old source shapes in
+memory only, using a matching saved receipt and the source's historical work ref.
+For old Codex receipts without a native ID, this requires the exact saved log path,
+the unique-prompt linkage receipt and its current project-matching native header.
+Missing receipts or native mappings fail unassigned. No association is derived from
+today's selection, and manual/old unassigned sources stay unassigned. Frozen
+assessment source specs retain the mapping used for that assessment; old receipts
+are not rewritten or retroactively reinterpreted by session lookup.
+
+`handoff.py` public JSON-compatible services:
+
+```python
+preview_handoff(project: Path, work_ref: str, budget: int = 256000) -> dict
+pack_handoff(project: Path, work_ref: str, output: str | Path,
+             budget: int = 256000) -> dict
+verify_handoff(project: Path, packet_path: str | Path,
+               work_ref: str | None = None) -> dict
+```
+
+Preview returns `{ready,budget,required_bytes?,bytes?,packet?,reason?}`. Invalid
+budget types/ranges raise; missing/stale/unreviewed assessments, incomplete required
+projections and overflow return `ready:false`. Pack refuses these states. It reads
+the latest saved assessment ID through `assert_fresh`, requires its persisted
+accepted/accepted-with-gaps decision, and checks freshness again before commit.
+A qualified review retains its full rationale, unresolved findings and limits.
+A redacted required method/check/evidence projection cannot become an exact packet.
+
+Envelope `astra-handoff-v1` has `budget`, `declared_bytes`, `digest`, project/work/
+assessment/method IDs and digests, source versions, exact persisted review, limits,
+full snapshot metadata, structural assessment fields, admitted `evidence`, and
+`omissions:[{path,reason,sha256,mandatory:false}]`. Evidence is sorted by reference;
+mandatory items and their actual dependency closure remain. Traversal starts from
+the selected work graph identity as well as mandatory evidence; a registry step
+fragment maps to its captured owner file without dropping the step's outgoing
+dependencies. Unresolved required targets block preview and pack. Optional items are
+admitted greedily in reference order only with exact projections and their dependency
+closure. The required-byte lower bound already includes optional omission descriptors.
+The transport limit is configurable from 1 to 32,000,000 bytes and defaults to
+256,000. It does not bound native providers' implicit context or allow removing
+required deciding evidence. Source capture retains its narrower upstream limits.
+
+The wire format is canonical sorted-key JSON, `ensure_ascii=False`, separators
+`(',', ':')`, no NaN and no trailing newline. `declared_bytes` reaches a fixed point
+including its own digits and the 64-character digest. SHA-256 covers the canonical
+whole envelope with only `digest` removed. Verify reconstructs the canonical packet
+from the latest fresh persisted assessment/review and the declared budget, and
+requires identical bytes. Reformatting, reordering evidence, recalculating a forged
+digest, changing omissions or review fields, new unreviewed assessments, and source/
+method/project changes all fail verification. Historical packets remain files but
+are no longer current handoffs after those changes.
+
+Output policy deliberately preserves **all existing files**: pack requires a new
+`.json` filename and an existing parent, rejects symlinks, secret/state/excluded
+paths and native instruction names, stages a private file, then atomically links
+it into the final destination without overwriting. Relative output/input packet
+paths resolve against the selected project. Failure leaves no new empty destination.
+External owners do not share Astra's lock; source pins are rechecked before commit,
+not protected by a global filesystem transaction. Verify is read-only.
+
+`method_upgrade.preview_upgrade(project)` returns `astra-method-upgrade-v1`:
+`{from_version,to_version,expected_revision,expected_digest,conflicts,changes,ready,
+already_current?}`. Changes are exact `{path:{before,after}}` previews.
+`apply_upgrade(project,expected_revision,expected_digest)` requires those current
+pins and returns `{applied,method_version?,...project_context}`. Reapplying old pins
+fails; explicitly applying a fresh already-current preview is a no-op.
+
+New adoptions use 2.1.0. Existing adoption never upgrades automatically. Known 2.0.0
+base clauses and guide are retained in code for three-way comparison. A base clause
+must appear exactly once, unchanged, in each corresponding current clause/guide;
+custom prefix/suffix content survives insertion of the new clause. Unknown/edited/
+ambiguous bases produce conflicts and no writes. No launch snapshot is rewritten.
+
+`project_lock(project, *, write=True)` is reentrant per thread and serializes policy
+readers/writers via a project directory flock; writers also retain the existing
+`.project.lock`. Directory locking permits read-only clones without creating ignored
+lock files. `load_project` and `project_context` participate. Upgrade stages a bounded
+private `.astra/.method-upgrade.json` rollback journal and fsyncs it before replacing
+method, guide and manifest. Exceptions restore the original exact bytes; if rollback
+itself is interrupted, reads fail closed until explicit apply with the original pins
+restores the old state and retries. Unknown external edits stop recovery without
+clobbering them. This protects cooperating Astra readers, not arbitrary native reads
+or external owner writers. No cross-filesystem atomicity is claimed.
+
+Machine schema: `session_tests/fixtures/assessment/handoff.schema.json`. The check
+input schema remains `session_tests/fixtures/assessment/schema.json`.
+
+## Authenticated inspector review API
+
+`web/review.js` supplies the work-review surface within the existing vanilla project
+shell; static routes include `/review.js`. The module renders untrusted reads using
+DOM/textContent, keeps inspection selection browser-local, and exposes no assignment
+or generic domain-write endpoint. Work reference, lane/worker and current method are
+shown separately from the saved next-launch assignment. The four review distinctions
+and four execution/capture/remote/artifact states remain separate.
+
+All routes below require exact loopback Host, same Origin when present, and the current
+`X-Astra-Token`, including GET reads. Errors are JSON `{error}`. POST bodies require
+application/json, 1–64,000 bytes and an exact object key set; duplicate JSON fields,
+nonfinite numbers, malformed types and extra authority fields fail closed. Work-query
+strings are bounded to 8,192 characters with single, nonblank expected parameters.
+
+| Route | Input | Result / side effect |
+| --- | --- | --- |
+| GET `/api/health` | none | `{session,status:"ready",app_version}` |
+| GET `/api/works` | no query | `{project_id,adopted,writable,works,coverage,limit:500,assignment:{work_ref,lane_ref,worker_ref}}` |
+| GET `/api/work` | `work_ref` | `{project_id,writable,snapshot,inputs,history,input_template}`; current inspect_work, matching descriptor paths, newest-first history; no assessment creation |
+| GET `/api/assessments` | `work_ref` | `{history}`; at most 100 saved summaries and dynamic stale reasons |
+| GET `/api/assessment` | `work_ref,assessment_id` | exact read_assessment receipt; rejects another work or project |
+| POST `/api/check` | `{project_id,work_ref,persist:bool,input_file:null|string}` | shared assess result; descriptor admission/freshness is validated by the engine |
+| POST `/api/review` | `{project_id,work_ref,assessment_id,expected_digest,verdict,reviewer,rationale}` | shared explicit review receipt; stale/wrong digest preflight returns 409; other service validation returns 400 |
+| POST `/api/handoff/preview` | `{project_id,work_ref,budget:int}` | shared complete preview envelope/readiness and omissions; writes no file |
+
+The session's canonical project path is authoritative; a browser cannot supply another
+project directory or native source paths. Check and inspection use exactly the CLI's
+`selected_sources(session,work_ref)`: only existing launch-bound associations, no ambient
+log discovery or relabeling based on what the browser happens to show. `persist:true`
+and review require an adopted project-bound session; unadopted and legacy unbound
+sessions can inspect and explicitly `persist:false` without any project adoption/writes.
+Read-only inspection never evaluates or saves a new assessment. Existing `/api/state`
+also includes null-or-explicit work/lane/worker refs without changing them.
+
+Opening work loads its current snapshot and newest saved assessment, if one exists.
+Subsequent refreshes retain the chosen receipt; the check action explicitly changes it
+to the just-created result. No refresh records a review. A current-source option clears the displayed assessment
+without deleting its saved receipt. `input_template` supplies shell-quoted resume and
+check commands for this exact session/state directory, preserving source association. Review dialogs bind immutable
+IDs/digest and preserve rationale on failure. Server checks remain authoritative even
+when a browser's displayed source capture is stale. Source text is evidence only.
+The browser offers explicit verdict choices without classifying finding severities
+as acceptance blockers. The shared review service alone determines verdict eligibility;
+its rejection is shown in the dialog with the user's reviewer and rationale preserved.
+
+`cli.server_info` accepts the original health contract for shutdown compatibility and
+returns its optional `app_version`. `ensure_server` reuses an exact current version,
+authenticates and stops an older/versionless inspector, then starts and verifies a new
+one. Newer or unparseable versions refuse automatic replacement. Failed shutdown stops
+replacement. The original POST `/api/stop` body remains `{}`; no PID signalling, native
+worker termination, launch mutation or session erasure is involved. Use the new URL/token
+returned by `astra inspect` after replacement; old browser tabs cannot reconnect themselves.
+
+
+## Explicit owner declarations (application 0.3.1)
+
+`astra init [PROJECT] --owners FILE` accepts a UTF-8 JSON object, capped at
+64,000 bytes. `FILE` may be outside the project; every declared content path is
+relative to the selected project. Duplicate JSON keys, unknown fields, symlinks,
+missing paths, parent/absolute paths and secret/excluded directories are rejected
+before adoption creates any paths. The programmatic equivalent is
+`initialize(project, owners=Path(...))`. The exact configuration is:
+
+```json
+{
+  "schema": "astra-owners-v1",
+  "bindings": {
+    "work": {"kind": "files", "path": "documents/nested"},
+    "graph": {"kind": "files", "path": "relationships.txt"}
+  },
+  "observation": {
+    "records": ["additional/work.json"],
+    "ledgers": ["audit/events.jsonl"],
+    "roster": "team.json"
+  },
+  "context": ["policy/local.txt"]
+}
+```
+
+Only `schema` is required. Optional `bindings` accepts any subset of `work`,
+`evidence`, `claim`, `inquiry`, `change`, `handoff`, `review`, `learning`, `reuse`,
+`resource`, `graph`. Every binding contains exactly `kind` and `path`. A `files`
+owner is an existing regular file/directory, left read-only. A `sqlite` binding
+must name `.astra/state/work.db`; omitted primitives use that fallback. External
+owners may not occupy the fallback path. An existing `.astra/work.db` blocks new
+adoption unless explicitly bound as a `files` owner. No import or migration occurs.
+Map all primitives that database already owns, including its graph, to preserve
+its authority. Other unmanaged Astra artifact collisions still fail closed.
+
+Optional `observation` accepts exactly `records` (JSON files or directory roots),
+`ledgers` (JSONL files), and `roster` (one JSON file). Each array and `context` has
+at most 16 distinct paths. Context files must be UTF-8 `.md`/`.txt`, at most 16,000
+bytes each. Their actual content is included in the supplied project context and
+method digest, so edits stale reviews, handoffs and launch context. Declarations
+are stored as manifest `bindings`, `observation` and `context` fields. Repeated
+adoption is idempotent; a different supplied configuration fails, including during
+interrupted adoption recovery. There is no configuration-update command in 0.3.1.
+
+A manifest's nonempty `profile` label is compatibility metadata only. It does not
+select adapters, additional rules, roots or digest identity. Missing observation
+and context fields in older manifests mean no additional declarations. Folder
+names such as registry, wiki, lanes and department carry no authority by themselves.
+
+Work listing recursively enumerates JSON under declared work/evidence/claim/
+inquiry/change/handoff roots plus `observation.records`, bounded to 1,000 visited
+directories and 500 files/items. It supports object records with a nonempty
+`title`, `outcome` or `work_id`; if present, evidence/claims/open_questions/
+dependencies must be arrays. `schema` labels do not choose policy. It also supports
+a legacy step container `{ "steps": [{ "sid": "step-1", "title": "Step" }] }`,
+with unique bounded IDs addressed by `#step-1`. No specific filename is required.
+Unsupported, malformed or unavailable JSON candidates within a declared listing
+root are omitted individually with explicit coverage details; supported work
+remains available from the same authoritative root. Explicit `inspect_work` on
+any such candidate still fails closed. Unadopted projects return
+no automatic work listing; explicit `file:` and `legacy:ID` review stays read-only.
+`legacy:ID` supports the existing `.astra/work.db` events/heads layout only.
+
+The inspector observes declared record roots and review JSONL bindings. It reports
+unsupported formats and undeclared roster coverage. Its record projection is
+capped at 80 files; step containers remain available through work listing/detail.
+Roster support is the narrow `roles:[{lane,name,onboarded_skills:[{id}]}]` structure.
+Ledger support is the existing event object structure with `event`, `contract`,
+`lane` or declared roster `role`, optional `session_id`, `worker_session_id`, `ts`,
+`verdict` and review details. These are owner assertions. It never infers a lane
+from a directory or reads sibling reports/wiki links. Declared evidence links
+remain observable. A mapped graph remains with its external owner. Native logs
+retain project and launch identity scope; no special recall script is recognized.
+The old observer `recall_count` field is inert, retained at zero for compatibility.
+
+`checks` supports `applicable:["capabilities","comparisons","accounting","learning"]`
+as an optional declaration. Each family is evaluated when its input exists or it
+is named applicable. A declared family with missing input yields a material
+question; an entirely undeclared family adds no obligation. Explicit
+`not_applicable` with a reason remains supported. Unknown families are rejected.
+An empty check object proves no domain coverage. Review remains an explicit
+operator assertion, and exact-version freshness/mandatory closure are unchanged.
+
+Run the neutral example from the repository root:
+
+```sh
+python3 examples/owner-declarations/prepare_example.py
+```
+
+It creates only a new temporary project, adopts explicit nested owners, prints
+CLI commands and asserts that CLI listing, observer projection and declared
+context agree. It does not launch a provider or modify an existing project.
+
+
+### Partial owner listing and hidden paths
+
+`work_listing(project)` returns `{works:[...],coverage:{status,scope,omitted:[...]}}`.
+Each omitted candidate has `{path,status:"unsupported-or-unavailable",reason}`;
+reasons are sanitized and capped at 300 characters. Status is `partial` when
+candidates were omitted and `bounded` otherwise; bounded never means complete
+world/project coverage. Traversal/file-count limits still fail closed.
+`list_work(project)` remains a rows-only compatibility wrapper. `/api/works`
+retains its `works` array and adds structured `coverage`; the inspector's work
+count visibly identifies partial coverage and the number of omitted inputs.
+Both plain `astra work list` and `astra work list --json` emit per-candidate
+coverage notices to stderr. JSON stdout remains the existing array for consumers.
+
+Safe hidden records and nested hidden directories are supported consistently in
+owner declarations, assessment, declared-root discovery, observer record projection
+and declared evidence links. Project-relative path admission is shared through
+`owner_path`; `.git`, `.ssh`, `.aws`, `node_modules`, secret/credential/password/
+token names, `.env*`, parent escapes and symlink components remain excluded.
+Hidden paths are not discovered outside explicitly declared roots or links.

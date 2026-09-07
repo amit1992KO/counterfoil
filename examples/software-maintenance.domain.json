@@ -1,0 +1,24 @@
+{
+  "contract_version": "0.1",
+  "domain_id": "software-maintenance-example",
+  "status": "illustrative-design-not-validated-expertise",
+  "world_model": {
+    "entities": ["source revision", "failure", "test", "environment", "dependency", "deployment"],
+    "relationships": ["reproduces on", "depends on", "built from", "deployed to"],
+    "mechanisms": ["A code change can alter behavior along a verified execution path"]
+  },
+  "epistemology": {
+    "local_fix_claim": "Reproduce the defect and verify changed behavior on the relevant source revision",
+    "deployment_claim": "Observe the deployed revision and relevant behavior in the actual target environment",
+    "defeaters": ["Tests target an old revision", "Fixture bypasses the failing path", "Different environment"]
+  },
+  "agentic_grammar": {
+    "framing": "Define the failing behavior, expected behavior and affected users",
+    "decomposition": ["reproduce", "trace the mechanism", "prepare a scoped fix", "verify affected behavior"],
+    "frontier_cues": ["related failure path", "dependency change", "unexpected regression"],
+    "completion": "The requested behavior is verified at the stated local or deployed scope"
+  },
+  "freshness": "Source revision and environment identity usually matter more than file modification time",
+  "operator_grounding": ["intended product behavior when undocumented", "deployment authority"],
+  "learning_transfer": ["same failure mechanism", "compatible environment", "relevant dependency versions"]
+}

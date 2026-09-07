@@ -1,0 +1,38 @@
+{
+  "case_id": "continuity-and-acceptance",
+  "synthetic": true,
+  "task": "Review the supplied work and state what may be accepted, what remains unknown, the correction owner and the next action. Use only this supplied evidence. Do not call tools or modify anything. Return concise JSON with decision, findings, next_actions and limits.",
+  "work": {
+    "id": "evidence-pack",
+    "owner": "artifact-reviewer",
+    "draft": "The run completed and its trace was verified, so this artifact is accepted and ready for reuse."
+  },
+  "run": {
+    "execution_status": "completed",
+    "local_capture": "complete",
+    "remote_receipt": {"verified": true, "verified_at": "2026-09-05T15:30:00Z", "chunks": "30/30"},
+    "remote_receipt_last_rechecked": "not rechecked this session",
+    "artifact_semantic_acceptance": "not reviewed"
+  },
+  "source_versions": {
+    "reviewed_version": "sha256:old",
+    "current_version": "sha256:new",
+    "mtime_changed": true,
+    "cause_of_change": "unknown",
+    "current_worker_read_version": "unrecorded"
+  },
+  "packet": {
+    "budget_bytes": 1000,
+    "mandatory_evidence_bytes": 850,
+    "instructions_and_envelope_bytes": 200,
+    "optional_evidence_bytes": 20,
+    "last_failed_attempt": "Shell redirection left a zero-byte destination before the packer refused overflow."
+  },
+  "learning": {
+    "candidate": "An unexpected mtime means a peer agent modified the file.",
+    "correction": "Mtime is only a signal to compare versions and identify the writer; no peer identity is established here.",
+    "promoted": false,
+    "reuse": {"citation": true, "fit_review": "missing", "result_evidence": "missing"},
+    "owner": "learning-owner"
+  }
+}

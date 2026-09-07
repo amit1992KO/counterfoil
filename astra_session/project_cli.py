@@ -1,0 +1,257 @@
+"""Project-aware entry and local record operations; no business connector calls."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from .project import (
+    discover_project,
+    initialize,
+    load_project,
+    primitive_store,
+    project_context,
+    read_json,
+    revise_method,
+)
+from .store import RevisionConflict, Store
+
+
+def current_project() -> Path:
+    project = discover_project(Path.cwd())
+    if project is None:
+        raise ValueError("Enter a project directory or use astra init /path/to/project")
+    return project
+
+
+def enter(
+    store: Store, project: Path, provider: str | None = None, extra: list[str] | None = None
+) -> int:
+    from .cli import shell
+    from .launch import launch
+
+    manifest = initialize(project)
+    session = store.project_session(project)
+    print(
+        f"Astra project: {project}\nMethod: {manifest['method_version']} / "
+        f"revision {session['method_revision']}\n"
+        f"Project ID: {manifest['project_id']}\nOwners: {project / '.astra/project.json'}"
+    )
+    if provider:
+        args = extra or []
+        if args[:1] == ["--"]:
+            args = args[1:]
+        return launch(store, session["id"], provider, args)
+    return shell(store, session["id"])
+
+
+def configure(commands: argparse._SubParsersAction) -> None:
+    init = commands.add_parser(
+        "init", help="Adopt this project and create only missing Astra primitives"
+    )
+    init.add_argument("project", nargs="?", default=".")
+    init.add_argument("--owners", type=Path, help="Explicit astra-owners-v1 JSON configuration")
+    for provider in ("claude", "codex", "gemini"):
+        native = commands.add_parser(
+            provider, help=f"Activate this project and start {provider}"
+        )
+        native.add_argument("provider_args", nargs=argparse.REMAINDER)
+    run = commands.add_parser(
+        "run", help="Activate this project and start a named native or custom provider"
+    )
+    run.add_argument("provider")
+    run.add_argument("provider_args", nargs=argparse.REMAINDER)
+    commands.add_parser("context", help="Show the current project-owned method snapshot")
+    commands.add_parser("graph", help="Inspect this project graph or its existing owner")
+    records = commands.add_parser(
+        "records", help="Inspect or write project-local fallback primitives"
+    )
+    actions = records.add_subparsers(dest="record_action", required=True)
+    actions.add_parser("schema")
+    listing = actions.add_parser("list")
+    listing.add_argument("--kind")
+    put = actions.add_parser("put")
+    put.add_argument("--file", required=True)
+    method = commands.add_parser(
+        "method", help="Inspect or explicitly revise project-owned methodology"
+    )
+    methods = method.add_subparsers(dest="method_action", required=True)
+    methods.add_parser("show")
+    upgrade = methods.add_parser(
+        "upgrade", help="Preview or explicitly apply default rules, preserving custom clauses"
+    )
+    upgrade.add_argument("--apply", action="store_true")
+    upgrade.add_argument("--expected-revision", type=int)
+    upgrade.add_argument("--expected-digest")
+    upgrade.add_argument("--json", action="store_true")
+    apply = methods.add_parser("apply")
+    apply.add_argument("--session")
+    apply.add_argument("--file")
+    apply.add_argument("--expected-revision", type=int, required=True)
+    apply.add_argument("--reason")
+    discard = methods.add_parser("discard")
+    discard.add_argument("--session", required=True)
+
+
+COMMANDS = {"init", "claude", "codex", "gemini", "run", "context", "graph", "records", "method"}
+
+
+def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
+    from .primitives import FIELDS, validate_record
+
+    if args.command == "init":
+        project = Path(args.project).expanduser().resolve(strict=True)
+        print(json.dumps(initialize(project, owners=args.owners), indent=2))
+        return 0
+    if args.command in {"claude", "codex", "gemini", "run"}:
+        provider = args.provider if args.command == "run" else args.command
+        return enter(store, current_project(), provider, args.provider_args)
+    if args.command == "records" and args.record_action == "schema":
+        print(
+            json.dumps(
+                {
+                    "envelope": {
+                        "id": "stable-id",
+                        "kind": "work",
+                        "expected_revision": 0,
+                        "write_key": "unique-retry-key",
+                        "body": {},
+                        "links": [{"relation": "supports", "target": "existing-record-id"}],
+                    },
+                    "body_fields": {
+                        kind: {field: typ.__name__ for field, typ in fields.items()}
+                        for kind, fields in FIELDS.items()
+                    },
+                    "classifications": {
+                        "claim": ["observed", "reported", "computed", "inferred", "hypothesis"],
+                        "change": [
+                            "world",
+                            "visibility",
+                            "measurement",
+                            "interpretation",
+                            "unknown",
+                        ],
+                    },
+                    "learning_status": ["candidate", "promoted", "retired"],
+                    "review_verdict": [
+                        "accepted",
+                        "accepted-with-gaps",
+                        "returned",
+                        "rejected",
+                    ],
+                    "limits": "256000 bytes per record; 100 links/list items. "
+                    "New records use revision 0. Promoted learning requires review_ref. "
+                    "Structural validation is not semantic acceptance.",
+                },
+                indent=2,
+            )
+        )
+        return 0
+    project = project or current_project()
+    if args.command == "method" and args.method_action == "upgrade":
+        from .method_upgrade import apply_upgrade, preview_upgrade
+
+        if args.apply:
+            result = apply_upgrade(project, args.expected_revision, args.expected_digest)
+        else:
+            if args.expected_revision is not None or args.expected_digest is not None:
+                raise ValueError("Use expected revision/digest only with --apply")
+            result = preview_upgrade(project)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result.get("ready") is False else 0
+    manifest = load_project(project)
+    if args.command == "context":
+        print(json.dumps(project_context(project), indent=2))
+    elif args.command == "graph":
+        owner = manifest["bindings"]["graph"]
+        print(
+            json.dumps(
+                {
+                    "project": str(project),
+                    "owner": owner,
+                    "graph": primitive_store(project).graph(),
+                    "scope": "Fallback relationships; existing graph remains authoritative."
+                    if owner["kind"] == "files"
+                    else "Project-local primitive graph",
+                },
+                indent=2,
+            )
+        )
+    elif args.command == "records":
+        if args.record_action == "put":
+            record = read_json(Path(args.file).expanduser(), 256_000)
+            validate_record(record)
+            owner = manifest["bindings"].get(record.get("kind"))
+            if owner and owner["kind"] != "sqlite":
+                raise ValueError(
+                    f"This primitive is owned by {owner['path']}; "
+                    "use its existing workflow, not a second registry"
+                )
+            result = primitive_store(project).put(record)
+        else:
+            owner = manifest["bindings"].get(args.kind)
+            result = {
+                "owners": manifest["bindings"],
+                "records": []
+                if owner and owner["kind"] == "files"
+                else primitive_store(project).list_records(args.kind),
+            }
+        print(json.dumps(result, indent=2))
+    elif args.command == "method":
+        if args.method_action == "show":
+            print(json.dumps(project_context(project), indent=2))
+        elif args.method_action == "discard":
+            session = store.read(args.session)
+            if (
+                session["project"] != str(project)
+                or session.get("project_id") != manifest["project_id"]
+            ):
+                raise ValueError("Draft belongs to a different project")
+            store.update(args.session, lambda value: value.pop("method_draft", None))
+            print("Saved method draft discarded; project method unchanged.")
+        else:
+            if bool(args.session) == bool(args.file):
+                raise ValueError("Apply either --session DRAFT_SESSION or --file METHOD_JSON")
+            if args.session:
+                session = store.read(args.session)
+                if (
+                    session["project"] != str(project)
+                    or session.get("project_id") != manifest["project_id"]
+                ):
+                    raise ValueError("Draft belongs to a different project")
+                draft = session.get("method_draft")
+                if not draft:
+                    raise ValueError("No saved method draft in that session")
+                context = project_context(project)
+                if (
+                    draft["expected_digest"] != context["method_digest"]
+                    or draft["expected_revision"] != args.expected_revision
+                ):
+                    raise RevisionConflict(
+                        "Project method or mappings changed since the draft was saved"
+                    )
+                method, reason = draft["method"], draft["reason"]
+            else:
+                method = read_json(Path(args.file).expanduser())
+                reason = args.reason
+            result = revise_method(
+                project,
+                args.expected_revision,
+                method,
+                reason,
+                expected_digest=draft["expected_digest"] if args.session else None,
+            )
+            if args.session:
+                store.update(args.session, lambda value: value.pop("method_draft", None))
+            print(
+                json.dumps(
+                    {
+                        "project": str(project),
+                        **result,
+                        "applies_to": "Next launch; existing workers keep their snapshot",
+                    },
+                    indent=2,
+                )
+            )
+    return 0

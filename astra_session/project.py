@@ -1,0 +1,628 @@
+"""Idempotent project adoption, existing-owner bindings and local method revisions."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import tempfile
+import threading
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from .owner_config import DATABASE, read_config, read_context, validate_config
+from .primitives import FIELDS, PrimitiveStore
+from .store import DEFAULT_METHOD, RevisionConflict, atomic_json, now
+
+MANIFEST = ".astra/project.json"
+METHOD_VERSION = "2.1.0"
+START = "<!-- ASTRA PROJECT START -->"
+END = "<!-- ASTRA PROJECT END -->"
+PENDING = ".astra/.adoption.json"
+ENTRY_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+BRIDGE = (
+    "\n" + START + "\n"
+    "Apply this project’s Astra method in `.astra/METHOD.md` and its owner mappings in "
+    "`.astra/project.json`. Read `.astra/method.json` for the current WS00–WS05 revision. "
+    "Existing project instructions, permissions and domain owners remain authoritative. "
+    "Do not substitute another project’s context. Record actual capability loads, evidence "
+    "limits, corrections and the owner of the next action.\n" + END + "\n"
+)
+BASE_GUIDE_2_0 = """# Astra in this project
+
+This is a project-owned operating method. Its version is pinned in `.astra/project.json`;
+its current instructions and revision history live in `.astra/method.json`. Apply the six
+WS responsibilities concurrently where relevant, never as six mandatory stages or agents.
+
+## Entry and capabilities
+
+Read the manifest owner bindings and the existing root and applicable nested project
+instructions first. Native tool grants, credentials, hooks and human approvals stay with
+their existing owners. A provider swap does not transfer these capabilities. State the
+project, method revision, role and work scope. Separate configured, available, actually
+loaded and actually called capabilities. A skill named in a brief is not proof of loading.
+An Astra launch receipt proves supplied instructions, not your acknowledgment or compliance.
+
+## Work, evidence and review
+
+Frame the outcome, beneficiary, acceptance and explicit write paths before consequential
+work. Validate a brief's premises against its cited source, rather than a session summary.
+For inquiry, name competing explanations, an observation that distinguishes them and a stop
+condition. A comparison baseline must precede the event; a control must differ meaningfully
+from the treatment. An available connector may still lack the deciding measurement.
+
+Bind claims to dated evidence, its versions, warrant and limits. Keep reported observations,
+computed results and inference distinct. Test important negative conclusions with a negative
+control when feasible. A successful HTTP response is not proof of the expected page content.
+Classify world, visibility, measurement and interpretation changes separately. Preserve the
+old claim and its justification; a corrected interpretation does not erase valid observations.
+
+Review consequential results using the deciding evidence or a permitted repeat read. Record
+inconclusive results honestly and name the next instrument, owner and gate; do not repeat a
+metered call that cannot resolve the question. Account for shared connector use across lanes.
+No database row, review assertion or model proposal grants permission for an external action.
+
+## Continuity and learning
+
+Resolve the current authoritative owner before writing. Existing registries, contracts,
+deliverable homes and graphs are retained through the manifest; do not duplicate their status
+in Astra's fallback database. Keep stable work IDs and versioned handoffs across providers.
+Measure the available context budget after required boot material; include only relevant
+evidence and name every material omission. Hash after the final edit. Recheck changed sources
+before relying on the next launch's context and reopen affected conclusions.
+
+Route a correction to the document or registry that owns it. A wiki entry alone is not a
+completed learning loop: identify the owning update, its review and a subsequent use that
+tests structural fit. Candidate, promoted, reused and validated are separate states. Project
+learning stays in this project unless the operator explicitly chooses to generalize it.
+
+## Local primitives
+
+Run `astra records schema` for the exact fallback record contract and primitive body fields.
+Use `astra records put --file record.json` for a revision-checked write with a stable retry
+key. Use `astra records list` and `astra graph` for inspection. If a primitive maps to an
+existing file owner, work through that owner instead; these commands will not create a
+second authority. The embedded SQLite database supplies missing work, evidence, claim,
+inquiry, change, handoff, review, learning, reuse, resource-accounting and graph primitives.
+Its validation is structural; good evidence and semantic acceptance still require review.
+
+The runtime database is private and ignored by Git. It is local to this checkout; Git does
+not synchronize its contents. Use an explicitly selected handoff when moving private work.
+"""
+
+
+GUIDE_ADDITION = """
+## Explicit evidence loop (2.1.0)
+
+Select work with `astra work select REF --lane LANE --worker WORKER`. Run `astra check`
+for structural findings, named owners and correction actions. For strict domain schemas,
+use `astra check --input-template` and an explicitly saved `.astra/review-inputs/NAME.json`
+descriptor; do not add unsupported fields to owner records. Review explicitly with
+`astra review --assessment ID --verdict accepted-with-gaps --reviewer NAME --rationale TEXT
+--expected-digest DIGEST`. An unqualified acceptance requires no errors or material questions.
+
+Use `astra handoff preview`, then explicit `pack --output NEW.json` and
+`verify --file NEW.json`.
+The whole UTF-8 envelope must fit its transport budget, including metadata and omissions.
+Required deciding evidence cannot be silently removed: use lossless evidence, explicitly
+revise the work contract or budget, or stop. Qualified reviews preserve unresolved findings
+and limits; they do not restore redacted bytes or authorize an external action.
+
+Citing or discussing an unpromoted candidate is not application, proven reuse or a promotion
+violation. Applying a candidate invokes its owner's promotion and structural-fit requirements.
+Checks happen on explicit requests, not automatically on every native tool use. Use
+`astra method upgrade` to preview changed defaults; adoption never upgrades existing policy.
+"""
+GUIDE = BASE_GUIDE_2_0 + GUIDE_ADDITION
+UPGRADE_PENDING = ".astra/.method-upgrade.json"
+_LOCK_GUARD = threading.Lock()
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCK_DEPTH = threading.local()
+
+
+def safe_path(project: Path, relative: str) -> Path:
+    if not isinstance(relative, str) or not relative or "\\" in relative:
+        raise ValueError("Expected a project-relative path")
+    rel = Path(relative)
+    if rel.is_absolute() or any(part in {".", ".."} for part in relative.split("/")):
+        raise ValueError("Path must stay inside this project")
+    path = project
+    for part in rel.parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError(f"Symlink project path refused: {relative}")
+    if not path.resolve().is_relative_to(project):
+        raise ValueError("Project path escape refused")
+    return path
+
+
+def discover_project(start: Path) -> Path | None:
+    current = start.expanduser().resolve(strict=True)
+    if not current.is_dir():
+        current = current.parent
+    fallback = None
+    for folder in (current, *current.parents):
+        if folder == Path.home().resolve() or folder == Path(folder.anchor):
+            break
+        if (
+            (folder / MANIFEST).exists()
+            or (folder / ".git").exists()
+            or any(
+                (folder / name).is_file()
+                for name in ("pyproject.toml", "package.json", "Cargo.toml", "go.mod")
+            )
+        ):
+            return folder
+        if fallback is None and any((folder / name).is_file() for name in ENTRY_FILES):
+            fallback = folder
+    if current in {Path.home().resolve(), Path(current.anchor)}:
+        return None
+    return fallback or current
+
+
+@contextmanager
+def project_lock(project: Path, *, write: bool = True) -> Iterator[None]:
+    """Reentrant per-thread lock plus interprocess flock, shared by all policy readers."""
+    project = project.resolve()
+    key = str(project)
+    with _LOCK_GUARD:
+        local = _LOCKS.setdefault(key, threading.RLock())
+    with local:
+        active = getattr(_LOCK_DEPTH, "active", set())
+        if key in active:
+            yield
+            return
+        directory = safe_path(project, ".astra")
+        if write:
+            directory.mkdir(mode=0o700, exist_ok=True)
+        # The directory exists in adopted checkouts even when ignored lock files
+        # are absent. Locking it permits read-only clones without creating files.
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            lock_fd = None
+            if write:
+                lockpath = safe_path(project, ".astra/.project.lock")
+                lock_fd = os.open(lockpath, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            _LOCK_DEPTH.active = active | {key}
+            try:
+                yield
+            finally:
+                _LOCK_DEPTH.active = active
+                if lock_fd is not None:
+                    os.close(lock_fd)
+        finally:
+            os.close(directory_fd)
+
+
+def read_json(path: Path, limit: int = 100_000) -> dict:
+    if path.stat().st_size > limit:
+        raise ValueError(f"Configuration too large: {path.name}")
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected object: {path.name}")
+    return value
+
+
+def load_project(project: Path) -> dict:
+    project = project.expanduser().resolve(strict=True)
+    with project_lock(project, write=False):
+        if safe_path(project, UPGRADE_PENDING).exists():
+            raise ValueError(
+                "Interrupted method upgrade; run astra method upgrade --apply with"
+                " its original expected revision/digest to recover"
+            )
+        manifest = read_json(safe_path(project, MANIFEST))
+        validate_manifest(project, manifest)
+        return manifest
+
+
+def validate_manifest(project: Path, manifest: dict) -> None:
+    if manifest.get("schema") != "astra-project-v1":
+        raise ValueError("Unsupported Astra project manifest")
+    try:
+        uuid.UUID(manifest["project_id"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid project identity") from exc
+    version = manifest.get("method_version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Invalid pinned method version")
+    if not isinstance(manifest.get("profile"), str) or not manifest["profile"].strip():
+        raise ValueError("Project profile must be nonempty compatibility metadata")
+    if not isinstance(manifest.get("created_at"), str) or not manifest["created_at"]:
+        raise ValueError("Missing project creation timestamp")
+    paths = [manifest.get(key) for key in ("database", "method_file", "guide_file")]
+    for path in paths:
+        safe_path(project, path)
+    if len(set(paths + [MANIFEST])) != 4:
+        raise ValueError("Project artifacts must have distinct paths")
+    bindings = manifest.get("bindings")
+    if not isinstance(bindings, dict) or set(bindings) != set(FIELDS) | {"graph"}:
+        raise ValueError("Manifest must map every primitive owner")
+    for binding in bindings.values():
+        if (
+            not isinstance(binding, dict)
+            or not isinstance(binding.get("kind"), str)
+            or binding["kind"] not in {"files", "sqlite"}
+        ):
+            raise ValueError("Unknown primitive owner type")
+        path = safe_path(project, binding.get("path"))
+        if binding["kind"] == "files" and not path.exists():
+            raise ValueError(f"Existing primitive owner is missing: {binding['path']}")
+        if binding["kind"] == "sqlite" and binding["path"] != manifest["database"]:
+            raise ValueError("SQLite bindings must use this project database")
+    validate_config(
+        project,
+        {
+            "schema": "astra-owners-v1",
+            "bindings": bindings,
+            "observation": manifest.get("observation", {}),
+            "context": manifest.get("context", []),
+        },
+    )
+    if not isinstance(manifest.get("providers", {}), dict):
+        raise ValueError("providers must be an adapter mapping")
+
+
+def _write_text(path: Path, text: str) -> None:
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    fd, temporary = tempfile.mkstemp(prefix=".astra-write-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def validate_bridges(project: Path) -> None:
+    for name in ENTRY_FILES:
+        path = safe_path(project, name)
+        if not path.is_file() or path.stat().st_size > 300_000:
+            raise ValueError(f"Managed Astra bridge missing or invalid: {name}")
+        text = path.read_bytes().decode("utf-8")
+        if text.count(START) != 1 or text.count(END) != 1 or BRIDGE not in text:
+            raise ValueError(f"Managed Astra bridge changed in {name}; restore it explicitly")
+
+
+def finish_adoption(project: Path, journal: dict) -> dict:
+    """Resume only known adoption bytes; changed user files always stop recovery."""
+    expected_files = {
+        ".astra/.gitignore",
+        ".astra/method.json",
+        ".astra/METHOD.md",
+        *ENTRY_FILES,
+    }
+    if journal.get("schema") != "astra-adoption-v1":
+        raise ValueError("Unknown adoption recovery marker")
+    manifest, files = journal.get("manifest"), journal.get("files")
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(files, dict)
+        or set(files) != expected_files
+    ):
+        raise ValueError("Incomplete adoption recovery marker")
+    validate_manifest(project, manifest)
+    if (manifest["database"], manifest["method_file"], manifest["guide_file"]) != (
+        ".astra/state/work.db",
+        ".astra/method.json",
+        ".astra/METHOD.md",
+    ):
+        raise ValueError("Unexpected adoption recovery artifact paths")
+    for name, change in files.items():
+        if (
+            not isinstance(change, dict)
+            or set(change) != {"before", "after"}
+            or not isinstance(change["after"], str)
+            or (change["before"] is not None and not isinstance(change["before"], str))
+        ):
+            raise ValueError("Invalid adoption recovery file contents")
+        path = safe_path(project, name)
+        if path.exists() and (not path.is_file() or path.stat().st_size > 1_000_000):
+            raise ValueError(f"Adoption recovery file unavailable: {name}")
+        actual = path.read_bytes().decode("utf-8") if path.exists() else None
+        if actual not in (change["before"], change["after"]):
+            raise RevisionConflict(f"{name} changed during adoption; user changes preserved")
+    validate_method_document(json.loads(files[".astra/method.json"]["after"]))
+    database = safe_path(project, manifest["database"])
+    if database.exists():
+        PrimitiveStore(database, manifest["project_id"]).validate()
+    else:
+        database.parent.mkdir(mode=0o700, exist_ok=True)
+        # A crash can leave an unused private staging directory, never a half-created
+        # final database. Recovery generates another staging database if necessary.
+        with tempfile.TemporaryDirectory(prefix=".adoption-", dir=database.parent) as staging:
+            staged = Path(staging) / "work.db"
+            PrimitiveStore(staged, manifest["project_id"]).initialize()
+            os.link(staged, database)  # Refuse a destination created since preflight.
+    for name, change in files.items():
+        path = safe_path(project, name)
+        actual = path.read_bytes().decode("utf-8") if path.exists() else None
+        if actual == change["after"]:
+            continue
+        if actual != change["before"]:
+            raise RevisionConflict(f"{name} changed during adoption; user changes preserved")
+        _write_text(path, change["after"])
+    validate_bridges(project)
+    atomic_json(safe_path(project, MANIFEST), manifest)
+    safe_path(project, PENDING).unlink()
+    return manifest
+
+
+def initialize(project: Path, owners: Path | None = None) -> dict:
+    project = project.expanduser().resolve(strict=True)
+    if not project.is_dir() or project in {Path.home().resolve(), Path(project.anchor)}:
+        raise ValueError("Choose a project directory, not your home or filesystem root")
+    supplied = read_config(project, owners) if owners is not None else None
+    legacy_db = safe_path(project, ".astra/work.db")
+    if (
+        not safe_path(project, MANIFEST).exists()
+        and not safe_path(project, PENDING).exists()
+        and legacy_db.exists()
+    ):
+        if not supplied or not any(
+            b == {"kind": "files", "path": ".astra/work.db"}
+            for b in supplied["bindings"].values()
+        ):
+            raise ValueError(
+                "Existing legacy database requires explicit read-only owner bindings"
+            )
+    with project_lock(project):
+        state = safe_path(project, ".astra/state")
+        if state.exists() and not state.is_dir():
+            raise ValueError(".astra/state must be a directory; existing file left unchanged")
+        if safe_path(project, MANIFEST).exists():
+            manifest = load_project(project)
+            _same_configuration(project, manifest, supplied)
+            project_context(project)
+            validate_bridges(project)
+            PrimitiveStore(
+                safe_path(project, manifest["database"]), manifest["project_id"]
+            ).initialize()
+            pending = safe_path(project, PENDING)
+            if pending.exists():
+                journal = read_json(pending, 2_000_000)
+                if journal.get("manifest") != manifest:
+                    raise ValueError("Adoption recovery marker conflicts with the project")
+                pending.unlink()
+            return manifest
+        if safe_path(project, PENDING).exists():
+            journal = read_json(safe_path(project, PENDING), 2_000_000)
+            _same_configuration(project, journal["manifest"], supplied)
+            return finish_adoption(project, journal)
+        # Preflight all mutations before creating method or provider entry files.
+        names = (
+            ".astra/method.json",
+            ".astra/METHOD.md",
+            ".astra/.gitignore",
+            ".astra/state/work.db",
+        )
+        for name in names:
+            if safe_path(project, name).exists():
+                raise ValueError(
+                    f"Unmanaged Astra file exists: {name}; bind or recover it explicitly"
+                )
+        entries = {}
+        for name in ENTRY_FILES:
+            path = safe_path(project, name)
+            if path.exists() and (not path.is_file() or path.stat().st_size > 256_000):
+                raise ValueError(f"Cannot safely append instruction bridge to {name}")
+            text = path.read_bytes().decode("utf-8") if path.exists() else ""
+            if START in text or END in text:
+                raise ValueError(f"Unmanaged/incomplete Astra bridge in {name}")
+            entries[name] = text if path.exists() else None
+        dbpath = DATABASE
+        configuration = supplied or validate_config(project, {"schema": "astra-owners-v1"})
+        bindings = {kind: {"kind": "sqlite", "path": dbpath} for kind in (*FIELDS, "graph")}
+        bindings.update(configuration["bindings"])
+        manifest = {
+            "schema": "astra-project-v1",
+            "project_id": str(uuid.uuid4()),
+            "method_version": METHOD_VERSION,
+            "method_file": ".astra/method.json",
+            "guide_file": ".astra/METHOD.md",
+            "database": dbpath,
+            "profile": "generic",
+            "observation": configuration["observation"],
+            "context": configuration["context"],
+            "bindings": bindings,
+            "providers": {},
+            "created_at": now(),
+        }
+        for binding in bindings.values():
+            safe_path(project, binding["path"])
+        method = {
+            "revision": 1,
+            "method": dict(DEFAULT_METHOD),
+            "history": [
+                {
+                    "revision": 1,
+                    "method": dict(DEFAULT_METHOD),
+                    "reason": "Project adopted",
+                    "at": now(),
+                }
+            ],
+        }
+        files = {
+            ".astra/.gitignore": {
+                "before": None,
+                "after": "state/\n.project.lock\n.adoption.json\n.method-upgrade.json\n",
+            },
+            ".astra/method.json": {
+                "before": None,
+                "after": json.dumps(method, ensure_ascii=False, indent=2) + "\n",
+            },
+            ".astra/METHOD.md": {"before": None, "after": GUIDE},
+            **{
+                name: {
+                    "before": original,
+                    "after": (original or "")
+                    + BRIDGE
+                    + "\nRelated Astra entry cards: "
+                    + ", ".join(f"[{peer}]({peer})" for peer in ENTRY_FILES if peer != name)
+                    + "\n",
+                }
+                for name, original in entries.items()
+            },
+        }
+        journal = {"schema": "astra-adoption-v1", "manifest": manifest, "files": files}
+        atomic_json(safe_path(project, PENDING), journal)
+        return finish_adoption(project, journal)
+
+
+def project_context(project: Path) -> dict:
+    project = project.expanduser().resolve(strict=True)
+    with project_lock(project, write=False):
+        return _project_context(project)
+
+
+def _project_context(project: Path) -> dict:
+    project = project.expanduser().resolve(strict=True)
+    manifest = load_project(project)
+    methodpath = safe_path(project, manifest["method_file"])
+    method = read_json(methodpath, 2_000_000)
+    validate_method_document(method)
+    guidepath = safe_path(project, manifest["guide_file"])
+    if not guidepath.is_file() or guidepath.stat().st_size > 32_000:
+        raise ValueError("Project method guide missing or exceeds 32000 bytes")
+    guide = guidepath.read_text()
+    owners = "\n".join(
+        f"- {kind}: {binding['kind']} at {binding['path']}"
+        for kind, binding in manifest["bindings"].items()
+    )
+    local = "\n".join(
+        f"Declared project context: {relative}\n" + read_context(safe_path(project, relative))
+        for relative in manifest.get("context", [])
+    )
+    context = (
+        f"Project root: {project}\nProject identity: {manifest['project_id']}\n"
+        f"Project method version: {manifest['method_version']}; "
+        f"revision {method['revision']}.\n"
+        f"Authoritative project mappings:\n{owners}\n{local}\n\n{guide}"
+    )
+    digest = hashlib.sha256(
+        json.dumps(
+            {
+                "manifest": {k: v for k, v in manifest.items() if k != "profile"},
+                "context": local,
+                "method": method["method"],
+                "revision": method["revision"],
+                "guide": guide,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return {
+        "project_id": manifest["project_id"],
+        "project_manifest": MANIFEST,
+        "method_source": "project",
+        "method_revision": method["revision"],
+        "method": method["method"],
+        "method_digest": digest,
+        "context": context,
+        "provider_adapters": manifest.get("providers", {}),
+    }
+
+
+def validate_method(expected: int, method: dict, reason: str) -> None:
+    if type(expected) is not int or expected < 1:
+        raise ValueError("Invalid method revision")
+    if not isinstance(method, dict) or set(method) != set(DEFAULT_METHOD):
+        raise ValueError("Method must contain exactly WS00–WS05")
+    if any(not isinstance(v, str) or not v.strip() or len(v) > 8000 for v in method.values()):
+        raise ValueError("Each workstream needs 1–8000 characters")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+        raise ValueError("A bounded revision reason is required")
+
+
+def validate_method_document(document: dict) -> None:
+    if not isinstance(document, dict):
+        raise ValueError("Method document must be an object")
+    validate_method(document.get("revision"), document.get("method"), "load")
+    history = document.get("history")
+    if not isinstance(history, list) or not history:
+        raise ValueError("Method history must contain the current revision")
+    previous = 0
+    for entry in history:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid method history entry")
+        validate_method(entry.get("revision"), entry.get("method"), entry.get("reason"))
+        if (
+            entry["revision"] <= previous
+            or not isinstance(entry.get("at"), str)
+            or not entry["at"]
+        ):
+            raise ValueError("Invalid method history revision order or timestamp")
+        previous = entry["revision"]
+    if (
+        history[-1]["revision"] != document["revision"]
+        or history[-1]["method"] != document["method"]
+    ):
+        raise ValueError("Method history does not match the current revision")
+
+
+def revise_method(
+    project: Path,
+    expected: int,
+    method: dict,
+    reason: str,
+    *,
+    expected_digest: str | None = None,
+) -> dict:
+    validate_method(expected, method, reason)
+    project = project.expanduser().resolve(strict=True)
+    with project_lock(project):
+        context = project_context(project)
+        if expected_digest is not None and context["method_digest"] != expected_digest:
+            raise RevisionConflict(
+                "Project method or mappings changed since the draft was saved"
+            )
+        manifest = load_project(project)
+        path = safe_path(project, manifest["method_file"])
+        current = read_json(path, 2_000_000)
+        validate_method_document(current)
+        if current["revision"] != expected:
+            raise RevisionConflict("Project method changed; reload before applying")
+        revision = expected + 1
+        current["history"].append(
+            {"revision": revision, "method": method, "reason": reason, "at": now()}
+        )
+        current.update(revision=revision, method=dict(method))
+        if len(json.dumps(current).encode()) > 2_000_000:
+            raise ValueError(
+                "Method history exceeds 2 MB; archive it explicitly before editing"
+            )
+        atomic_json(path, current)
+        return {"revision": revision, "method": method}
+
+
+def primitive_store(project: Path) -> PrimitiveStore:
+    manifest = load_project(project)
+    return PrimitiveStore(safe_path(project, manifest["database"]), manifest["project_id"])
+
+
+def _same_configuration(project: Path, manifest: dict, supplied: dict | None) -> None:
+    if supplied is None:
+        return
+    bindings = {kind: {"kind": "sqlite", "path": DATABASE} for kind in (*FIELDS, "graph")}
+    bindings.update(supplied["bindings"])
+    current = validate_config(
+        project,
+        {
+            "schema": "astra-owners-v1",
+            "bindings": manifest["bindings"],
+            "observation": manifest.get("observation", {}),
+            "context": manifest.get("context", []),
+        },
+    )
+    if dict(supplied, bindings=bindings) != current:
+        raise ValueError("Existing adoption cannot be silently reconfigured")

@@ -1,0 +1,42 @@
+{
+  "schema": "astra-check-fixture-v1",
+  "work_id": "sample",
+  "title": "Sanitized comparison and quota correction",
+  "lane": "alpha",
+  "owner": "fixture owner",
+  "checks": {
+    "capabilities": {
+      "required": ["one", "two", "three", "four"],
+      "declared": ["one", "two", "three", "four"],
+      "capture": "partial",
+      "observed": [
+        {"capability": "one", "stage": "loaded", "evidence_ref": "fixture:load-one"},
+        {"capability": "two", "stage": "loaded", "evidence_ref": "fixture:load-two"}
+      ]
+    },
+    "comparisons": [{
+      "id": "duplicate-control",
+      "treatment": {"model": "sample-definition", "window": ["2026-08-01", "2026-08-02"]},
+      "control": {"window": ["2026-08-01", "2026-08-02"], "model": "sample-definition"},
+      "baseline_at": "2026-08-03T10:00:00Z",
+      "event_at": "2026-08-02T10:00:00Z"
+    }],
+    "accounting": {
+      "coverage": "partial",
+      "calls": [
+        {"connector": "sample", "account": "a", "period": "2026-08", "lane": "alpha", "basis": "free", "units": 3, "evidence_ref": "fixture:free"},
+        {"connector": "sample", "account": "a", "period": "2026-08", "lane": "beta", "basis": "billed", "units": 2, "evidence_ref": "fixture:billed"},
+        {"connector": "sample", "account": "a", "period": "2026-09", "lane": "beta", "basis": "billed", "units": 1, "evidence_ref": "fixture:new-period"}
+      ]
+    },
+    "learning": {
+      "lessons": [
+        {"id": "old", "claim": "Every connector call depleted the same allowance", "status": "candidate"},
+        {"id": "corrected", "claim": "Only billed calls in the same account and period support the quota explanation", "status": "promoted", "supersedes": "old", "review_ref": "r1"}
+      ],
+      "reviews": [{"id": "r1", "target": "corrected", "verdict": "accepted-with-gaps", "reviewer": "fixture reviewer", "evidence": ["fixture:billing"]}],
+      "reuse": [{"learning_id": "corrected", "citation": "wiki:quota"}]
+    }
+  },
+  "states": {"execution": {"status": "completed"}, "capture": {"status": "partial"}, "artifact_acceptance": {"status": "not accepted"}}
+}

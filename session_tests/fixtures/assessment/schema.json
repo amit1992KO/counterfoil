@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Astra structured check evidence (incomplete owner records allowed)",
+  "type": "object",
+  "properties": {
+    "capabilities": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "declared": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "capture": {
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "observed": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "stage": {
+                    "enum": [
+                      "loaded",
+                      "called"
+                    ]
+                  },
+                  "evidence_ref": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "definitions": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "not_applicable",
+            "reason"
+          ],
+          "properties": {
+            "not_applicable": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "comparisons": {
+      "anyOf": [
+        {
+          "type": "array",
+          "maxItems": 80,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "treatment": {
+                "type": "object"
+              },
+              "control": {
+                "type": "object"
+              },
+              "baseline_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "event_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "not_applicable",
+            "reason"
+          ],
+          "properties": {
+            "not_applicable": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "accounting": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "coverage": {
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "calls": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "connector": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "account": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "period": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "lane": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "evidence_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "basis": {
+                    "enum": [
+                      "free",
+                      "billed",
+                      "unknown",
+                      "missing"
+                    ]
+                  },
+                  "units": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "not_applicable",
+            "reason"
+          ],
+          "properties": {
+            "not_applicable": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "learning": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "lessons": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "claim": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "supersedes": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "review_ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "enum": [
+                      "candidate",
+                      "promoted",
+                      "retired"
+                    ]
+                  }
+                }
+              }
+            },
+            "reviews": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "target": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reviewer": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "verdict": {
+                    "enum": [
+                      "accepted",
+                      "accepted-with-gaps",
+                      "returned",
+                      "rejected"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "array",
+                    "maxItems": 80,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "reuse": {
+              "type": "array",
+              "maxItems": 80,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "learning_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "fit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "result": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "citation": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "evidence": {
+                    "type": "array",
+                    "maxItems": 80,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "not_applicable",
+            "reason"
+          ],
+          "properties": {
+            "not_applicable": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "applicable": {
+      "type": "array",
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "capabilities",
+          "comparisons",
+          "accounting",
+          "learning"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}

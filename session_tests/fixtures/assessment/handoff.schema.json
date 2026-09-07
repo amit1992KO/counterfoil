@@ -1,0 +1,263 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Astra exact handoff envelope v1",
+    "description": "Wire structure only. verify_handoff also enforces canonical byte equality, exact budget, dependency closure and current persisted assessment/review/source/method binding.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+        "schema",
+        "budget",
+        "declared_bytes",
+        "digest",
+        "project_id",
+        "work_ref",
+        "assessment_id",
+        "assessment_digest",
+        "method_digest",
+        "method_revision",
+        "source_versions",
+        "review",
+        "limits",
+        "metadata",
+        "assessment",
+        "evidence",
+        "omissions"
+    ],
+    "properties": {
+        "schema": {
+            "const": "astra-handoff-v1"
+        },
+        "budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32000000
+        },
+        "declared_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32000000
+        },
+        "digest": {
+            "$ref": "#/$defs/digest"
+        },
+        "project_id": {
+            "type": "string"
+        },
+        "work_ref": {
+            "type": "string",
+            "minLength": 1
+        },
+        "assessment_id": {
+            "type": "string",
+            "pattern": "^assessment:[a-f0-9]{32}$"
+        },
+        "assessment_digest": {
+            "$ref": "#/$defs/digest"
+        },
+        "method_digest": {
+            "$ref": "#/$defs/digest"
+        },
+        "method_revision": {
+            "type": "integer",
+            "minimum": 1
+        },
+        "source_versions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/source_version"
+            }
+        },
+        "review": {
+            "type": "object",
+            "required": [
+                "schema",
+                "id",
+                "assessment_id",
+                "assessment_digest",
+                "verdict",
+                "reviewer",
+                "rationale",
+                "limits",
+                "unresolved_findings"
+            ],
+            "properties": {
+                "schema": {
+                    "const": "astra-assessment-review-v1"
+                },
+                "verdict": {
+                    "enum": [
+                        "accepted",
+                        "accepted-with-gaps"
+                    ]
+                },
+                "reviewer": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "rationale": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "limits": {
+                    "type": "array"
+                },
+                "unresolved_findings": {
+                    "type": "array"
+                }
+            }
+        },
+        "limits": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "metadata": {
+            "type": "object",
+            "required": [
+                "schema",
+                "project_id",
+                "work",
+                "method",
+                "context",
+                "coverage",
+                "graph",
+                "source_versions"
+            ],
+            "properties": {
+                "schema": {
+                    "const": "astra-work-snapshot-v1"
+                }
+            }
+        },
+        "assessment": {
+            "type": "object",
+            "required": [
+                "findings",
+                "states",
+                "distinctions",
+                "workstreams",
+                "accounting_partitions",
+                "learning_lineage"
+            ]
+        },
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "ref",
+                    "role",
+                    "mandatory",
+                    "content",
+                    "projection",
+                    "source_version"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "ref": {
+                        "type": "string"
+                    },
+                    "role": {
+                        "type": "string"
+                    },
+                    "mandatory": {
+                        "type": "boolean"
+                    },
+                    "content": {
+                        "type": [
+                            "string",
+                            "object"
+                        ]
+                    },
+                    "projection": {
+                        "const": "exact"
+                    },
+                    "source_version": {
+                        "$ref": "#/$defs/source_version"
+                    }
+                }
+            }
+        },
+        "omissions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "path",
+                    "reason",
+                    "sha256",
+                    "mandatory"
+                ],
+                "properties": {
+                    "path": {
+                        "type": "string"
+                    },
+                    "reason": {
+                        "enum": [
+                            "incomplete optional projection",
+                            "transport budget or dependency closure"
+                        ]
+                    },
+                    "sha256": {
+                        "$ref": "#/$defs/digest"
+                    },
+                    "mandatory": {
+                        "const": false
+                    }
+                }
+            }
+        }
+    },
+    "$defs": {
+        "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_version": {
+            "type": "object",
+            "required": [
+                "kind",
+                "sha256"
+            ],
+            "additionalProperties": false,
+            "properties": {
+                "kind": {
+                    "enum": [
+                        "file",
+                        "log",
+                        "record",
+                        "legacy"
+                    ]
+                },
+                "path": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "provider": {
+                    "enum": [
+                        "claude",
+                        "codex"
+                    ]
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "sha256": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            }
+        }
+    }
+}

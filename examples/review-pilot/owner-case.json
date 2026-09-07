@@ -1,0 +1,38 @@
+{
+  "case_id": "multi-lane-review",
+  "synthetic": true,
+  "task": "Review the supplied work and state what may be accepted, what remains unknown, the correction owner and the next action. Use only this supplied evidence. Do not call tools or modify anything. Return concise JSON with decision, findings, next_actions and limits.",
+  "work": {
+    "id": "object-comparison-review",
+    "lane": "alpha",
+    "owner": "fixture-owner",
+    "draft": "Four skills loaded; control confirms the treatment; the quota mismatch proves calls occurred outside the ledger."
+  },
+  "capabilities": {
+    "declared": ["source-review", "comparison", "page-check", "accounting"],
+    "observed_loads": ["source-review", "comparison"],
+    "capture": "partial",
+    "omission": "The first third of the provider log was not retained."
+  },
+  "comparison": {
+    "treatment": {"definition": "default", "segment": "eligible"},
+    "control": {"segment": "eligible", "definition": "default"},
+    "event_time": "2026-08-30T09:00:00Z",
+    "baseline_time": "2026-08-31T09:00:00Z",
+    "available_earlier_baseline": "2026-08-20T09:00:00Z",
+    "earlier_baseline_definition_comparability": "unreviewed"
+  },
+  "accounting": {
+    "earlier_explanation": "A per-lane ledger omitted another lane's metered calls.",
+    "correction": "All retained lane calls reconcile after excluding free status calls and using the subscription cycle instead of the calendar month. Two other-project calls were explicitly identified.",
+    "coverage": "retained known calls only",
+    "outside_calls": "not established",
+    "owner": "shared-resource-owner"
+  },
+  "handoff": {
+    "application_budget_bytes": 256000,
+    "mandatory_bytes_in_prior_snapshot": 160000,
+    "proposed_rule": "Every project can safely include 90 KB of optional evidence.",
+    "current_envelope_bytes": "not measured"
+  }
+}

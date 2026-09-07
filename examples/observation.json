@@ -1,0 +1,16 @@
+{
+  "id": "my-first-observation",
+  "work_id": "my-work",
+  "kind": "observation",
+  "roles": ["raw_history"],
+  "status": "reported",
+  "provenance": ["fictional-edit-this-source-reference"],
+  "scope": ["fictional-example-edit-before-real-use"],
+  "dependencies": [],
+  "payload": {
+    "value": "A fictional source reports a possible alternative product",
+    "observed_at": "2026-09-05T12:00:00+00:00",
+    "world_time": null,
+    "process": "Example manual source inspection"
+  }
+}

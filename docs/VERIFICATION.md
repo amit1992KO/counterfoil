@@ -1,0 +1,61 @@
+# Verification for release 0.3.1
+
+This document distinguishes reproducible structural checks from synthetic exercises and
+optional native or external acceptance. Source materials remain immutable. Historical case
+artifacts and prior plans are archived outside the active support set; they are not live
+connector proof or prerequisites for using the application.
+
+## Recorded structural validation
+
+On 2026-09-07, the runtime revision `d8a0766` passed **182 session/application tests** in
+30.557 seconds. The unchanged reference kernel passed **60 tests** at `d625cf8`.
+The runtime validation included Ruff checks over 45 files. These are dated supplied
+validation results, not a claim that this documentation edit reran the full suites.
+
+Reproduce the checks from the repository root with the relevant development tools:
+
+```sh
+python3 -m unittest discover -s session_tests -v
+python3 -m unittest discover -s tests -v
+ruff format --check astra_session session_tests astra_harness tests examples
+ruff check astra_session session_tests astra_harness tests examples
+biome check astra_session/web/*.js
+```
+
+Python 3.11+ and SQLite are runtime requirements. Ruff and Biome are development tools.
+Inspector tests require permission to bind a loopback socket. Test counts describe this
+revision and should be refreshed when code changes.
+
+The session suite covers project separation, owner/path admission, malformed and mixed
+coverage, conditional checks, source freshness, review identity, evidence closure, exact
+handoffs, method recovery, native association fixtures and authenticated inspector routes.
+The reference suite covers declared record gates and claims-v1 capture/content rules.
+Tests establish the cases asserted, not universal correctness or semantic competence.
+
+## Synthetic and compatibility checks
+
+The [offline examples](../examples/README.md) create temporary unrelated project layouts.
+The owner helper checks CLI listing, observer projection and declared context. The review
+helper prepares intentionally flawed synthetic comparisons without starting a model/server.
+The complete command walkthrough saves a scoped review, packs and verifies a handoff.
+These checks establish local behavior with supplied data; they do not measure model obedience.
+
+A separate dated read-only compatibility check retained 56 listed work items with four
+explicit unsupported inputs, 11 owner mappings, nine lanes and all six workstreams.
+All 430 checked project/configuration hashes and 11 immutable-source hashes were unchanged.
+Missing-source errors remained. This proves preservation and bounded compatibility for that
+run; it does not establish complete source coverage or current external connector health.
+Private paths, identifiers and case payloads are intentionally absent from portable guidance.
+
+## Native and external acceptance
+
+Provider fixtures verify arguments, identity scope and supplied prompt content. Actual native
+CLI installation, authentication, instruction discovery, visible-log format and model behavior
+must be evaluated in the selected host. This release record does not claim a fresh native model
+activation or live connector check. Gemini/custom log schemas remain unsupported.
+
+A retained remote-verification assertion is dated evidence, never a fresh remote check.
+Execution, capture, remote verification and artifact acceptance remain distinct. Meaningful
+acceptance examines the actual output, source relevance, missing evidence, source-change
+recovery and whether another session can continue within the handed-off limits. Use the
+[conformance cases](CONFORMANCE.md) to design that task-specific review.

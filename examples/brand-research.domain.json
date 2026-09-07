@@ -1,0 +1,25 @@
+{
+  "contract_version": "0.1",
+  "domain_id": "brand-research-example",
+  "status": "illustrative-design-not-validated-expertise",
+  "world_model": {
+    "entities": ["product", "buyer need", "offer", "alternative", "channel", "market"],
+    "relationships": ["substitutes for", "sold in", "claims benefit", "used for"],
+    "mechanisms": ["A competing alternative must overlap in a relevant customer decision"]
+  },
+  "epistemology": {
+    "research_lead": "A reported overlap may justify targeted investigation",
+    "competitive_classification": "Examine customer need, availability, offer and market overlap",
+    "causal_growth_claim": "Address plausible alternative causes and measurement validity",
+    "defeaters": ["Different user need", "Unavailable in target market", "Copied source assertion"]
+  },
+  "agentic_grammar": {
+    "framing": "Clarify which customer decision and strategic use the landscape serves",
+    "coverage": ["catalog", "offers", "customer language", "alternatives", "proof", "buying journey"],
+    "frontier_cues": ["new product relationship", "unexplained market observation"],
+    "completion": "A use-qualified landscape with explicit evidence limits and unresolved classifications"
+  },
+  "freshness": "Set by intended use and observed volatility; do not assume a universal TTL",
+  "operator_grounding": ["internal strategic objective", "unpublished constraints"],
+  "learning_transfer": ["customer decision structure", "category mechanism", "market conditions"]
+}

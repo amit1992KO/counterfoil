@@ -1,0 +1,453 @@
+"""Native interactive providers inherit the user's terminal and project setup."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from .providers import NATIVE_PROVIDERS, build_native_command
+from .store import Store, codex_session_id, now
+
+
+def prompt_for(session: dict, attachment_id: str = "") -> str:
+    clauses = "\n\n".join(f"{key}: {value}" for key, value in session["method"].items())
+    digest = session.get("method_digest")
+    digest_line = f", digest {digest}" if digest else ""
+    context = session.get("context")
+    context_block = ""
+    if isinstance(context, str) and context:
+        context_block = (
+            "\n\nProject context supplied by Astra (exact snapshot):\n"
+            "<<<ASTRA_PROJECT_CONTEXT>>>\n" + context + "\n<<<END_ASTRA_PROJECT_CONTEXT>>>"
+        )
+    return (
+        f"Astra attachment {attachment_id}. "
+        f"This terminal is attached to Astra session {session['id']}, method revision "
+        f"{session['method_revision']}{digest_line}.\n"
+        "Use the following operator-selected work method alongside the "
+        "project's existing instructions. "
+        "Read applicable AGENTS.md/CLAUDE.md and the project's adopted method before work. "
+        "These are concurrent responsibilities, not six mandatory stages or six agents. "
+        "Respect existing domain owners, lane contracts, connector "
+        "configuration and approval gates. "
+        "This launch is not authorization to perform any task or external "
+        "action. Wait for the user's task. "
+        "Record concise decisions, evidence references, worker handoffs and "
+        "unresolved gaps; do not expose private reasoning. "
+        "Astra observes visible provider logs and project records; prose does "
+        "not enforce tool permissions.\n\n"
+        + clauses
+        + context_block
+        + "\n\nExplicit association: "
+        + json.dumps(
+            {key: session.get(key) for key in ("work_ref", "lane_ref", "worker_ref")},
+            ensure_ascii=False,
+        )
+        + " (null means unassigned; never infer work from another session)."
+        + "\n\nSession purpose: "
+        + (session.get("purpose") or "Awaiting user task")
+    )
+
+
+def provider_command(
+    provider: str, session: dict, provider_id: str, extra: list[str]
+) -> list[str]:
+    prompt = prompt_for(session, provider_id)
+    return _resolved_provider_command(provider, session, provider_id, extra, prompt)
+
+
+def _resolved_provider_command(
+    provider: str,
+    session: dict,
+    provider_id: str,
+    extra: list[str],
+    prompt: str,
+) -> list[str]:
+    command = build_native_command(provider, session, provider_id, extra, prompt)
+    executable = shutil.which(command[0])
+    if not executable:
+        kind = "provider" if provider in NATIVE_PROVIDERS else "adapter executable"
+        raise ValueError(f"{provider} {kind} is not installed on PATH")
+    command[0] = executable
+    return command
+
+
+def _launch_snapshot(store: Store, session_id: str) -> dict:
+    refresh = getattr(store, "for_launch", None)
+    return refresh(session_id) if callable(refresh) else store.read(session_id)
+
+
+def _method_digest(session: dict) -> str:
+    supplied = session.get("method_digest")
+    if isinstance(supplied, str) and supplied:
+        return supplied
+    encoded = json.dumps(
+        session["method"], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _text_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _persist_instruction_snapshot(
+    store: Store,
+    session_id: str,
+    launch_id: str,
+    provider: str,
+    started_at: str,
+    session: dict,
+    prompt: str,
+) -> tuple[Path, str, str]:
+    """Create the private, never-rewritten instruction record for one launch."""
+    prompt_digest = _text_digest(prompt)
+    context = session.get("context") if isinstance(session.get("context"), str) else ""
+    context_digest = _text_digest(context)
+    folder = store.directory(session_id) / "launch-snapshots"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Launch snapshot directory must be a private directory")
+    folder.chmod(0o700)
+    path = folder / f"{launch_id}.json"
+    payload = {
+        "schema": "astra-launch-instructions-v1",
+        "launch_id": launch_id,
+        "provider": provider,
+        "prepared_at": started_at,
+        "project": session["project"],
+        "project_id": session.get("project_id"),
+        **{key: session.get(key) for key in ("work_ref", "lane_ref", "worker_ref")},
+        "method_source": session.get("method_source", "session"),
+        "method_revision": session["method_revision"],
+        "method_digest": _method_digest(session),
+        "method": session["method"],
+        "context": context,
+        "context_digest": context_digest,
+        "prompt": prompt,
+        "prompt_digest": prompt_digest,
+        "status": "prepared",
+    }
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        path.chmod(0o400)
+    except BaseException:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    return path, prompt_digest, context_digest
+
+
+def matching_codex_log(
+    project: Path,
+    marker: str,
+    started: float,
+    environment: Mapping[str, str] | None = None,
+) -> Path | None:
+    """Link a new native log only through this launch's unique visible prompt."""
+    inherited = os.environ if environment is None else environment
+    home = Path(inherited.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
+    # Relative provider state is resolved from the child's actual working directory.
+    root = (home if home.is_absolute() else project / home) / "sessions"
+    today = datetime.now(UTC)
+    for day in (today, today - timedelta(days=1)):
+        for path in (root / day.strftime("%Y/%m/%d")).glob("*.jsonl"):
+            try:
+                if path.is_symlink() or path.stat().st_mtime < started:
+                    continue
+                with path.open("r", encoding="utf-8") as handle:
+                    meta = json.loads(handle.readline(2_000_000))
+                    if meta.get("type") != "session_meta":
+                        continue
+                    if Path(meta.get("payload", {}).get("cwd", "")) != project:
+                        continue
+                    for _ in range(40):
+                        line = handle.readline(500_000)
+                        if not line:
+                            break
+                        item = json.loads(line)
+                        payload = item.get("payload", {})
+                        if item.get("type") != "response_item" or payload.get("role") != "user":
+                            continue
+                        content = payload.get("content", [])
+                        if any(
+                            isinstance(block, dict) and marker in str(block.get("text", ""))
+                            for block in content
+                        ):
+                            return path
+            except (OSError, ValueError, TypeError):
+                continue
+    return None
+
+
+@dataclass(frozen=True)
+class ProcessProbe:
+    state: str
+    fingerprint: str | None = None
+    reason: str = ""
+
+
+def process_probe(pid: object) -> ProcessProbe:
+    """Inspect only the requested PID's kernel identity, never arguments/environment."""
+    if type(pid) is not int or not 0 < pid <= 2_147_483_647:
+        return ProcessProbe("unknown", reason="No valid process ID was recorded.")
+    try:
+        if sys.platform == "darwin":
+            return _darwin_process(pid)
+        if sys.platform.startswith("linux"):
+            # Field 22 is start ticks since boot; comm may contain spaces/parentheses.
+            raw = (Path("/proc") / str(pid) / "stat").read_text()
+            fields = raw[raw.rindex(")") + 2 :].split()
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            fingerprint = f"linux:{boot}:{fields[19]}"
+            return ProcessProbe(
+                "not-running" if fields[0] in {"Z", "X"} else "present", fingerprint
+            )
+    except FileNotFoundError:
+        return ProcessProbe("not-running", reason="Process ID is absent.")
+    except (OSError, ValueError, IndexError):
+        return ProcessProbe("unknown", reason="Kernel process identity could not be read.")
+    return ProcessProbe("unknown", reason="Process identity is unavailable on this platform.")
+
+
+def _darwin_process(pid: int) -> ProcessProbe:
+    import ctypes
+    import errno
+
+    class BSDInfo(ctypes.Structure):
+        # Darwin proc_bsdinfo, from sys/proc_info.h. Names are never returned.
+        _fields_ = [
+            ("flags", ctypes.c_uint32),
+            ("status", ctypes.c_uint32),
+            ("xstatus", ctypes.c_uint32),
+            ("pid", ctypes.c_uint32),
+            ("ids", ctypes.c_uint32 * 8),
+            ("names", ctypes.c_char * 48),
+            ("scheduling", ctypes.c_uint32 * 6),
+            ("start_seconds", ctypes.c_uint64),
+            ("start_microseconds", ctypes.c_uint64),
+        ]
+
+    library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    read_info = library.proc_pidinfo
+    read_info.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+    read_info.restype = ctypes.c_int
+    info = BSDInfo()
+    count = read_info(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info))
+    if count == 0 and ctypes.get_errno() == errno.ESRCH:
+        return ProcessProbe("not-running", reason="Process ID is absent.")
+    if count != ctypes.sizeof(info) or info.pid != pid:
+        return ProcessProbe("unknown", reason="Kernel process identity could not be read.")
+    fingerprint = f"darwin:{info.start_seconds}:{info.start_microseconds}"
+    return ProcessProbe("not-running" if info.status == 5 else "present", fingerprint)
+
+
+def _identity_observation(pid: object, expected: object) -> dict:
+    probe = process_probe(pid)
+    state, reason = probe.state, probe.reason
+    if state == "present":
+        if not expected or not probe.fingerprint:
+            state = "unknown"
+            reason = "Start identity was not captured; PID existence cannot verify this worker."
+        elif expected != probe.fingerprint:
+            state = "not-running"
+            reason = "Process ID belongs to a different start identity (PID reuse)."
+        else:
+            state = "running"
+            reason = "Process ID and kernel start identity match."
+    elif state == "not-running" and not reason:
+        reason = "Process has exited and awaits collection; exit code is unavailable."
+    return {"state": state, "reason": reason, "observed_at": now()}
+
+
+def observed_launch(entry: dict) -> dict:
+    """Derive current liveness without rewriting the launcher's historical receipt."""
+    result = dict(entry, recorded_status=entry.get("status"), recorded=dict(entry))
+    if entry.get("status") in {"exited", "failed", "launch-failed"}:
+        result["process_observation"] = {
+            "state": "not-running",
+            "reason": "Launcher recorded the outcome; this is a historical receipt.",
+            "observed_at": now(),
+        }
+        return result
+    observation = _identity_observation(entry.get("pid"), entry.get("process_fingerprint"))
+    result["process_observation"] = observation
+    result["status"] = observation["state"]
+    result["launcher_observation"] = _identity_observation(
+        entry.get("launcher_pid"), entry.get("launcher_fingerprint")
+    )
+    # No process probe can reconstruct wait()'s missing exit code or exit timestamp.
+    result["exit_code"] = entry.get("exit_code")
+    result["ended_at"] = entry.get("ended_at")
+    return result
+
+
+def launch(store: Store, session_id: str, provider: str, extra: list[str] | None = None) -> int:
+    session = _launch_snapshot(store, session_id)
+    provider_id = str(uuid.uuid4())
+    prompt = prompt_for(session, provider_id)
+    command = provider_command(provider, session, provider_id, extra or [])
+    launch_id = uuid.uuid4().hex[:12]
+    started_at = now()
+    snapshot_path, prompt_digest, context_digest = _persist_instruction_snapshot(
+        store,
+        session_id,
+        launch_id,
+        provider,
+        started_at,
+        session,
+        prompt,
+    )
+    entry = {
+        "id": launch_id,
+        "provider": provider,
+        "provider_session_id": provider_id if provider == "claude" else None,
+        "started_at": started_at,
+        "ended_at": None,
+        "status": "starting",
+        "exit_code": None,
+        "method_revision": session["method_revision"],
+        "method_digest": _method_digest(session),
+        "method_source": session.get("method_source", "session"),
+        "project_id": session.get("project_id"),
+        **{key: session.get(key) for key in ("work_ref", "lane_ref", "worker_ref")},
+        "instructions_supplied": False,
+        "instruction_status": "prepared-in-native-argv",
+        "instruction_snapshot": str(snapshot_path),
+        "prompt_digest": prompt_digest,
+        "context_digest": context_digest,
+        "pid": None,
+        "process_fingerprint": None,
+        "launcher_pid": os.getpid(),
+        "launcher_fingerprint": process_probe(os.getpid()).fingerprint,
+        "observation": (
+            "native-log-unlinked"
+            if provider in {"claude", "codex"}
+            else "native-log-unsupported"
+        ),
+        "log_support": (
+            "assigned-by-session-id"
+            if provider == "claude"
+            else "discoverable-by-unique-prompt"
+            if provider == "codex"
+            else "unsupported"
+        ),
+    }
+    store.update(session_id, lambda value: value["launches"].append(entry))
+    project_label = session.get("project_id") or Path(session["project"]).name
+    print(
+        f"Astra project {project_label}; method revision {session['method_revision']} "
+        f"digest {_method_digest(session)[:12]}; instructions prepared.",
+        file=sys.stderr,
+        flush=True,
+    )
+    if provider == "claude":
+        encoded = re.sub(r"[^a-zA-Z0-9]", "-", session["project"])
+        log = Path.home() / ".claude" / "projects" / encoded / f"{provider_id}.jsonl"
+        store.add_source(session_id, provider, log, launch_id=launch_id)
+        entry["observation"] = "native-log-path-assigned-by-session-id"
+    environment = dict(os.environ)
+    environment.update(
+        {
+            "ASTRA_SESSION_ID": session_id,
+            "ASTRA_METHOD_REVISION": str(session["method_revision"]),
+        }
+    )
+
+    def mark(**fields: object) -> None:
+        def change(value: dict) -> None:
+            for item in value["launches"]:
+                if item["id"] == launch_id:
+                    item.update(fields)
+
+        store.update(session_id, change)
+
+    process = None
+    finished = threading.Event()
+    watcher = None
+    try:
+        process = subprocess.Popen(command, cwd=session["project"], env=environment)
+        mark(
+            status="running",
+            pid=process.pid,
+            process_fingerprint=process_probe(process.pid).fingerprint,
+            instructions_supplied=True,
+            instruction_status="supplied-via-native-argv",
+            observation=entry["observation"],
+        )
+        if provider == "codex":
+            started = datetime.fromisoformat(entry["started_at"]).timestamp()
+
+            def follow_native_log() -> None:
+                while not finished.is_set():
+                    path = matching_codex_log(
+                        Path(session["project"]),
+                        f"Astra attachment {provider_id}.",
+                        started,
+                        environment,
+                    )
+                    if path:
+                        native_id = codex_session_id(path, Path(session["project"]))
+                        if native_id is None:
+                            finished.wait(1)
+                            continue
+                        mark(
+                            observation="native-log-linked-by-unique-prompt",
+                            log_path=str(path),
+                            provider_session_id=native_id,
+                        )
+                        store.add_source(session_id, "codex", path, launch_id=launch_id)
+                        return
+                    finished.wait(1)
+
+            watcher = threading.Thread(target=follow_native_log, daemon=True)
+            watcher.start()
+        while True:
+            try:
+                code = process.wait()
+                break
+            except KeyboardInterrupt:
+                # Native child shares this terminal/process group and receives Ctrl-C.
+                # Let it handle cancellation and cleanup, then wait for its actual exit.
+                continue
+        mark(status="exited" if code == 0 else "failed", exit_code=code, ended_at=now())
+        return code if code >= 0 else 128 - code
+    except BaseException as exc:
+        mark(
+            status="launch-failed" if process is None else "interrupted",
+            ended_at=now() if process is None else None,
+            launcher_error_at=now(),
+            error=type(exc).__name__,
+        )
+        raise
+    finally:
+        finished.set()
+        if watcher:
+            watcher.join(timeout=2)

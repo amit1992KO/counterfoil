@@ -1,0 +1,84 @@
+# Project adoption and declared owners
+
+Astra 0.3.1 shares an executable while each project owns its identity, method and data.
+For a new project with no external owners, `astra init .` provisions missing primitives
+in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or
+supported package root; explicit `init PATH` adopts that exact directory. Nested Git and
+package roots remain separate. Home and filesystem-root entry use the session picker.
+
+## Declare owners before adoption
+
+Prepare a UTF-8 JSON file and pass it with `astra init . --owners owners.json`:
+
+```json
+{
+  "schema": "astra-owners-v1",
+  "bindings": {
+    "work": {"kind": "files", "path": "documents/nested"},
+    "graph": {"kind": "files", "path": "relationships.txt"}
+  },
+  "observation": {
+    "records": ["additional/work.json"],
+    "ledgers": ["audit/events.jsonl"],
+    "roster": "team.json"
+  },
+  "context": ["policy/local.txt"]
+}
+```
+
+Every example content path must already exist under the project. Omit unneeded entries;
+only `schema` is required. The configuration file itself may be outside the project.
+The [owner example](../examples/owner-declarations/prepare_example.py) prepares a runnable
+nested layout rather than requiring these placeholder files.
+
+Bindings may name `work`, `evidence`, `claim`, `inquiry`, `change`, `handoff`, `review`,
+`learning`, `reuse`, `resource`, or `graph`. A `files` binding is an existing file or
+directory whose owner keeps its write workflow. A `sqlite` binding names exactly
+`.astra/state/work.db`; omitted primitives use that fallback. Mapping an external owner
+does not import, migrate or infer its contents. Map every primitive and graph that an
+existing database owns. An existing `.astra/work.db` blocks adoption unless explicitly
+bound as a `files` owner. Only its supported events/heads layout can be read as `legacy:ID`.
+
+Configuration is capped at 64,000 bytes. Unknown/duplicate keys, missing paths, symlinks,
+absolute content paths, parent escapes and secret/excluded directories reject before
+adoption writes. Observation arrays and context admit at most 16 distinct paths each.
+Context is bounded UTF-8 `.md`/`.txt`, at most 16,000 bytes per file. Its contents enter the
+project context and method digest; changes stale assessments, reviews and handoffs.
+
+Repeated adoption preserves identity and method. A different supplied configuration fails;
+0.3.1 has no configuration-update command. Do not edit the manifest as a substitute for a
+validated owner migration. Interrupted adoption resumes only known unchanged artifacts.
+Unmanaged collisions and changed partial artifacts stop for reconciliation.
+
+## Supported observation and coverage
+
+Work listing reads declared work/evidence/claim/inquiry/change/handoff roots plus
+`observation.records`. Object records need a nonempty `title`, `outcome` or `work_id`;
+evidence, claims, open_questions and dependencies are arrays when present. Nested paths
+and safe hidden records work. A step container is `{"steps":[{"sid":"step-1","title":"Step"}]}`,
+addressed as `file:relative/container.json#step-1`. No filename or schema label chooses policy.
+
+Listing is bounded to 1,000 visited directories and 500 files/items. Unsupported or
+unavailable JSON candidates are omitted individually with explicit coverage; directly
+inspecting one fails. CLI JSON stdout stays an array and reports omissions to stderr.
+The API exposes `{works,coverage}`. Bounded coverage never means complete world knowledge.
+Unadopted projects have no automatic listing; explicit file/legacy inspection is read-only.
+
+Observer record projection is capped at 80 files. Ledgers use event objects with `event`,
+`contract`, `lane` or declared roster `role`, optional session/worker identity, `ts`, verdict
+and review details. Rosters support `roles:[{lane,name,onboarded_skills:[{id}]}]`. Unsupported
+formats and undeclared roster coverage remain explicit. Evidence links are observed; sibling
+reports and directory names supply no implicit authority. A graph stays with its owner.
+See the [interface](../astra_session/INTERFACE.md) for exact admission and receipt contracts.
+
+## Preserve project boundaries
+
+Adoption creates a stable identity, method files and managed native entry blocks while
+preserving existing instruction text. Method 2.1.0 is the new-adoption default, independently
+pinned from application 0.3.1. Existing manifests remain readable; profile labels do not
+select adapters, rules, roots or digest identity.
+
+Session identity includes canonical checkout path. Private fallback records, credentials
+and session history do not travel automatically with a Git clone. Each clone needs its
+own local setup and explicitly selected handoff. Existing project authorization governs
+native actions; owner declarations and review verdicts cannot grant credentials or authority.
