@@ -694,6 +694,7 @@ class _Observer:
         if not path.exists():
             return
         latest: dict[str, Json] = {}
+        latest_source: dict[str, tuple[str, str]] = {}
         for line, row in self.lines(path, "project"):
             # Pre-2026-09-17 rows carry the contract under "id"; both spellings identify it.
             contract_id = row.get("contract") or row.get("id")
@@ -755,7 +756,13 @@ class _Observer:
                     row.get("verified", row),
                     str(status),
                 )
-            ref = row.get("source")
+            # A row's "source" is where the contract lived when the row was written; the
+            # latest row for a contract names its current location (an archived contract
+            # keeps its dispatch row pointing at the active path). Read once per contract,
+            # from the latest row.
+            if isinstance(row.get("source"), str) and row["source"]:
+                latest_source[contract_id] = (lane, row["source"])
+        for lane, ref in latest_source.values():
             target = _project_file(self.project, ref)
             if target and target not in [
                 Path(s["path"]) for s in self.lane(lane)["source_refs"]

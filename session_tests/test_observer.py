@@ -745,6 +745,42 @@ class ObserverTests(unittest.TestCase):
         self.assertIn("legacy-1 · dispatched", labels)
         self.assertIn("new-1 · dispatched", labels)
 
+    def test_ledger_contract_source_is_read_from_the_latest_row(self) -> None:
+        self.write("contracts/archive/c1.md", "# Contract c1, archived\n")
+        rows = [
+            {
+                "ts": "2026-09-17T18:54:15Z",
+                "event": "dispatched",
+                "contract": "c1",
+                "lane": "a",
+                "source": "contracts/active/c1.md",
+            },
+            {
+                "ts": "2026-09-17T19:23:11Z",
+                "event": "signed-off",
+                "contract": "c1",
+                "lane": "a",
+                "source": "contracts/archive/c1.md",
+                "verdict": "accepted",
+            },
+            {
+                "ts": "2026-09-17T19:30:00Z",
+                "event": "dispatched",
+                "contract": "c2",
+                "lane": "a",
+                "source": "contracts/active/c2.md",
+            },
+        ]
+        self.write("audit/events.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+        result = observer.snapshot(self.project, [])
+        unavailable = [e for e in result["errors"] if "Document unavailable" in e]
+        self.assertEqual(len(unavailable), 1)
+        self.assertIn("contracts/active/c2.md", unavailable[0])
+        lane = next(x for x in result["lanes"] if x["id"] == "a")
+        refs = [ref["path"] for ref in lane["source_refs"]]
+        self.assertTrue(any(r.endswith("contracts/archive/c1.md") for r in refs))
+        self.assertFalse(any(r.endswith("contracts/active/c1.md") for r in refs))
+
 
 class StatusPrintTests(unittest.TestCase):
     def test_status_names_the_overflow_and_the_record_limits(self) -> None:
