@@ -15,7 +15,9 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             prefix = root / "prefix with spaces"
-            binary = install(prefix)
+            # The checkout under test is routinely mid-edit; dirtiness is the
+            # subject of test_lane_runtime, not of this installation fixture.
+            binary = install(prefix, allow_dirty=True)
             result = subprocess.run(
                 [str(binary), "--version"], cwd=root, text=True, capture_output=True
             )
@@ -23,7 +25,7 @@ class InstallTests(unittest.TestCase):
             self.assertIn(f"Astra {__version__}", result.stdout)
             self.assertTrue(os.access(binary, os.X_OK))
             self.assertTrue((prefix / "share/astra/app/astra_session/web/app.js").is_file())
-            self.assertEqual(install(prefix), binary)
+            self.assertEqual(install(prefix, allow_dirty=True), binary)
             self.assertTrue((prefix / "share/astra/previous/install-receipt.json").is_file())
 
     def test_foreign_executable_is_preserved(self) -> None:

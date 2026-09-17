@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 
 from . import __version__
-from .launch import launch
+from .launch import EXTERNAL_VEHICLES, launch
 from .providers import provider_names
 from .store import Store, state_root
 
@@ -145,14 +145,26 @@ def _stop_server(store: Store, session_id: str, info: dict) -> None:
 
 
 def select_session(store: Store, session_id: str | None) -> str:
+    # ASTRA_SESSION_ID is exported into every Astra-launched worker: an explicit
+    # binding made at launch, not an ambient choice made now.
+    session_id = session_id or os.environ.get("ASTRA_SESSION_ID") or None
     if session_id:
-        store.read(session_id)
+        try:
+            store.read(session_id)
+        except FileNotFoundError as exc:
+            raise ValueError(
+                f"Session {session_id} is not saved in {store.root}; run astra sessions"
+            ) from exc
         return session_id
     sessions = store.sessions()
     if not sessions:
         raise ValueError("No sessions yet. Run astra open /path/to/project")
     if len(sessions) > 1:
-        raise ValueError("Select a session ID from astra sessions")
+        listing = "\n".join(f"  {item['id']}  {item['project']}" for item in sessions)
+        raise ValueError(
+            f"{len(sessions)} saved sessions; name one (SESSION or ASTRA_SESSION_ID). "
+            "Astra does not choose for you:\n" + listing
+        )
     return sessions[0]["id"]
 
 
@@ -184,6 +196,44 @@ def print_status(store: Store, session_id: str, view: str = "status") -> None:
     for error in data.get("errors", [])[:8]:
         print(f"  observation issue: {error}")
     print("Inspect with 'inspect'; evidence counts do not establish acceptance.")
+
+
+def worker_dispatch(args: argparse.Namespace, store: Store, session_id: str) -> int:
+    """Bind or list the workers of one named session; never of a guessed one."""
+    from .launch import register_external_worker, worker_rows
+
+    requested = getattr(args, "session", None)
+    if requested and requested != session_id:
+        raise ValueError(
+            f"This shell is attached to session {session_id}; "
+            f"--session {requested} would act on a different session"
+        )
+    if args.worker_action == "register":
+        result = register_external_worker(
+            store,
+            session_id,
+            args.provider,
+            args.provider_session_id,
+            vehicle=args.vehicle,
+            work_ref=args.work,
+            lane=args.lane,
+            role=args.role,
+            pane=args.pane,
+            log=args.log,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    rows = worker_rows(store, session_id)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    for row in rows:
+        print(
+            f"{row['id']}  {row['provider']}  {row['vehicle'] or 'astra-launched'}  "
+            f"{row['provider_session_id'] or 'unlinked'}  lane: {row['lane_ref']}  "
+            f"worker: {row['worker_ref']}  {row['process_observation']['state']}"
+        )
+    return 0
 
 
 def terminal_command(store: Store, session_id: str, terminal: str) -> list[str]:
@@ -225,6 +275,7 @@ HELP = """Astra owns this session. Choose a model only when you are ready.
   codex [native options]     Start interactive Codex with this method revision
   gemini [native options]    Start interactive Gemini with this project's method
   work list|select REF|clear Select work for subsequent launches (--lane/--worker)
+  worker register|list      Bind or list workers, including ones started outside Astra
   check [--work REF]         Assess evidence; --read-only or --input-template available
   review [--work REF]        Inspect; explicit verdict/reviewer/rationale/digest saves
   handoff preview|pack|verify Exact review-bound envelopes; pack requires --output
@@ -274,12 +325,14 @@ def shell(store: Store, session_id: str) -> int:
             if command in provider_names(current):
                 code = launch(store, session_id, command, rest)
                 print(f"{command} exited with code {code}. Returned to Astra.")
-            elif command in {"work", "check", "review", "handoff", "method"}:
+            elif command in {"work", "check", "review", "handoff", "method", "worker"}:
                 try:
                     args = parser().parse_args(parts)
                 except SystemExit:
                     continue  # argparse help/errors must not terminate a resumed shell.
-                if command == "method":
+                if command == "worker":
+                    worker_dispatch(args, store, session_id)
+                elif command == "method":
                     from .project_cli import dispatch
 
                     dispatch(args, store, project=Path(current["project"]))
@@ -406,6 +459,29 @@ def parser() -> argparse.ArgumentParser:
     observe.add_argument("session")
     observe.add_argument("provider", choices=("claude", "codex"))
     observe.add_argument("path")
+    observe.add_argument(
+        "--launch",
+        help="Bind the log to this saved launch receipt ID instead of leaving it unassigned",
+    )
+    worker = commands.add_parser(
+        "worker", help="Bind and list workers, including ones started outside Astra"
+    )
+    worker_actions = worker.add_subparsers(dest="worker_action", required=True)
+    register = worker_actions.add_parser(
+        "register", help="Bind a worker started outside Astra by its own provider session ID"
+    )
+    register.add_argument("--session")
+    register.add_argument("--provider", choices=("claude", "codex"), default="claude")
+    register.add_argument("--provider-session-id", required=True)
+    register.add_argument("--vehicle", choices=EXTERNAL_VEHICLES, required=True)
+    register.add_argument("--work", help="Work reference (default: the session's selection)")
+    register.add_argument("--lane")
+    register.add_argument("--role")
+    register.add_argument("--pane", help="Launcher pane identity, for a multiplexer worker")
+    register.add_argument("--log", help="Native log path; required for codex")
+    worker_list = worker_actions.add_parser("list", help="List this session's launch receipts")
+    worker_list.add_argument("--session")
+    worker_list.add_argument("--json", action="store_true")
     discover = commands.add_parser(
         "discover", help="List matching logs, without silently associating them"
     )
@@ -505,8 +581,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "stop-inspector":
             stop_inspector(store, session_id)
         elif args.command == "observe":
-            store.add_source(session_id, args.provider, Path(args.path))
-            print("Source connected")
+            store.add_source(session_id, args.provider, Path(args.path), launch_id=args.launch)
+            print(
+                "Source connected and bound to its launch receipt"
+                if args.launch
+                else "Source connected; it carries no work or worker identity"
+            )
+        elif args.command == "worker":
+            return worker_dispatch(args, store, session_id)
         elif args.command == "attach":
             extra = args.provider_args
             if extra[:1] == ["--"]:

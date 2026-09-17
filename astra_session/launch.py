@@ -290,6 +290,14 @@ def _identity_observation(pid: object, expected: object) -> dict:
 def observed_launch(entry: dict) -> dict:
     """Derive current liveness without rewriting the launcher's historical receipt."""
     result = dict(entry, recorded_status=entry.get("status"), recorded=dict(entry))
+    if entry.get("launcher") == "external":
+        # Astra never held this process; a PID probe would only invent an answer.
+        result["process_observation"] = {
+            "state": "unobservable",
+            "reason": "Worker was started outside Astra; its own launcher owns liveness.",
+            "observed_at": now(),
+        }
+        return result
     if entry.get("status") in {"exited", "failed", "launch-failed"}:
         result["process_observation"] = {
             "state": "not-running",
@@ -306,6 +314,154 @@ def observed_launch(entry: dict) -> dict:
     # No process probe can reconstruct wait()'s missing exit code or exit timestamp.
     result["exit_code"] = entry.get("exit_code")
     result["ended_at"] = entry.get("ended_at")
+    return result
+
+
+EXTERNAL_VEHICLES = ("cmux-lane", "headless", "subagent", "external")
+WORKER_VIEW = (
+    "id",
+    "provider",
+    "provider_session_id",
+    "vehicle",
+    "pane_id",
+    "work_ref",
+    "lane_ref",
+    "worker_ref",
+    "launcher",
+    "started_at",
+    "ended_at",
+    "log_path",
+)
+_WORKER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
+
+
+def claude_log_path(project: Path | str, provider_session_id: str) -> Path:
+    """The native log Claude writes when the caller assigns the session id itself."""
+    encoded = re.sub(r"[^a-zA-Z0-9]", "-", str(project))
+    return Path.home() / ".claude" / "projects" / encoded / f"{provider_session_id}.jsonl"
+
+
+def _bounded(value: object, label: str, limit: int = 500) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"{label} needs 1–{limit} characters")
+    return value.strip()
+
+
+def register_external_worker(
+    store: Store,
+    session_id: str,
+    provider: str,
+    provider_session_id: str,
+    *,
+    vehicle: str,
+    work_ref: str | None = None,
+    lane: str | None = None,
+    role: str | None = None,
+    pane: str | None = None,
+    log: str | None = None,
+) -> dict:
+    """Bind a worker started outside Astra to this session by its own session ID.
+
+    Astra did not compose this worker's instructions and the receipt says so.
+    What the receipt does own is the identity binding — work, lane, role, vehicle,
+    pane and native session ID — and the native log association that follows from
+    it, so observation never has to guess which log belongs to which worker.
+    """
+    if provider not in ("claude", "codex"):
+        raise ValueError("External worker observation supports claude or codex logs")
+    if vehicle not in EXTERNAL_VEHICLES:
+        raise ValueError(f"Vehicle must be one of {', '.join(EXTERNAL_VEHICLES)}")
+    if not isinstance(provider_session_id, str) or not _WORKER_ID.fullmatch(
+        provider_session_id
+    ):
+        raise ValueError("Provider session ID must be 1–200 identifier characters")
+    session = _launch_snapshot(store, session_id)
+    project = Path(session["project"])
+    work_ref = _bounded(work_ref, "Work reference", 1000) or session.get("work_ref")
+    lane_ref = _bounded(lane, "Lane reference") or session.get("lane_ref")
+    worker_ref = _bounded(role, "Worker role") or session.get("worker_ref")
+    pane_id = _bounded(pane, "Pane ID", 200)
+    if log is not None:
+        path = Path(_bounded(log, "Log path", 4000) or "").expanduser().resolve()
+    elif provider == "claude":
+        path = claude_log_path(project, provider_session_id)
+    else:
+        raise ValueError("A codex worker needs --log naming its rollout .jsonl")
+    if path.suffix != ".jsonl":
+        raise ValueError("Native log must be a provider .jsonl log")
+    if provider == "claude" and path.stem != provider_session_id:
+        raise ValueError("A Claude log is named by its own session ID; these disagree")
+    if provider == "codex" and codex_session_id(path, project) != provider_session_id:
+        raise ValueError(
+            "Codex log header does not carry this session ID for this project; "
+            "an unproven log is never bound"
+        )
+    launch_id = uuid.uuid4().hex[:12]
+    registered_at = now()
+    entry = {
+        "id": launch_id,
+        "provider": provider,
+        "provider_session_id": provider_session_id,
+        "started_at": registered_at,
+        "ended_at": None,
+        "status": "external",
+        "exit_code": None,
+        "method_revision": session["method_revision"],
+        "method_digest": _method_digest(session),
+        "method_source": session.get("method_source", "session"),
+        "project_id": session.get("project_id"),
+        "work_ref": work_ref,
+        "lane_ref": lane_ref,
+        "worker_ref": worker_ref,
+        "vehicle": vehicle,
+        "pane_id": pane_id,
+        "launcher": "external",
+        "instructions_supplied": False,
+        "instruction_status": "supplied-by-external-launcher",
+        "instruction_snapshot": None,
+        "prompt_digest": None,
+        "context_digest": None,
+        "pid": None,
+        "process_fingerprint": None,
+        "launcher_pid": None,
+        "launcher_fingerprint": None,
+        "log_path": str(path),
+        "observation": "native-log-bound-by-declared-session-id",
+        "log_support": (
+            "assigned-by-session-id" if provider == "claude" else "declared-by-log-header"
+        ),
+    }
+
+    def change(value: dict) -> None:
+        for item in value["launches"]:
+            if item.get("provider_session_id") == provider_session_id:
+                raise ValueError(
+                    f"Worker session {provider_session_id} is already bound to launch "
+                    f"{item['id']}; an existing binding is never silently rebound"
+                )
+        value["launches"].append(entry)
+
+    store.update(session_id, change)
+    store.add_source(session_id, provider, path, launch_id=launch_id)
+    return {**entry, "log_present": path.is_file()}
+
+
+def worker_rows(store: Store, session_id: str) -> list[dict]:
+    """Every launch receipt of this session with its current, non-rewriting view."""
+    result = []
+    for entry in store.read(session_id).get("launches", []):
+        observed = observed_launch(entry)
+        path = entry.get("log_path")
+        result.append(
+            {
+                **{key: entry.get(key) for key in WORKER_VIEW},
+                "recorded_status": observed.get("recorded_status"),
+                "process_observation": observed["process_observation"],
+                "log_present": bool(path) and Path(path).is_file(),
+            }
+        )
     return result
 
 
@@ -369,8 +525,7 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         flush=True,
     )
     if provider == "claude":
-        encoded = re.sub(r"[^a-zA-Z0-9]", "-", session["project"])
-        log = Path.home() / ".claude" / "projects" / encoded / f"{provider_id}.jsonl"
+        log = claude_log_path(session["project"], provider_id)
         store.add_source(session_id, provider, log, launch_id=launch_id)
         entry["observation"] = "native-log-path-assigned-by-session-id"
     environment = dict(os.environ)

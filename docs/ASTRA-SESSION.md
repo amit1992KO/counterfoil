@@ -125,7 +125,38 @@ astra inspect SESSION_ID
 astra attach SESSION_ID claude
 astra discover /path/to/project
 astra open /path/to/project --provider claude --source /absolute/session.jsonl --no-shell
+astra observe SESSION_ID claude /absolute/session.jsonl --launch LAUNCH_ID
 ```
+
+`observe` without `--launch` connects a log that carries no work or worker identity, and
+assessment ignores it. `--launch` binds it to a saved launch receipt, so the log inherits
+that receipt's work reference and native session ID instead of being matched by guesswork.
+
+### Workers started outside Astra
+
+A lane worker is often started by something else — a multiplexer pane, a headless
+`claude -p`, an in-process subagent. Astra did not compose that worker's instructions and
+never claims it did; what it can own is the identity binding and the log that follows from
+it:
+
+```sh
+astra worker register --session SESSION_ID --provider claude \
+  --provider-session-id 60f8b200-9bdf-4fe3-a2e4-32b434deb168 \
+  --vehicle cmux-lane --work file:work/example.astra.json \
+  --lane measurement --role analyst --pane wB:p4
+astra worker list --session SESSION_ID --json
+```
+
+`--vehicle` is one of `cmux-lane`, `headless`, `subagent`, `external`. For `claude` the
+native log path is derived from the project and the declared session ID; for `codex` pass
+`--log`, and the binding is refused unless that log's header carries the same ID for this
+project. Work, lane and role default to the session's current selection. One provider
+session ID binds once: a second registration of the same worker is refused, naming the
+launch that already owns it, so a restarted or duplicated dispatch cannot rebind ownership.
+The receipt records `instructions_supplied: false` and
+`instruction_status: supplied-by-external-launcher`; `worker list` reports the liveness of
+such a worker as `unobservable`, because Astra never held the process and its own launcher
+does.
 
 Explicit-source observation does not initialize the target. Historical unbound sessions
 retain session-only revisions; they are not silently migrated. Use cwd entry for a new
@@ -139,13 +170,23 @@ are not implemented in this version.
 ## Install and verify
 
 ```sh
-python3 -m astra_session.install
+python3 -m astra_session.install            # refuses a dirty source tree
+python3 -m astra_session.install --allow-dirty
 astra doctor
 ruff format --check astra_session session_tests
 ruff check astra_session session_tests
 python3 -m unittest discover -s session_tests -v
 python3 -m unittest discover -s tests -v
 ```
+
+The install receipt (`install-receipt.json`, format 2) records the source git revision,
+branch and working-tree status alongside the version. An installation from a tree with
+uncommitted changes is refused: the installed copy could not then be tied to any revision
+that was tested. `--allow-dirty` performs it anyway and stamps
+`installed_from_dirty_tree: true` with the changed paths, so the weaker claim stays visible
+rather than being implied by a version number. A source that is not a git checkout records
+`source_status: unversioned` — the absence of a VCS is not evidence that the copy matches
+anything. The previous application copy remains at `<prefix>/share/astra/previous`.
 
 Python 3.11+ and standard SQLite are sufficient. Installation uses
 `~/.local/share/astra/app` and `~/.local/bin/astra`; the latter must be on PATH. `--prefix`
@@ -189,6 +230,18 @@ astra handoff pack --output handoffs/next-worker.json --budget 256000
 astra handoff verify --file handoffs/next-worker.json
 astra work clear
 ```
+
+### Which session these commands act on
+
+`work select`, `work clear`, `check`, `review` and all three `handoff` actions take
+`--session SESSION_ID`, and fall back to `ASTRA_SESSION_ID`, which every Astra launch
+exports into its worker's environment. That is an explicit binding made at launch, not an
+ambient guess made at read time. When neither is supplied and more than one session is
+bound to this project, the command refuses and prints the candidates with their creation
+times — it does not pick the first. Inside a resumed shell the attached session wins, and a
+`--session` naming a different one is refused rather than silently redirected. A
+project-wide `astra work list` needs no session at all, but a session named explicitly is
+still checked against the project before the listing is read.
 
 Replace the example reference/IDs with listed owner work and the saved assessment's
 actual digest; `handoffs/` must already exist and the output filename must be new.

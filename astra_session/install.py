@@ -7,17 +7,80 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
 
 MARKER = "# Astra session shell installer v1"
+RECEIPT_FORMAT = 2
 
 
-def install(prefix: Path) -> Path:
+def _git(source: Path, *arguments: str) -> str | None:
+    executable = shutil.which("git")
+    if not executable:
+        return None
+    try:
+        completed = subprocess.run(
+            [executable, "-C", str(source), *arguments],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def source_revision(source: Path) -> dict:
+    """Name the exact source this build came from, or say it is unversioned.
+
+    An installed copy is only as trustworthy as the tree it was tested on, so the
+    receipt records the revision and whether that tree had uncommitted changes.
+    An untracked tarball is 'unversioned', not 'clean' — absence of a VCS is not
+    evidence of a match.
+    """
+    root = _git(source, "rev-parse", "--show-toplevel")
+    if root is None:
+        return {
+            "vcs": None,
+            "revision": None,
+            "branch": None,
+            "status": "unversioned",
+            "changed_paths": [],
+            "reason": "Source is not a readable git checkout; its revision is unknown",
+        }
+    revision = (_git(source, "rev-parse", "HEAD") or "").strip() or None
+    branch = (_git(source, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
+    porcelain = _git(source, "status", "--porcelain")
+    if porcelain is None:
+        return {
+            "vcs": "git",
+            "revision": revision,
+            "branch": branch,
+            "status": "unversioned",
+            "changed_paths": [],
+            "reason": "Working-tree status could not be read; cleanliness is unproven",
+        }
+    changed = [line for line in porcelain.splitlines() if line.strip()]
+    return {
+        "vcs": "git",
+        "revision": revision,
+        "branch": branch,
+        "root": root.strip(),
+        "status": "dirty" if changed else "clean",
+        "changed_paths": sorted(line[3:] for line in changed)[:20],
+        "changed_count": len(changed),
+    }
+
+
+def install(prefix: Path, *, allow_dirty: bool = False) -> Path:
     prefix = prefix.expanduser().resolve()
+    source = Path(__file__).parent
     destination = prefix / "share" / "astra" / "app"
     binary = prefix / "bin" / "astra"
     if binary.exists() and MARKER not in binary.read_text(errors="replace")[:300]:
@@ -26,13 +89,23 @@ def install(prefix: Path) -> Path:
         )
     if destination.exists() and not (destination / "install-receipt.json").exists():
         raise ValueError(f"Unmanaged directory exists at {destination}; it was not replaced")
+    # Preserving what the user already has comes first; only then is the source
+    # itself judged, so a refusal here is never what destroyed an existing copy.
+    revision = source_revision(source)
+    if revision["status"] == "dirty" and not allow_dirty:
+        listed = ", ".join(revision["changed_paths"][:5])
+        raise ValueError(
+            f"Source tree has {revision['changed_count']} uncommitted change(s) "
+            f"({listed}); commit them, or install with --allow-dirty so the receipt "
+            "records that this build has no reproducible source revision"
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     binary.parent.mkdir(parents=True, exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix="install-", dir=destination.parent))
     backup = destination.with_name("previous")
     try:
         shutil.copytree(
-            Path(__file__).parent,
+            source,
             staged / "astra_session",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "INTERFACE.md"),
         )
@@ -41,8 +114,15 @@ def install(prefix: Path) -> Path:
                 {
                     "version": __version__,
                     "python": sys.executable,
-                    "source": str(Path(__file__).parent),
-                    "format": 1,
+                    "source": str(source),
+                    "format": RECEIPT_FORMAT,
+                    "installed_at": datetime.now(UTC).isoformat(),
+                    "source_vcs": revision["vcs"],
+                    "source_revision": revision["revision"],
+                    "source_branch": revision["branch"],
+                    "source_status": revision["status"],
+                    "source_changed_paths": revision["changed_paths"],
+                    "installed_from_dirty_tree": revision["status"] == "dirty",
                 },
                 indent=2,
             )
@@ -77,9 +157,15 @@ def install(prefix: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Install the independent Astra application")
     parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Install from a source tree with uncommitted changes, recorded in the receipt",
+    )
     args = parser.parse_args()
     try:
-        print(f"Installed Astra {__version__}: {install(args.prefix)}")
+        binary = install(args.prefix, allow_dirty=args.allow_dirty)
+        print(f"Installed Astra {__version__}: {binary}")
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Astra install: {exc}\n")
 

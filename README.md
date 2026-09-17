@@ -1,6 +1,6 @@
 # Astra
 
-Astra 0.3.1 is a local terminal application for project-owned AI work. It preserves
+Astra 0.3.2 is a local terminal application for project-owned AI work. It preserves
 work identity, evidence versions, explicit review decisions and bounded handoffs across
 sessions. Each project owns its method and records. The shared application supplies
 instructions to native providers and shows the evidence available to the local host.
@@ -65,6 +65,12 @@ astra inspect SESSION_ID
 Replace `SESSION_ID` with a listed session. The authenticated loopback inspector shows
 work, source versions, visible events and saved reviews. Viewing work does not assign it
 to the next model launch. `astra work select REF` explicitly sets that assignment.
+
+`work select`, `check`, `review` and `handoff` act on the session named by `--session` or
+`ASTRA_SESSION_ID`; with several sessions bound to one project and neither supplied, they
+refuse and list the candidates rather than choosing. A worker started outside Astra — a
+multiplexer pane, a headless run — is bound with `astra worker register`, which records its
+own provider session ID, vehicle, lane and role and links its native log by that ID.
 
 Checks run on request. Reviews name the reviewer, rationale and exact assessment digest.
 Handoffs require a current saved accepted or qualified review, preserve mandatory evidence

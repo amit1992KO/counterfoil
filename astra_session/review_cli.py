@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from .handoff import pack_handoff, preview_handoff, verify_handoff
 from .store import Store, launch_source_binding
 
 COMMANDS = {"work", "check", "review", "handoff"}
+SESSION_HELP = "Astra session ID this command acts on (default: ASTRA_SESSION_ID)"
 
 
 def configure(commands: argparse._SubParsersAction) -> None:
@@ -23,11 +25,13 @@ def configure(commands: argparse._SubParsersAction) -> None:
     select.add_argument("ref")
     select.add_argument("--lane")
     select.add_argument("--worker")
-    actions.add_parser("clear")
+    select.add_argument("--session", help=SESSION_HELP)
+    actions.add_parser("clear").add_argument("--session", help=SESSION_HELP)
     check = commands.add_parser(
         "check", help="Assess exact source versions; no semantic certification"
     )
     check.add_argument("--work")
+    check.add_argument("--session", help=SESSION_HELP)
     check.add_argument("--json", action="store_true")
     check.add_argument("--read-only", action="store_true")
     check.add_argument("--input")
@@ -36,6 +40,7 @@ def configure(commands: argparse._SubParsersAction) -> None:
         "review", help="Inspect or explicitly review a saved assessment"
     )
     review.add_argument("--work")
+    review.add_argument("--session", help=SESSION_HELP)
     review.add_argument("--assessment")
     review.add_argument("--verdict", choices=sorted(assessment.VERDICTS))
     review.add_argument("--reviewer")
@@ -49,6 +54,7 @@ def configure(commands: argparse._SubParsersAction) -> None:
     for name in ("preview", "pack", "verify"):
         action = actions.add_parser(name)
         action.add_argument("--work")
+        action.add_argument("--session", help=SESSION_HELP)
         action.add_argument("--json", action="store_true")
         if name == "verify":
             action.add_argument("--file", required=True)
@@ -58,27 +64,67 @@ def configure(commands: argparse._SubParsersAction) -> None:
             action.add_argument("--output", required=True)
 
 
-def _session(store: Store, project: Path, session_id: str | None) -> dict | None:
-    if session_id:
-        current = store.for_launch(session_id)
-        if Path(current["project"]) != project:
-            raise ValueError("Session belongs to a different project")
-        return current
-    # Reads never create a session or select one from another project.
+def project_sessions(store: Store, project: Path) -> list[dict]:
+    """Every durable session bound to this exact project identity, newest first."""
     from .project import load_project
 
     if not (project / ".astra/project.json").exists():
-        return None
+        return []
     identity = load_project(project)["project_id"]
+    result = []
     for entry in store.sessions():
-        if entry["project"] == str(project):
-            current = store.read(entry["id"])
-            if (
-                current.get("project_id") == identity
-                and current.get("method_source") == "project"
-            ):
-                return store.for_launch(entry["id"])
-    return None
+        if entry["project"] != str(project):
+            continue
+        current = store.read(entry["id"])
+        if current.get("project_id") == identity and current.get("method_source") == "project":
+            result.append(entry)
+    return result
+
+
+def explicit_session(args: argparse.Namespace, session_id: str | None) -> str | None:
+    """Explicit selection only: an attached shell, then --session, then the launch env.
+
+    ASTRA_SESSION_ID is exported into every Astra-launched worker, so a worker's
+    own commands act on its own session without naming it. It is an explicit
+    binding made at launch, not an ambient guess made at read time.
+    """
+    requested = getattr(args, "session", None)
+    if session_id and requested and requested != session_id:
+        raise ValueError(
+            f"This shell is attached to session {session_id}; "
+            f"--session {requested} would act on a different session"
+        )
+    return session_id or requested or os.environ.get("ASTRA_SESSION_ID") or None
+
+
+def _session(store: Store, project: Path, session_id: str | None) -> dict | None:
+    if session_id:
+        try:
+            current = store.for_launch(session_id)
+        except FileNotFoundError as exc:
+            raise ValueError(
+                f"Session {session_id} is not saved in {store.root}; "
+                "list the sessions this state directory holds"
+            ) from exc
+        if Path(current["project"]) != project:
+            raise ValueError("Session belongs to a different project")
+        return current
+    # Reads never create a session or select one from another project — and never
+    # pick one of several: an unnamed choice among many is refused with the list.
+    bound = project_sessions(store, project)
+    if not bound:
+        return None
+    if len(bound) > 1:
+        listing = "\n".join(
+            f"  {entry['id']}  {entry['created_at']}  "
+            f"{entry['purpose'] or 'no purpose recorded'}"
+            for entry in bound
+        )
+        raise ValueError(
+            f"{len(bound)} Astra sessions are bound to this project. Name one with "
+            "--session ID or ASTRA_SESSION_ID; Astra does not choose for you:\n" + listing
+        )
+    return store.for_launch(bound[0]["id"])
 
 
 def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
@@ -113,32 +159,38 @@ def dispatch(
     args: argparse.Namespace, store: Store, project: Path, session_id: str | None = None
 ) -> int:
     project = project.expanduser().resolve(strict=True)
-    session = _session(store, project, session_id)
+    chosen = explicit_session(args, session_id)
+    if args.command == "work" and args.work_action == "list":
+        # A project-wide listing needs no session selected, but a session that was
+        # named explicitly is still checked against this project before reading.
+        if chosen:
+            _session(store, project, chosen)
+        listing = assessment.work_listing(project)
+        result = listing["works"]
+        for item in listing["coverage"]["omitted"]:
+            print(f"Coverage omitted: {item['path']} — {item['reason']}", file=sys.stderr)
+        if not args.json:
+            for row in result:
+                print(
+                    f"{row['work_ref']}  {row['title']}  "
+                    f"owner: {row['owner']}  lane: {row['lane']}"
+                )
+            return 0
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    session = _session(store, project, chosen)
     if args.command == "work":
-        if args.work_action == "list":
-            listing = assessment.work_listing(project)
-            result = listing["works"]
-            for item in listing["coverage"]["omitted"]:
-                print(f"Coverage omitted: {item['path']} — {item['reason']}", file=sys.stderr)
-            if not args.json:
-                for row in result:
-                    print(
-                        f"{row['work_ref']}  {row['title']}  "
-                        f"owner: {row['owner']}  lane: {row['lane']}"
-                    )
-                return 0
-        else:
-            if session is None:
-                from .project import load_project
+        if session is None:
+            from .project import load_project
 
-                load_project(project)  # Adoption must already be explicit.
-                session = store.project_session(project)
-            result = store.select_work(
-                session["id"],
-                args.ref if args.work_action == "select" else None,
-                lane=getattr(args, "lane", None),
-                worker=getattr(args, "worker", None),
-            )
+            load_project(project)  # Adoption must already be explicit.
+            session = store.project_session(project)
+        result = store.select_work(
+            session["id"],
+            args.ref if args.work_action == "select" else None,
+            lane=getattr(args, "lane", None),
+            worker=getattr(args, "worker", None),
+        )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     ref = getattr(args, "work", None) or (session or {}).get("work_ref")
