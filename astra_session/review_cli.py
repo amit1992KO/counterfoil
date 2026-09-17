@@ -130,7 +130,8 @@ def _session(store: Store, project: Path, session_id: str | None) -> dict | None
 def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
     """No ambient discovery or relabeling old logs from today's selection."""
     result = []
-    for source in (session or {}).get("sources", []):
+    record = session or {}
+    for source in record.get("sources", []):
         if source.get("work_ref") != work_ref:
             continue
         source = dict(source)
@@ -138,7 +139,7 @@ def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
             receipt = next(
                 (
                     item
-                    for item in session.get("launches", [])
+                    for item in record.get("launches", [])
                     if item["id"] == source["run_id"]
                     and item["provider"] == source["provider"]
                     and item.get("work_ref") == work_ref
@@ -146,7 +147,7 @@ def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
                 None,
             )
             if receipt is not None:
-                source = launch_source_binding(source, receipt, Path(session["project"]))
+                source = launch_source_binding(source, receipt, Path(record["project"]))
             else:
                 # Saved run_id is the historical Astra namespace. Without its
                 # receipt it must never act as an explicit native run selector.

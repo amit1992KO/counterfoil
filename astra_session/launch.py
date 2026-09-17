@@ -85,7 +85,10 @@ def _resolved_provider_command(
 
 def _launch_snapshot(store: Store, session_id: str) -> dict:
     refresh = getattr(store, "for_launch", None)
-    return refresh(session_id) if callable(refresh) else store.read(session_id)
+    snapshot = refresh(session_id) if callable(refresh) else store.read(session_id)
+    if not isinstance(snapshot, dict):
+        raise ValueError(f"Session {session_id} did not read back as a record")
+    return snapshot
 
 
 def _method_digest(session: dict) -> str:
@@ -113,7 +116,8 @@ def _persist_instruction_snapshot(
 ) -> tuple[Path, str, str]:
     """Create the private, never-rewritten instruction record for one launch."""
     prompt_digest = _text_digest(prompt)
-    context = session.get("context") if isinstance(session.get("context"), str) else ""
+    supplied_context = session.get("context")
+    context = supplied_context if isinstance(supplied_context, str) else ""
     context_digest = _text_digest(context)
     folder = store.directory(session_id) / "launch-snapshots"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
