@@ -1,6 +1,6 @@
 [project]
 name = "astra-harness-reference"
-version = "0.3.2"
+version = "0.3.3"
 description = "Portable WS00–WS05 operational contract and local reference kernel"
 requires-python = ">=3.11"
 dependencies = []

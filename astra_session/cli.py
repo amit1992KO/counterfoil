@@ -193,8 +193,14 @@ def print_status(store: Store, session_id: str, view: str = "status") -> None:
                 f"  {event.get('time', '?')} [{event.get('lane', '?')}] "
                 f"{event.get('label', event.get('kind', '?'))}"
             )
-    for error in data.get("errors", [])[:8]:
+    errors = data.get("errors", [])
+    for error in errors[:8]:
         print(f"  observation issue: {error}")
+    if len(errors) > 8:
+        print(f"  observation issue: … and {len(errors) - 8} more; see 'inspect'")
+    for limit in data.get("limits", []):
+        if limit.startswith("Record observation "):
+            print(f"  observation limit: {limit}")
     print("Inspect with 'inspect'; evidence counts do not establish acceptance.")
 
 

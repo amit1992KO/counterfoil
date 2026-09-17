@@ -1,6 +1,6 @@
 # Astra
 
-Astra 0.3.2 is a local terminal application for project-owned AI work. It preserves
+Astra 0.3.3 is a local terminal application for project-owned AI work. It preserves
 work identity, evidence versions, explicit review decisions and bounded handoffs across
 sessions. Each project owns its method and records. The shared application supplies
 instructions to native providers and shows the evidence available to the local host.
@@ -119,6 +119,11 @@ schemas are unsupported. The inspector excludes hidden reasoning and redacts com
 secrets. Capture is partial; a captured version is not proof of what an earlier worker read.
 No live connectors, remote health verification, scheduler, sandbox or universal provider
 permission enforcement are installed. Semantic usefulness needs task-specific acceptance.
+
+Record observation reads at most 80 JSON files per snapshot: the work root first, then
+newest first. `status` names the unread files and how many observation issues it does not
+print. Valid JSON under an observed root that is neither a work record nor `*.astra.json`
+is counted as data in a limit line, never reported as a broken record.
 
 The [current implementation status](docs/MODEL-IMPLEMENTATION-STATUS.md) and
 [verification record](docs/VERIFICATION.md) separate automated checks, synthetic exercises

@@ -674,6 +674,86 @@ class ObserverTests(unittest.TestCase):
         )
         self.assertEqual(len({event["worker"] for event in result["events"]}), 2)
 
+    def test_record_cap_keeps_work_root_then_newest_and_names_the_unread(self) -> None:
+        base = 1_700_000_000
+        priority = []
+        for index in range(3):
+            path = self.write(
+                f"documents/nested/records/work-{index}.json",
+                json.dumps({"title": f"Old work {index}", "lane": "alpha"}),
+            )
+            os.utime(path, (base, base))  # oldest of all, but under the work root
+            priority.append(path)
+        extra = []
+        for index in range(observer.RECORD_CAP - 1):
+            path = self.write(
+                f"extra/record-{index:03d}.json",
+                json.dumps({"title": f"Extra {index}", "lane": "beta"}),
+            )
+            os.utime(path, (base + 10 + index, base + 10 + index))
+            extra.append(path)
+        run = observer._Observer(self.project)
+        run.records(priority + extra, priority=("documents/nested/records",))
+        capped = [x for x in run.limits if x.startswith("Record observation capped")]
+        self.assertEqual(len(capped), 1)
+        self.assertIn(
+            f"capped at {observer.RECORD_CAP} of {observer.RECORD_CAP + 2}", capped[0]
+        )
+        self.assertIn("2 unread", capped[0])
+        self.assertIn("extra/record-000.json", capped[0])
+        self.assertIn("extra/record-001.json", capped[0])
+        self.assertNotIn("documents/nested/records", capped[0])
+        read = {ref["path"] for lane in run.lanes.values() for ref in lane["source_refs"]}
+        self.assertTrue(all(str(p) in read for p in priority))
+        self.assertNotIn(str(extra[0]), read)
+        self.assertIn(str(extra[-1]), read)
+
+    def test_non_sidecar_json_is_data_and_a_broken_sidecar_is_an_error(self) -> None:
+        self.write("documents/nested/records/register.json", json.dumps([{"value": 1}]))
+        self.write("documents/nested/records/broken.astra.json", json.dumps({"foo": 1}))
+        result = observer.snapshot(self.project, [])
+        unsupported = [e for e in result["errors"] if "Unsupported work record" in e]
+        self.assertEqual(len(unsupported), 1)
+        self.assertIn("broken.astra.json", unsupported[0])
+        self.assertNotIn("register.json", unsupported[0])
+        skipped = [x for x in result["limits"] if x.startswith("Record observation skipped")]
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("documents/nested/records/register.json", skipped[0])
+
+
+class StatusPrintTests(unittest.TestCase):
+    def test_status_names_the_overflow_and_the_record_limits(self) -> None:
+        import contextlib
+        import io
+
+        from astra_session import cli
+
+        state = {
+            "session": {"method_revision": 1, "project": "/p"},
+            "lanes": [],
+            "workstreams": [],
+            "errors": [f"issue {i}" for i in range(11)],
+            "limits": [
+                "Primitive rows are attributed database assertions, not validated world facts.",
+                "Record observation capped at 80 of 90 files; 10 unread (work root kept): a, b",
+                "Record observation skipped 2 JSON file(s) as data (valid JSON): c, d",
+            ],
+        }
+        inspector = type("Stub", (), {"state": lambda self: state})
+        with (
+            patch("astra_session.app.Inspector", lambda store, sid: inspector()),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            cli.print_status(None, "s1")
+        lines = out.getvalue().splitlines()
+        issues = [line for line in lines if "observation issue" in line]
+        self.assertEqual(len(issues), 9)
+        self.assertEqual(issues[-1], "  observation issue: … and 3 more; see 'inspect'")
+        limits = [line for line in lines if "observation limit" in line]
+        self.assertEqual(len(limits), 2)
+        self.assertTrue(all("Record observation" in line for line in limits))
+        self.assertFalse(any("Primitive rows" in line for line in lines))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -221,7 +221,14 @@ class PortabilityTests(unittest.TestCase):
         self.assertIn("Coverage omitted: shared/calendar.json", command.stderr)
         projection = snapshot(self.project, [])
         self.assertIn("alpha", [lane["id"] for lane in projection["lanes"]])
-        self.assertTrue(any("Unsupported work record" in e for e in projection["errors"]))
+        self.assertFalse(any("Unsupported work record" in e for e in projection["errors"]))
+        self.assertTrue(any("Malformed Astra record" in e for e in projection["errors"]))
+        skipped = [
+            x for x in projection["limits"] if x.startswith("Record observation skipped")
+        ]
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("shared/calendar.json", skipped[0])
+        self.assertIn("shared/evidence.json", skipped[0])
         for item in listing["coverage"]["omitted"]:
             with self.subTest(path=item["path"]), self.assertRaises(ValueError):
                 inspect_work(self.project, "file:" + item["path"], sources=[])

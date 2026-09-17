@@ -161,6 +161,9 @@ def _safe_path(path: Path) -> bool:
     )
 
 
+RECORD_CAP = 80  # files read per observation; a runtime budget, not a corpus size
+
+
 def _project_file(project: Path, value: Any) -> Path | None:
     from .owner_config import owner_path
 
@@ -515,12 +518,31 @@ class _Observer:
             "SQLite sources use record IDs/revisions, not text line numbers."
         )
 
-    def records(self, paths: list[Path]) -> None:
+    def records(self, paths: list[Path], *, priority: tuple[str, ...] = ()) -> None:
         from .owner_config import work_entries
 
-        if len(paths) > 80:
-            self.limits.append("Record observation capped at 80 files")
-        paths = paths[:80]
+        def rank(path: Path) -> tuple[int, float, str]:
+            relative = str(path.relative_to(self.project))
+            first = (
+                0 if any(relative == r or relative.startswith(r + "/") for r in priority) else 1
+            )
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                modified = 0.0
+            return (first, -modified, relative)
+
+        ordered = sorted(paths, key=rank)
+        if len(ordered) > RECORD_CAP:
+            dropped = ordered[RECORD_CAP:]
+            names = ", ".join(str(p.relative_to(self.project)) for p in dropped[:5])
+            self.limits.append(
+                f"Record observation capped at {RECORD_CAP} of {len(ordered)} files; "
+                f"{len(dropped)} unread (work root kept, then newest first): {names}"
+                + (", …" if len(dropped) > 5 else "")
+            )
+        paths = ordered[:RECORD_CAP]
+        skipped_data: list[str] = []
         for path in paths:
             if _project_file(self.project, str(path.relative_to(self.project))) is None:
                 self.errors.append(f"Unsafe record path refused: {path.name}")
@@ -537,6 +559,13 @@ class _Observer:
                     self.limits.append(f"Step container available through work listing: {path}")
                     continue
             except ValueError as exc:
+                if not path.name.endswith(".astra.json"):
+                    # A JSON file under an observed root that is neither a work
+                    # record nor named as one is data (a register, a dashboard, an
+                    # evidence export). It is skipped and counted, never reported
+                    # as a broken record.
+                    skipped_data.append(str(path.relative_to(self.project)))
+                    continue
                 self.errors.append(f"Unsupported work record: {path}: {exc}")
                 continue
             lane = str(record.get("lane", "unassigned"))
@@ -652,6 +681,14 @@ class _Observer:
                     "reported",
                     str(i),
                 )
+
+        if skipped_data:
+            self.limits.append(
+                f"Record observation skipped {len(skipped_data)} JSON file(s) as data "
+                "(valid JSON, not a work record, not *.astra.json): "
+                + ", ".join(skipped_data[:5])
+                + (", …" if len(skipped_data) > 5 else "")
+            )
 
     def ledger(self, path: Path) -> None:
         if not path.exists():
@@ -1304,7 +1341,11 @@ def snapshot(project: Path, sources: list[Json]) -> Json:
                         f"External owner format is not projected: {relative}; "
                         "use its owner workflow"
                     )
-            observer.records([project / p for p in declared_files(project, roots)])
+            work_binding = manifest["bindings"].get("work", {})
+            priority = (work_binding["path"],) if work_binding.get("kind") == "files" else ()
+            observer.records(
+                [project / p for p in declared_files(project, roots)], priority=priority
+            )
             ledgers = list(observation.get("ledgers", []))
             review = manifest["bindings"]["review"]
             if review["kind"] == "files" and review["path"].endswith(".jsonl"):
