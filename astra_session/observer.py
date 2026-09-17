@@ -695,7 +695,14 @@ class _Observer:
             return
         latest: dict[str, Json] = {}
         for line, row in self.lines(path, "project"):
-            if not all(isinstance(row.get(k), str) and row[k] for k in ("event", "contract")):
+            # Pre-2026-09-17 rows carry the contract under "id"; both spellings identify it.
+            contract_id = row.get("contract") or row.get("id")
+            if not (
+                isinstance(row.get("event"), str)
+                and row["event"]
+                and isinstance(contract_id, str)
+                and contract_id
+            ):
                 self.errors.append(f"Unsupported ledger event at {path}:{line}")
                 continue
             if self.session_ids and row.get("session_id") not in self.session_ids:
@@ -704,7 +711,7 @@ class _Observer:
             if not isinstance(lane, str):
                 continue
             kind = row.get("event", "ledger event")
-            contract = _safe_text(row.get("contract", "unnamed"), 130)
+            contract = _safe_text(contract_id, 130)
             status = row.get("verdict", kind)
             self.event(
                 path,

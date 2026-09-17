@@ -720,6 +720,31 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(len(skipped), 1)
         self.assertIn("documents/nested/records/register.json", skipped[0])
 
+    def test_ledger_rows_identify_the_contract_by_contract_or_legacy_id(self) -> None:
+        rows = [
+            {
+                "ts": "2026-08-20T14:10:00Z",
+                "event": "dispatched",
+                "id": "legacy-1",
+                "lane": "a",
+            },
+            {
+                "ts": "2026-09-17T18:54:15Z",
+                "event": "dispatched",
+                "contract": "new-1",
+                "lane": "a",
+            },
+            {"ts": "2026-09-17T18:55:00Z", "event": "dispatched", "lane": "a"},
+        ]
+        self.write("audit/events.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+        result = observer.snapshot(self.project, [])
+        unsupported = [e for e in result["errors"] if "Unsupported ledger event" in e]
+        self.assertEqual(len(unsupported), 1)
+        self.assertTrue(unsupported[0].endswith(":3"))
+        labels = json.dumps(result["events"])
+        self.assertIn("legacy-1 · dispatched", labels)
+        self.assertIn("new-1 · dispatched", labels)
+
 
 class StatusPrintTests(unittest.TestCase):
     def test_status_names_the_overflow_and_the_record_limits(self) -> None:
