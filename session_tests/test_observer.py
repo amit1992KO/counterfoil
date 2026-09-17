@@ -741,7 +741,7 @@ class ObserverTests(unittest.TestCase):
         unsupported = [e for e in result["errors"] if "Unsupported ledger event" in e]
         self.assertEqual(len(unsupported), 1)
         self.assertTrue(unsupported[0].endswith(":3"))
-        labels = json.dumps(result["events"])
+        labels = [event["label"] for event in result["events"]]
         self.assertIn("legacy-1 · dispatched", labels)
         self.assertIn("new-1 · dispatched", labels)
 
