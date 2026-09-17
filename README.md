@@ -1,6 +1,6 @@
 # Astra
 
-Astra 0.3.5 is a local terminal application for project-owned AI work. It preserves
+Astra 0.3.6 is a local terminal application for project-owned AI work. It preserves
 work identity, evidence versions, explicit review decisions and bounded handoffs across
 sessions. Each project owns its method and records. The shared application supplies
 instructions to native providers and shows the evidence available to the local host.
@@ -128,6 +128,10 @@ A ledger row that names its contract under `id` (a pre-2026-09-17 spelling) is p
 under that id; only a row with neither `contract` nor `id` is an unsupported event.
 A contract's document is read from its latest ledger row's `source`; an earlier row's path
 (where the contract lived when that row was written) is not reported as unavailable.
+
+A row about several dispatches names them in `contracts` (a non-empty list of ids) and is one
+event labelled with every id; a row with neither `contract`, `id` nor a usable `contracts` list
+is still reported as unsupported with its line number.
 
 The [current implementation status](docs/MODEL-IMPLEMENTATION-STATUS.md) and
 [verification record](docs/VERIFICATION.md) separate automated checks, synthetic exercises

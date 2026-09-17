@@ -745,6 +745,24 @@ class ObserverTests(unittest.TestCase):
         self.assertIn("legacy-1 · dispatched", labels)
         self.assertIn("new-1 · dispatched", labels)
 
+    def test_ledger_row_about_several_contracts_is_one_labelled_event(self) -> None:
+        rows = [
+            {
+                "ts": "2026-09-15T11:37:09Z",
+                "event": "note",
+                "contracts": ["c-1", "c-2", "c-3"],
+                "lane": "a",
+            },
+            {"ts": "2026-09-15T11:38:00Z", "event": "note", "contracts": [], "lane": "a"},
+            {"ts": "2026-09-15T11:39:00Z", "event": "note", "contracts": ["", 1], "lane": "a"},
+        ]
+        self.write("audit/events.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+        result = observer.snapshot(self.project, [])
+        unsupported = [e for e in result["errors"] if "Unsupported ledger event" in e]
+        self.assertEqual(sorted(e[-2:] for e in unsupported), [":2", ":3"])
+        labels = [event["label"] for event in result["events"]]
+        self.assertIn("c-1, c-2, c-3 · note", labels)
+
     def test_ledger_contract_source_is_read_from_the_latest_row(self) -> None:
         self.write("contracts/archive/c1.md", "# Contract c1, archived\n")
         rows = [

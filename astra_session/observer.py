@@ -698,6 +698,16 @@ class _Observer:
         for line, row in self.lines(path, "project"):
             # Pre-2026-09-17 rows carry the contract under "id"; both spellings identify it.
             contract_id = row.get("contract") or row.get("id")
+            contracts = row.get("contracts")
+            if (
+                not contract_id
+                and isinstance(contracts, list)
+                and contracts
+                and all(isinstance(c, str) and c for c in contracts)
+            ):
+                # A row about several dispatches (a note across contracts) names them
+                # in "contracts"; it is one event labelled with every id.
+                contract_id = ", ".join(contracts)
             if not (
                 isinstance(row.get("event"), str)
                 and row["event"]
