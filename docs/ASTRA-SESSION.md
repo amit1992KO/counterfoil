@@ -6,8 +6,26 @@ From a project directory, including an IDE terminal, zsh, tmux or cmux:
 astra
 ```
 
-Astra detects the current project, creates missing local primitives, and opens that
-project's session. At the prompt type `claude`, `codex` or `gemini`. To launch immediately:
+On an interactive terminal with Textual installed, Astra first opens a session chooser.
+Resume an exact saved session, or create a fresh single-project or multi-project session.
+Each member of a multi-project session has its own project identity, method, selected work,
+evidence, and review history. Switching the active project is explicit. The AI guide gives
+an automatic orientation using bounded facts from that active project only; its source IDs
+and unknowns are shown. Its proposed actions never execute automatically. Native Claude or
+Codex launch suspends the TUI and restores it after exit.
+
+The TUI is an optional dependency: install it into the Python environment used to install
+Astra with `python3 -m pip install 'textual>=8,<9'`, or install this package with its `tui`
+extra. `astra tui` requires it. `astra --plain` keeps the line-oriented shell, and bare
+`astra` falls back to that shell if Textual is unavailable or the terminal is noninteractive.
+The guide uses a separate tool-disabled Claude invocation and falls back to ephemeral,
+read-only Codex when Claude is unavailable. Set `ASTRA_TUI_GUIDE=claude` or `codex` to
+choose one, or `ASTRA_TUI_GUIDE=off` to keep the deterministic TUI without AI answers.
+Session creation in the TUI requires an adopted project; use
+`astra init /exact/project/path` first if needed.
+
+In the plain shell Astra detects the current project, creates missing local primitives, and
+opens that project's session. At the prompt type `claude`, `codex` or `gemini`. To launch immediately:
 
 ```sh
 astra claude

@@ -427,7 +427,11 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument(
         "--state-dir", help="External private state directory (default ~/.local/state/astra)"
     )
+    root.add_argument(
+        "--plain", action="store_true", help="Use the line-oriented shell instead of the TUI"
+    )
     commands = root.add_subparsers(dest="command")
+    commands.add_parser("tui", help="Open the AI-first terminal session launcher")
     create = commands.add_parser(
         "open", help="Create an Astra session before opening any model"
     )
@@ -511,7 +515,28 @@ def main(argv: list[str] | None = None) -> int:
             from .project_cli import enter
 
             project = discover_project(Path.cwd())
+            if not args.plain and sys.stdin.isatty() and sys.stdout.isatty():
+                try:
+                    from .tui import run_tui
+                except ImportError:
+                    print(
+                        "Astra TUI requires Textual; install the optional tui dependency. "
+                        "Using the plain shell.",
+                        file=sys.stderr,
+                    )
+                else:
+                    return run_tui(store, project)
             return enter(store, project) if project else welcome(store)
+        if args.command == "tui":
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ValueError("Astra TUI needs an interactive terminal")
+            try:
+                from .tui import run_tui
+            except ImportError as exc:
+                raise ValueError("Astra TUI requires the optional Textual dependency") from exc
+            from .project import discover_project
+
+            return run_tui(store, discover_project(Path.cwd()))
         from .review_cli import COMMANDS as REVIEW_COMMANDS
         from .review_cli import dispatch as dispatch_review
 
