@@ -1,5 +1,18 @@
 # Verification
 
+## Current 0.4.0 TUI checks — 2026-09-19
+
+The AI-first TUI branch passed `ruff format --check .`, `ruff check .`, 218
+session/application tests, and 60 reference-kernel tests. Textual interaction checks covered exact session resume, multi-project
+creation and active-child switching. The guide checks used mocked Claude and Codex
+invocations and rejected an invented source citation. A separate isolated smoke test
+received a real source-cited response from the Codex CLI using a temporary synthetic
+project; the local Claude CLI reported that it was not logged in. No Orca-rendered
+terminal, installed binary, or actual external delivery was verified by these checks.
+Bandit found no medium or high severity issues in the three new runtime modules; its two
+low severity subprocess findings describe the deliberate native CLI invocation, which uses
+an argument vector without a shell and a 90-second timeout.
+
 ## Current 0.3.7 checks — 2026-09-19
 
 The 0.3.7 branch plus the purpose-isolation fix passed `ruff format --check .`,

@@ -1,6 +1,6 @@
 # Astra
 
-Astra 0.3.7 is a local terminal application for project-owned AI work. It preserves
+Astra 0.4.0 is a local terminal application for project-owned AI work. It preserves
 work identity, evidence versions, explicit review decisions and bounded handoffs across
 sessions. Each project owns its method and records. The shared application supplies
 instructions to native providers and shows the evidence available to the local host.
@@ -16,6 +16,7 @@ Windows support is not established. From this repository root:
 
 ```sh
 python3 -m astra_session.install
+python3 -m pip install 'textual>=8,<9'
 export PATH="$HOME/.local/bin:$PATH"
 astra doctor
 ```
@@ -38,7 +39,12 @@ is preserved. Declare existing owners before adoption with `astra init . --owner
 see [adoption and owner configuration](docs/ADOPTION.md). Folder names never select owners
 or domain rules. An existing legacy database requires explicit owner bindings.
 
-At the Astra prompt type `claude`, `codex` or `gemini`. Direct terminal entry also works:
+Bare `astra` opens an AI-first terminal session chooser on an interactive terminal. Choose
+an exact saved session, or create a new single-project or multi-project session. The AI
+guide summarizes the active project's structural state with source IDs and visible limits;
+its suggested actions require a separate user action. The multi-project view keeps each
+project's method, work, and evidence separate. Use `astra --plain` for the line-oriented
+shell, where you can type `claude`, `codex` or `gemini`. Direct terminal entry also works:
 
 ```sh
 astra claude
