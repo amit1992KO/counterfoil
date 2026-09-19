@@ -8,9 +8,9 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 
 - `sources/`: original architecture, user request, and SHA-256 manifest.
 - `docs/`: operational contract, adoption guide, acceptance cases, and implementation limits.
-- `docs/VERIFICATION.md`: portable 0.3.1 verification summary and limits of synthetic, compatibility and native evidence.
+- `docs/VERIFICATION.md`: current validation plus dated 0.3.1 evidence and limits of synthetic, compatibility and native checks.
 - `docs/MODEL-OPERATING-DESIGN.md`: portable WS00–WS05 behavior, host boundaries, structural checks and semantic acceptance limits.
-- `docs/MODEL-IMPLEMENTATION-STATUS.md`: current 0.3.1 implementation status and explicit acceptance boundary.
+- `docs/MODEL-IMPLEMENTATION-STATUS.md`: historical 0.3.1 implementation status and explicit acceptance boundary; current checks are in `docs/VERIFICATION.md`.
 - `docs/superpowers/plans/`: current task plans and specs; historical plans are archived outside the active support set.
 - `protocol/`: portable host/agent operating instructions and domain template.
 - `astra_harness/`: Python standard-library reference kernel, CLI, adapter interfaces, and deterministic demonstration.

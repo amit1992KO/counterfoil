@@ -1,6 +1,6 @@
 # Astra
 
-Astra 0.3.6 is a local terminal application for project-owned AI work. It preserves
+Astra 0.3.7 is a local terminal application for project-owned AI work. It preserves
 work identity, evidence versions, explicit review decisions and bounded handoffs across
 sessions. Each project owns its method and records. The shared application supplies
 instructions to native providers and shows the evidence available to the local host.

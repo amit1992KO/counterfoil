@@ -241,10 +241,11 @@ class Store:
         return value
 
     def project_session(self, project: Path, purpose: str = "") -> dict:
-        """Reuse only a session bound to this exact canonical checkout and identity."""
+        """Reuse only this checkout's session with the same work purpose."""
         from .project import project_context
 
         project = project.expanduser().resolve(strict=True)
+        purpose = purpose[:4000]
         context = project_context(project)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(
@@ -253,7 +254,7 @@ class Store:
         with os.fdopen(fd, "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for entry in self.sessions():
-                if entry["project"] != str(project):
+                if entry["project"] != str(project) or entry.get("purpose", "") != purpose:
                     continue
                 value = self.read(entry["id"])
                 if (

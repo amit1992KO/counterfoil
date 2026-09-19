@@ -1,4 +1,17 @@
-# Verification for release 0.3.1
+# Verification
+
+## Current 0.3.7 checks — 2026-09-19
+
+The 0.3.7 branch plus the purpose-isolation fix passed `ruff format --check .`,
+`ruff check .`, 204 session/application tests and 60 reference-kernel tests.
+The session tests ran with permission to bind the loopback inspector; a separate
+sandboxed attempt could not bind `127.0.0.1`. The regression test first failed
+because a bare project entry reused a saved session with an unrelated purpose,
+then passed after purpose became part of the session reuse condition.
+These checks do not validate the truth of project records, a provider's behavior,
+or an Orca app update.
+
+## Earlier 0.3.1 checks — 2026-09-07
 
 This document distinguishes reproducible structural checks from synthetic exercises and
 optional native or external acceptance. Source materials remain immutable. Historical case

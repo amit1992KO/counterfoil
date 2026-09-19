@@ -176,6 +176,18 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(len({entry["id"] for entry in sessions}), 1)
         self.assertEqual(len(self.store.sessions()), 1)
 
+    def test_project_entry_does_not_reuse_an_unrelated_purpose(self) -> None:
+        initialize(self.project)
+        audit = self.store.project_session(self.project, "Review another project's audit")
+        default = self.store.project_session(self.project)
+        self.assertNotEqual(default["id"], audit["id"])
+        self.assertEqual(default["purpose"], "")
+        self.assertEqual(self.store.project_session(self.project)["id"], default["id"])
+        self.assertEqual(
+            self.store.project_session(self.project, "Review another project's audit")["id"],
+            audit["id"],
+        )
+
     def test_draft_apply_command_preserves_custom_private_state_directory(self) -> None:
         initialize(self.project)
         store = Store(self.root / "private state with spaces")

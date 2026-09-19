@@ -23,6 +23,11 @@ credentials, change connector registrations or authenticate on your behalf.
 Repeating it preserves project identity and method revision. Bare `astra` uses the nearest
 adopted, Git or package root; from home/filesystem roots it uses a picker. Nested repositories
 and package roots do not inherit an outer project's Astra state.
+Within a checkout, entry reuses a saved session only when its purpose also matches. A bare
+entry has an empty purpose, so it does not resume a prior named inquiry by accident.
+Use `astra resume SESSION_ID` when continuing that inquiry explicitly. Project-wide work
+records remain owned by the checkout and must be corrected at their owner if they were
+recorded under the wrong project.
 
 To create or attach a tmux terminal, use `astra open . --terminal tmux --web`. Inside an
 existing tmux or ordinary terminal, `astra` is sufficient. Ctrl-B then D detaches tmux
