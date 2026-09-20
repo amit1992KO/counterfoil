@@ -1,6 +1,24 @@
 # Verification
 
-## Current 0.4.0 TUI checks — 2026-09-19
+## Current 0.5.0 minimal TUI checks — 2026-09-20
+
+The redesigned TUI uses a compact keyboard session picker and a prompt-first work view.
+The 220 session/application tests and 60 reference-kernel tests passed; `ruff format
+--check .` and `ruff check .` passed. Textual interaction checks exercised exact resume,
+fresh single and multi-project creation, explicit child switching, work highlighting
+versus assignment, provider suspend/restore, typing without shortcut collisions, and
+visible prompt/assignment at 60×20 and 80×24 terminal cells. The session filter and
+coordination-child suppression were checked in the picker. These are local interaction
+checks; they do not establish how a particular Orca build renders the terminal.
+
+The [TUI guide](TUI.md) contains seven SVG captures from the running Textual app using
+temporary synthetic projects. Their `demo` answer is deterministic fixture text, not a
+live model response. The capture script neither reads user session state nor starts a
+provider. Visual review found and corrected a Rich markup issue that hid bracketed
+source IDs; dynamic project and model text now renders literally. The local evidence
+view shows structural findings, assessment freshness, review state, and limits.
+
+## 0.4.0 TUI checks — 2026-09-19
 
 The AI-first TUI branch passed `ruff format --check .`, `ruff check .`, 218
 session/application tests, and 60 reference-kernel tests. Textual interaction checks covered exact session resume, multi-project
@@ -13,7 +31,10 @@ Bandit found no medium or high severity issues in the three new runtime modules;
 low severity subprocess findings describe the deliberate native CLI invocation, which uses
 an argument vector without a shell and a 90-second timeout.
 
-## Current 0.3.7 checks — 2026-09-19
+The merged user-level 0.4.0 installation was separately verified against clean commit
+`9127a87`; this does not establish how any existing Orca terminal resolves its PATH.
+
+## Earlier 0.3.7 checks — 2026-09-19
 
 The 0.3.7 branch plus the purpose-isolation fix passed `ruff format --check .`,
 `ruff check .`, 204 session/application tests and 60 reference-kernel tests.

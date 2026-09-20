@@ -1,24 +1,29 @@
-"""Project-scoped terminal launcher and workbench.
+"""A small, keyboard-first terminal front door for exact Astra sessions.
 
-The TUI presents existing Astra state. Domain writes continue through the same
-store, assessment and handoff functions as the CLI.
+The interface reads existing project state. Its explicit actions reuse the same
+store, assessment, review, handoff, and native launch functions as the CLI.
 """
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from textwrap import shorten
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Footer, Header, Input, OptionList, Select, Static
+from textual.containers import Vertical
+from textual.events import Key
+from textual.widgets import Input, OptionList, Select
+from textual.widgets import Static as TextualStatic
 from textual.widgets.option_list import Option
 
 from . import assessment
 from .guide import GuideAnswer, ask_guide
 from .handoff import preview_handoff
 from .launch import launch
+from .project import load_project
 from .review_cli import selected_sources
 from .store import Store
 from .tui_state import (
@@ -31,46 +36,70 @@ from .tui_state import (
 )
 
 
+class Static(TextualStatic):
+    """Render project and model text literally, without Rich markup parsing."""
+
+    def __init__(self, content: str = "", **kwargs: object) -> None:
+        super().__init__(content, markup=False, **kwargs)
+
+
+COMMANDS = (
+    ("work", "Choose work", "Inspect work; Enter explicitly selects it for the next launch"),
+    ("check", "Check selected work", "Save a structural assessment of admitted sources"),
+    ("review", "Review assessment", "Record a verdict against the current exact digest"),
+    ("handoff", "Preview handoff", "Check readiness without writing a handoff"),
+    ("evidence", "Evidence", "Inspect the latest saved assessment and its limits"),
+    ("answer", "Full AI answer", "Read citations, unknowns, and the suggested action"),
+    ("project", "Switch project", "Choose another exact child in this coordination session"),
+    ("claude", "Open Claude", "Suspend Astra and open the native Claude terminal"),
+    ("codex", "Open Codex", "Suspend Astra and open the native Codex terminal"),
+    ("sessions", "Sessions", "Return to the exact session picker"),
+    ("refresh", "Refresh", "Read current project state again"),
+)
+
+
 class AstraTui(App[None]):
-    """One-session-at-a-time TUI, including explicit coordination switching."""
+    """One visible decision at a time, with a project-bound active session."""
+
+    TITLE = "Astra"
 
     CSS = """
-    Screen { background: #edf2f5; color: #1d3042; }
-    Header { background: #233b4d; color: white; }
-    Footer { background: #233b4d; color: white; }
-    #launcher, #workbench { padding: 1 2; height: 1fr; }
+    Screen { background: #101a22; color: #e6edf2; }
     .hidden { display: none; }
-    .title { text-style: bold; height: 2; color: #245cd4; }
-    .scope { height: auto; color: #455f70; margin-bottom: 1; }
-    .controls { height: auto; margin-bottom: 1; }
-    .controls Button { margin-right: 1; }
-    #session-list { height: 1fr; border: round #bacbd7; }
-    #session-detail { height: 4; padding: 1; background: #ffffff; }
-    #new-form { border: round #a9c1d1; padding: 1; height: auto; }
-    #new-form Input { margin-bottom: 1; }
-    #work-body { height: 1fr; }
-    #work-list { width: 34%; min-width: 22; border: round #bacbd7; }
-    #work-side { width: 1fr; padding-left: 1; }
-    #work-detail { height: auto; min-height: 8; padding: 1; background: #ffffff; }
-    #evidence { height: 1fr; padding: 1; margin-top: 1; background: #ffffff; }
+    #launcher, #create, #home, #focus-view, #review-view {
+        height: 1fr; padding: 1 2;
+    }
+    .title { height: auto; text-style: bold; color: #e6edf2; }
+    .scope { height: auto; color: #9daebb; }
+    .line { height: 1; color: #344a57; }
+    .hint { height: auto; color: #9daebb; }
+    .detail { height: auto; color: #9daebb; }
+    .notice { height: auto; color: #d6ad64; }
+    OptionList { height: 1fr; background: #101a22; border: none; }
+    OptionList:focus { border: none; }
+    OptionList > .option-list--option-highlighted {
+        background: #173340; color: #e6edf2;
+    }
+    Input { height: 1; padding: 0 1; background: #172630; border: none; color: #e6edf2; }
+    Input:focus { border: none; background: #1d3440; }
+    Select { width: 100%; background: #172630; border: none; }
+    #launcher-detail, #focus-detail { min-height: 2; }
+    #create-projects { height: 1fr; }
+    #create-path, #create-purpose { margin-top: 1; }
+    #create-selection { height: auto; color: #6cc9d6; }
+    #home { height: 1fr; }
+    #home-ai { height: auto; margin-top: 1; }
+    #home-next, #home-unknown { height: auto; }
     #ask { margin-top: 1; }
-    #notice { height: auto; min-height: 2; color: #8c5b16; }
-    #project-switch { width: 1fr; max-width: 78; }
-    #review-form { border: round #a9c1d1; padding: 1; height: auto; }
-    #review-form Input { margin-bottom: 1; }
+    #home-hint { margin-top: 1; }
+    #focus-filter { margin-bottom: 1; }
+    #review-view Input, #review-view Select { margin-top: 1; }
     """
 
     BINDINGS = [
-        Binding("q", "detach", "Detach"),
-        Binding("escape", "launcher", "Sessions"),
-        Binding("r", "refresh", "Refresh"),
-        Binding("s", "select_work", "Select work"),
-        Binding("c", "check_work", "Check"),
-        Binding("h", "handoff", "Handoff"),
-        Binding("v", "review", "Review"),
-        Binding("e", "evidence", "Evidence"),
-        Binding("m", "switch_project", "Project"),
-        Binding("ctrl+p", "commands", "Commands"),
+        Binding("escape", "back", "Back", priority=True, show=False),
+        Binding("ctrl+p", "providers", "Providers", priority=True, show=False),
+        Binding("tab", "tab", "Next", priority=True, show=False),
     ]
 
     def __init__(self, store: Store, project: Path | None = None) -> None:
@@ -78,167 +107,291 @@ class AstraTui(App[None]):
         self.store = store
         self.entry_project = project.resolve() if project else None
         self.only_current = self.entry_project is not None
+        self.view = "launcher"
+        self.focus_kind = ""
+        self.focus_return = "home"
+        self.form_kind = ""
         self.choices: list[SessionChoice] = []
+        self.visible_choices: list[SessionChoice] = []
+        self.known_projects: list[Path] = []
+        self.selected_projects: list[Path] = []
         self.work_rows: list[dict] = []
+        self.focus_work_ref: str | None = None
         self.session_id: str | None = None
         self.coordination_id: str | None = None
-        self.form_kind: str | None = None
-        self.showing_evidence = False
+        self.guide_answer: GuideAnswer | None = None
+        self.guide_session_id: str | None = None
         self.review_target: tuple[str, str] | None = None
+        self._focus_options: list[tuple[str, str, str]] = []
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=False)
         with Vertical(id="launcher"):
-            yield Static("Choose or create a session", classes="title")
+            yield Static("astra  Sessions", id="launcher-title", classes="title")
             yield Static(id="launcher-scope", classes="scope")
-            with Horizontal(classes="controls"):
-                yield Button("This project", id="this-project")
-                yield Button("All projects", id="all-projects")
-                yield Button("New single", id="new-single", variant="primary")
-                yield Button("New multi", id="new-multi")
+            yield Static("─" * 48, classes="line")
+            yield Input(placeholder="Find a session", id="launcher-filter", classes="hidden")
             yield OptionList(id="session-list")
+            yield Static(id="launcher-detail", classes="detail")
             yield Static(
-                "Select a saved session; no provider starts automatically.", id="session-detail"
+                "Enter resume   n new   m multi   Tab scope   / find   ? help   q quit",
+                classes="hint",
             )
-            with Vertical(id="new-form", classes="hidden"):
-                yield Static("Create a fresh session", id="form-title", classes="title")
-                yield Input(placeholder="Purpose (optional)", id="new-purpose")
-                yield Input(placeholder="Exact project path", id="new-projects")
-                with Horizontal(classes="controls"):
-                    yield Button("Create", id="create-session", variant="primary")
-                    yield Button("Cancel", id="cancel-create")
-        with Vertical(id="workbench", classes="hidden"):
-            yield Static(id="work-title", classes="title")
-            yield Static(id="work-scope", classes="scope")
-            yield Select([], prompt="Active project", id="project-switch", classes="hidden")
-            with Horizontal(id="work-body"):
-                yield OptionList(id="work-list")
-                with Vertical(id="work-side"):
-                    yield Static(id="work-detail")
-                    yield Static(id="evidence")
-            yield Input(placeholder="Ask Astra a question or type / for commands", id="ask")
-            with Vertical(id="review-form", classes="hidden"):
-                yield Static(id="review-target")
-                yield Select(
-                    [
-                        ("Accepted", "accepted"),
-                        ("Accepted with gaps", "accepted-with-gaps"),
-                        ("Rejected", "rejected"),
-                    ],
-                    prompt="Verdict",
-                    id="review-verdict",
-                )
-                yield Input(placeholder="Reviewer name", id="reviewer")
-                yield Input(placeholder="Rationale", id="review-rationale")
-                with Horizontal(classes="controls"):
-                    yield Button("Save review", id="save-review", variant="primary")
-                    yield Button("Cancel", id="cancel-review")
-            with Horizontal(classes="controls"):
-                yield Button("Select work", id="select-work")
-                yield Button("Check", id="check-work")
-                yield Button("Review", id="review")
-                yield Button("Handoff preview", id="handoff")
-                yield Button("Claude", id="launch-claude")
-                yield Button("Codex", id="launch-codex")
-                yield Button("Sessions", id="back-sessions")
-            yield Static(id="notice")
-        yield Footer()
+        with Vertical(id="create", classes="hidden"):
+            yield Static(id="create-title", classes="title")
+            yield Static(
+                "Choose exact adopted projects. Enter toggles a row.",
+                id="create-scope",
+                classes="scope",
+            )
+            yield Static("─" * 48, classes="line")
+            yield OptionList(id="create-projects")
+            yield Static(id="create-selection")
+            yield Input(
+                placeholder="Add exact adopted project path", id="create-path", classes="hidden"
+            )
+            yield Input(
+                placeholder="Purpose (optional) · Enter creates session", id="create-purpose"
+            )
+            yield Static(
+                "Space/Enter choose   a add path   Tab purpose   Esc cancel", classes="hint"
+            )
+            yield Static(id="create-notice", classes="notice")
+        with Vertical(id="home", classes="hidden"):
+            yield Static(id="home-title", classes="title")
+            yield Static(id="home-scope", classes="scope")
+            yield Static(id="home-assignment", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield Static(id="home-ai")
+            yield Static(id="home-next", classes="detail")
+            yield Static(id="home-unknown", classes="detail")
+            yield Input(placeholder="Ask Astra ›", id="ask")
+            yield Static(
+                "/ actions   Tab work   Ctrl+P provider   Esc sessions   ? help",
+                id="home-hint",
+                classes="hint",
+            )
+            yield Static(id="home-notice", classes="notice")
+        with Vertical(id="focus-view", classes="hidden"):
+            yield Static(id="focus-title", classes="title")
+            yield Static(id="focus-scope", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield Input(placeholder="Find an action", id="focus-filter", classes="hidden")
+            yield OptionList(id="focus-list")
+            yield Static(id="focus-detail", classes="detail")
+            yield Static(id="focus-hint", classes="hint")
+        with Vertical(id="review-view", classes="hidden"):
+            yield Static("astra  Review assessment", classes="title")
+            yield Static(id="review-target", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield Select(
+                [
+                    ("Accepted", "accepted"),
+                    ("Accepted with gaps", "accepted-with-gaps"),
+                    ("Rejected", "rejected"),
+                ],
+                prompt="Verdict",
+                id="review-verdict",
+            )
+            yield Input(placeholder="Reviewer name", id="reviewer")
+            yield Input(placeholder="Rationale · Enter saves review", id="review-rationale")
+            yield Static(
+                "Tab next field   Enter on rationale saves   Esc cancel", classes="hint"
+            )
+            yield Static(id="review-notice", classes="notice")
 
     def on_mount(self) -> None:
         self._refresh_launcher()
         self._set_layout()
+        self.query_one("#session-list", OptionList).focus()
 
     def on_resize(self) -> None:
         self._set_layout()
 
     def _set_layout(self) -> None:
-        narrow = self.size.width < 80
-        body = self.query_one("#work-body", Horizontal)
-        body.styles.layout = "vertical" if narrow else "horizontal"
-        work_list = self.query_one("#work-list", OptionList)
-        work_list.styles.width = "100%" if narrow else "34%"
-        work_list.styles.height = 8 if narrow else "1fr"
-        self.query_one("#evidence").display = self.showing_evidence or not narrow
+        compact = self.size.width < 80 or self.size.height < 24
+        for widget_id in ("launcher", "create", "home", "focus-view", "review-view"):
+            self.query_one(f"#{widget_id}").styles.padding = (0, 1) if compact else (1, 2)
+
+    def _show(self, view: str) -> None:
+        self.view = view
+        for name, widget_id in (
+            ("launcher", "launcher"),
+            ("create", "create"),
+            ("home", "home"),
+            ("focus", "focus-view"),
+            ("review", "review-view"),
+        ):
+            widget = self.query_one(f"#{widget_id}")
+            widget.set_class(name != view, "hidden")
 
     def _notice(self, message: str) -> None:
-        self.query_one("#notice", Static).update(message)
-        self.notify(message, timeout=5)
+        target = (
+            "#review-notice"
+            if self.view == "review"
+            else "#create-notice"
+            if self.view == "create"
+            else "#home-notice"
+        )
+        self.query_one(target, Static).update(message)
 
     def _refresh_launcher(self) -> None:
         self.choices = session_choices(
             self.store, self.entry_project if self.only_current else None
         )
-        scope = (
-            f"This project · {self.entry_project}"
+        children: set[str] = set()
+        for choice in self.choices:
+            if choice.kind == "multi-project":
+                try:
+                    children.update(
+                        member["session_id"]
+                        for member in read_multi_session(self.store, choice.id)["members"]
+                    )
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+        self.visible_choices = [
+            choice
+            for choice in self.choices
+            if choice.kind == "multi-project" or choice.id not in children
+        ]
+        label = (
+            f"{self.entry_project.name} · this project"
             if self.only_current and self.entry_project
-            else "All saved projects · choose an exact session or create a fresh one"
+            else "all saved projects"
         )
-        self.query_one("#launcher-scope", Static).update(scope)
+        self.query_one("#launcher-scope", Static).update(label)
+        self._render_launcher_choices()
+
+    def _render_launcher_choices(self) -> None:
+        query = self.query_one("#launcher-filter", Input).value.casefold().strip()
         listing = self.query_one("#session-list", OptionList)
         listing.clear_options()
-        for choice in self.choices:
-            label = choice.purpose or "Untitled session"
-            suffix = (
-                f" · {choice.member_count} projects"
+        matches = [
+            choice
+            for choice in self.visible_choices
+            if query in f"{choice.purpose} {choice.project} {choice.id}".casefold()
+        ]
+        for choice in matches:
+            project_label = (
+                f"{choice.member_count} projects · multi"
                 if choice.kind == "multi-project"
-                else f" · {Path(choice.project).name}"
+                else f"{Path(choice.project).name} · single"
             )
-            listing.add_option(Option(f"{label}{suffix}   [{choice.id}]", id=choice.id))
-        if self.choices:
+            label = (
+                f"{choice.purpose or 'Untitled session'}    {project_label} · {choice.id[-6:]}"
+            )
+            listing.add_option(Option(Text(label), id=choice.id))
+        if matches:
             listing.highlighted = 0
-        if not self.choices:
-            self.query_one("#session-detail", Static).update(
-                "No saved sessions in this scope. Create one to begin."
+            self._show_choice_detail(matches[0])
+        else:
+            self.query_one("#launcher-detail", Static).update(
+                "No matching sessions. Press Esc to clear the filter, or n/m to create."
             )
 
-    def _show_form(self, kind: str) -> None:
+    def _show_choice_detail(self, choice: SessionChoice) -> None:
+        self.query_one("#launcher-detail", Static).update(
+            f"{choice.kind} · {choice.id}\n{choice.project} · created {choice.created_at}"
+        )
+
+    def _known_project_paths(self) -> list[Path]:
+        paths = [self.entry_project] if self.entry_project else []
+        paths.extend(Path(entry["project"]) for entry in self.store.sessions())
+        return list(dict.fromkeys(path.resolve() for path in paths if path is not None))
+
+    def _show_create(self, kind: str) -> None:
         self.form_kind = kind
-        self.query_one("#new-form").remove_class("hidden")
-        self.query_one("#form-title", Static).update(
-            "New single-project session"
-            if kind == "single"
-            else "New multi-project coordination session"
+        self.known_projects = self._known_project_paths()
+        self.selected_projects = [self.entry_project] if self.entry_project else []
+        self.query_one("#create-title", Static).update(
+            "astra  New session" if kind == "single" else "astra  New multi-project session"
         )
-        projects = self.query_one("#new-projects", Input)
-        projects.placeholder = (
-            "Exact project path"
-            if kind == "single"
-            else "Two or more exact project paths separated by ;"
+        self.query_one("#create-purpose", Input).value = ""
+        self.query_one("#create-path", Input).value = ""
+        self.query_one("#create-path").add_class("hidden")
+        self.query_one("#create-notice", Static).update("")
+        self._show("create")
+        self._render_create_projects()
+        if kind == "single" and self.selected_projects:
+            self.query_one("#create-purpose", Input).focus()
+        elif self.known_projects:
+            self.query_one("#create-projects", OptionList).focus()
+        else:
+            self._add_project_path()
+
+    def _render_create_projects(self) -> None:
+        listing = self.query_one("#create-projects", OptionList)
+        listing.clear_options()
+        for index, path in enumerate(self.known_projects):
+            mark = "●" if path in self.selected_projects else "○"
+            listing.add_option(Option(Text(f"{mark} {path.name}    {path}"), id=str(index)))
+        if self.known_projects:
+            listing.highlighted = 0
+        selected = ", ".join(path.name for path in self.selected_projects) or "none"
+        active = (
+            f" · Active first: {self.selected_projects[0].name}"
+            if self.form_kind == "multi" and self.selected_projects
+            else ""
         )
-        projects.value = (
-            str(self.entry_project) if kind == "single" and self.entry_project else ""
-        )
-        self.query_one("#new-purpose", Input).focus()
+        self.query_one("#create-selection", Static).update(f"Selected: {selected}{active}")
+
+    def _toggle_project(self, index: int) -> None:
+        if not 0 <= index < len(self.known_projects):
+            return
+        path = self.known_projects[index]
+        if self.form_kind == "single":
+            self.selected_projects = [path]
+        elif path in self.selected_projects:
+            self.selected_projects.remove(path)
+        else:
+            self.selected_projects.append(path)
+        self._render_create_projects()
+        self.query_one("#create-projects", OptionList).highlighted = index
+
+    def _add_project_path(self) -> None:
+        field = self.query_one("#create-path", Input)
+        field.remove_class("hidden")
+        field.focus()
+
+    def _accept_project_path(self) -> None:
+        field = self.query_one("#create-path", Input)
+        try:
+            path = Path(field.value.strip()).expanduser().resolve(strict=True)
+            load_project(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._notice(f"Adopt a project first with astra init PATH: {exc}")
+            return
+        if path not in self.known_projects:
+            self.known_projects.append(path)
+        if self.form_kind == "single":
+            self.selected_projects = [path]
+        elif path not in self.selected_projects:
+            self.selected_projects.append(path)
+        field.value = ""
+        field.add_class("hidden")
+        self._render_create_projects()
+        self.query_one("#create-purpose", Input).focus()
 
     def _create(self) -> None:
-        purpose = self.query_one("#new-purpose", Input).value.strip()
-        paths = [
-            Path(value.strip()).expanduser()
-            for value in self.query_one("#new-projects", Input).value.split(";")
-            if value.strip()
-        ]
+        purpose = self.query_one("#create-purpose", Input).value.strip()
         try:
             if self.form_kind == "single":
-                if len(paths) != 1:
-                    raise ValueError("Enter exactly one adopted project path")
-                session = new_single_session(self.store, paths[0], purpose)
+                if len(self.selected_projects) != 1:
+                    raise ValueError("Choose one adopted project")
+                session = new_single_session(self.store, self.selected_projects[0], purpose)
                 self.coordination_id = None
                 self.session_id = session["id"]
             elif self.form_kind == "multi":
-                coordination = create_multi_session(self.store, paths, purpose)
+                coordination = create_multi_session(self.store, self.selected_projects, purpose)
                 self.coordination_id = coordination["id"]
                 self.session_id = coordination["active_session_id"]
             else:
-                raise ValueError("Choose a session type first")
-            self.query_one("#new-form").add_class("hidden")
-            self._open_workbench()
-        except (OSError, ValueError, KeyError) as exc:
-            self.query_one("#session-detail", Static).update(
-                f"Cannot create session: {exc}. Adopt a project first with astra init PATH."
-            )
+                raise ValueError("Choose a session type")
+            self._open_home()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._notice(f"Cannot create session: {exc}")
 
     def _open_choice(self, choice_id: str) -> None:
-        choice = next((item for item in self.choices if item.id == choice_id), None)
+        choice = next((item for item in self.visible_choices if item.id == choice_id), None)
         if choice is None:
             return
         try:
@@ -249,257 +402,469 @@ class AstraTui(App[None]):
             else:
                 self.coordination_id = None
                 self.session_id = choice.id
-            self._open_workbench()
-        except (OSError, ValueError, KeyError) as exc:
-            self.query_one("#session-detail", Static).update(f"Cannot open session: {exc}")
+            self._open_home()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#launcher-detail", Static).update(f"Cannot open session: {exc}")
 
-    def _open_workbench(self) -> None:
+    def _open_home(self) -> None:
         if self.session_id is None:
             return
-        session = self.store.for_launch(self.session_id)
-        self.query_one("#launcher").add_class("hidden")
-        self.query_one("#workbench").remove_class("hidden")
-        self.query_one("#work-title", Static).update(
-            f"Astra · {session.get('purpose') or 'Untitled session'}"
+        self.store.for_launch(self.session_id)
+        self._show("home")
+        self.query_one("#home-notice", Static).update("")
+        self.guide_answer = None
+        self.guide_session_id = None
+        self.query_one("#home-ai", Static).update(
+            "Astra  Reading this session's bounded local context…"
         )
-        self._refresh_workbench()
+        self.query_one("#home-next", Static).update("Suggested   Waiting for the guide")
+        self.query_one("#home-unknown", Static).update(
+            "Limits   Local checks do not prove delivery"
+        )
+        self._refresh_home()
         self._answer("Orient me: current scope, evidence, limits, and next useful action.")
         self.query_one("#ask", Input).focus()
 
-    def _refresh_workbench(self) -> None:
+    def _refresh_home(self) -> None:
         if self.session_id is None:
             return
         session = self.store.for_launch(self.session_id)
         project = Path(session["project"])
-        self.query_one("#work-scope", Static).update(
-            f"Project: {project}  ·  Session: {self.session_id}  ·  "
-            f"Method r{session['method_revision']}  ·  "
-            f"Next launch: {session.get('work_ref') or 'no work selected'}"
+        title = session.get("purpose") or "Untitled session"
+        self.query_one("#home-title", Static).update(f"astra  {project.name} / {title}")
+        self.query_one("#home-scope", Static).update(
+            f"{self.session_id[-6:]} · method r{session['method_revision']}"
+            + (f" · {self.coordination_id[-6:]} multi" if self.coordination_id else "")
         )
-        selector = self.query_one("#project-switch", Select)
-        if self.coordination_id:
-            coordination = read_multi_session(self.store, self.coordination_id)
-            selector.set_options(
-                [
-                    (Path(member["project"]).name, member["session_id"])
-                    for member in coordination["members"]
-                ]
-            )
-            selector.value = self.session_id
-            selector.remove_class("hidden")
-        else:
-            selector.add_class("hidden")
+        self.query_one("#home-assignment", Static).update(
+            f"next launch  {session.get('work_ref') or 'no work selected'}"
+        )
         try:
             listing = assessment.work_listing(project)
             self.work_rows = listing["works"]
-            list_widget = self.query_one("#work-list", OptionList)
-            list_widget.clear_options()
-            for row in self.work_rows:
-                marker = "●" if row["work_ref"] == session.get("work_ref") else " "
-                list_widget.add_option(
-                    Option(f"{marker} {row['title']}  [{row['work_ref']}]", id=row["work_ref"])
-                )
-            if self.work_rows:
-                list_widget.highlighted = next(
-                    (
-                        index
-                        for index, row in enumerate(self.work_rows)
-                        if row["work_ref"] == session.get("work_ref")
-                    ),
-                    0,
-                )
-            self._update_work_detail(session.get("work_ref"))
-            coverage = listing.get("coverage", {})
-            omitted = coverage.get("omitted", [])
+            omitted = listing.get("coverage", {}).get("omitted", [])
             if omitted:
-                self._notice(f"Work observation is partial: {len(omitted)} omitted path(s)")
+                self._notice(f"Observation partial: {len(omitted)} path(s) omitted")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.work_rows = []
-            self.query_one("#work-detail", Static).update(f"Work unavailable: {exc}")
-            self.query_one("#evidence", Static).update("No evidence loaded.")
+            self._notice(f"Work unavailable: {exc}")
 
-    def _highlighted_work(self) -> str | None:
-        listing = self.query_one("#work-list", OptionList)
-        index = listing.highlighted
-        if index is None or not 0 <= index < len(self.work_rows):
-            return None
-        return self.work_rows[index]["work_ref"]
+    def _open_focus(self, kind: str, *, return_to: str = "home") -> None:
+        self.focus_kind = kind
+        self.focus_return = return_to
+        self._show("focus")
+        self.query_one("#focus-filter", Input).value = ""
+        self.query_one("#focus-filter").set_class(kind != "commands", "hidden")
+        titles = {
+            "commands": "Actions",
+            "providers": "Native provider",
+            "work": "Work in this project",
+            "project": "Active project",
+            "evidence": "Evidence",
+            "answer": "Astra answer",
+            "help": "Keys and exact scope",
+        }
+        self.query_one("#focus-title", Static).update(f"astra  {titles[kind]}")
+        self._render_focus_options()
+        if kind == "commands":
+            self.query_one("#focus-filter", Input).focus()
+        else:
+            self.query_one("#focus-list", OptionList).focus()
 
-    def _update_work_detail(self, work_ref: str | None) -> None:
-        if self.session_id is None:
-            return
-        session = self.store.for_launch(self.session_id)
-        project = Path(session["project"])
-        row = next((item for item in self.work_rows if item["work_ref"] == work_ref), None)
-        if row is None:
-            self.query_one("#work-detail", Static).update(
-                "Choose work to inspect. Highlighting does not change the next launch."
+    def _render_focus_options(self) -> None:
+        kind = self.focus_kind
+        scope = self.query_one("#focus-scope", Static)
+        detail = self.query_one("#focus-detail", Static)
+        hint = self.query_one("#focus-hint", Static)
+        listing = self.query_one("#focus-list", OptionList)
+        listing.clear_options()
+        listing.remove_class("hidden")
+        options: list[tuple[str, str, str]] = []
+        if kind == "commands":
+            query = self.query_one("#focus-filter", Input).value.lower().strip()
+            options = [
+                item for item in COMMANDS if query in item[1].lower() or query in item[0]
+            ]
+            scope.update("Type to filter; Enter opens one explicit action")
+            hint.update("↑↓ choose   Enter open   Esc return")
+        elif kind == "providers":
+            options = [
+                ("claude", "Claude", "Open the native Claude CLI for this exact session"),
+                ("codex", "Codex", "Open the native Codex CLI for this exact session"),
+            ]
+            scope.update("Astra pauses while the native CLI owns this terminal")
+            hint.update("Enter launch   Esc return")
+        elif kind == "work":
+            selected = (
+                self.store.for_launch(self.session_id).get("work_ref")
+                if self.session_id
+                else None
             )
-            self.query_one("#evidence", Static).update("No work evidence selected.")
-            return
-        selected = row["work_ref"] == session.get("work_ref")
-        self.query_one("#work-detail", Static).update(
-            f"{row['title']}\n"
-            f"Owner: {row['owner']} · Lane: {row['lane']}\n"
-            f"Reference: {row['work_ref']}\n"
-            f"Next launch assignment: {'selected' if selected else 'unchanged'}\n\n"
-            "Ask Astra what changed, or inspect the evidence below."
-        )
-        try:
-            history = assessment.assessment_history(project, row["work_ref"])
-            if not history:
-                summary = "No saved assessment. A check must be requested explicitly."
-            else:
-                latest = history[0]
-                review = latest.get("review") or {}
-                summary = (
-                    f"Latest assessment: {latest['id']}\n"
-                    f"Digest: {latest['digest'][:18]}…\n"
-                    f"Freshness: {'stale' if latest['stale'] else 'current'}\n"
-                    f"Review: {review.get('verdict', 'none')}\n"
-                    f"Findings: {len(latest['findings'])}\n"
-                    + "\n".join(latest.get("stale_reasons", [])[:3])
+            options = [
+                (
+                    row["work_ref"],
+                    f"{'●' if row['work_ref'] == selected else '○'} {row['title']}",
+                    f"{row['work_ref']} · owner {row['owner']} · lane {row['lane']}",
                 )
-            self.query_one("#evidence", Static).update(summary)
+                for row in self.work_rows
+            ]
+            scope.update("Highlight inspects; Enter explicitly selects for the next launch")
+            hint.update("↑↓ inspect   Enter select   Esc return")
+        elif kind == "project" and self.coordination_id:
+            coordination = read_multi_session(self.store, self.coordination_id)
+            options = [
+                (
+                    member["session_id"],
+                    (
+                        f"{'●' if member['session_id'] == self.session_id else '○'} "
+                        f"{Path(member['project']).name}"
+                    ),
+                    f"{member['project']} · child {member['session_id']}",
+                )
+                for member in coordination["members"]
+            ]
+            scope.update("Each child keeps its own method, work, evidence and assignment")
+            hint.update("Enter switch exact child   Esc return")
+        elif kind == "evidence":
+            listing.add_class("hidden")
+            scope.update("Saved local assessment for the selected work")
+            detail.update(self._evidence_text())
+            hint.update("Esc return   / actions")
+        elif kind == "answer":
+            listing.add_class("hidden")
+            scope.update("Bounded AI proposal; no action follows automatically")
+            detail.update(
+                self._format_answer(self.guide_answer)
+                if self.guide_answer
+                else "No AI answer available."
+            )
+            hint.update("Esc return")
+        elif kind == "help":
+            listing.add_class("hidden")
+            session = self.store.for_launch(self.session_id) if self.session_id else None
+            exact = f"{session['project']}\n{self.session_id}" if session else "No session open"
+            scope.update(exact)
+            detail.update(
+                "Sessions: Enter resume · n new · m multi · Tab scope · / find\n"
+                "Home: type a question · / actions · Tab work · Ctrl+P provider\n"
+                "Work: highlight inspects; Enter assigns the next launch\n"
+                "Esc returns one level. AI suggestions never run actions."
+            )
+            hint.update("Esc return")
+        self._focus_options = options
+        for key, label, _description in options:
+            listing.add_option(Option(Text(label), id=key))
+        if options:
+            listing.highlighted = 0
+            detail.update(options[0][2])
+        elif kind in {"commands", "work", "project", "providers"}:
+            detail.update("No matching items.")
+
+    def _evidence_text(self) -> str:
+        if self.session_id is None:
+            return "No session open."
+        session = self.store.for_launch(self.session_id)
+        ref = session.get("work_ref")
+        if not ref:
+            return "No work selected for the next launch. Choose work first."
+        try:
+            history = assessment.assessment_history(Path(session["project"]), ref)
+            if not history:
+                return f"{ref}\nNo saved assessment. Run Check explicitly from / actions."
+            latest = history[0]
+            review = latest.get("review") or {}
+            reasons = "\n".join(latest.get("stale_reasons", [])[:3])
+            findings = latest.get("findings", [])
+            priority = {"error": 0, "warning": 1, "question": 2, "info": 3}
+            prominent = sorted(
+                findings,
+                key=lambda item: priority.get(str(item.get("severity")), 4),
+            )
+            sample = "\n".join(
+                f"{item.get('severity', 'finding')}: "
+                f"{shorten(str(item.get('message', 'No detail')), width=88, placeholder='…')}"
+                for item in prominent[:3]
+            )
+            remaining = len(findings) - 3
+            return (
+                f"{ref}\nAssessment {latest['id']} · {latest['created_at']}\n"
+                f"Digest {latest['digest']}\n"
+                f"Freshness {'stale' if latest['stale'] else 'current'} · "
+                f"review {review.get('verdict', 'none')} · {len(findings)} finding(s)"
+                + (f"\n{reasons}" if reasons else "")
+                + (f"\n{sample}" if sample else "\nNo structural findings")
+                + (f"\n{remaining} more finding(s)" if remaining > 0 else "")
+                + "\nLocal checks do not prove source truth or external delivery."
+            )
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.query_one("#evidence", Static).update(f"Evidence unavailable: {exc}")
+            return f"Evidence unavailable: {exc}"
+
+    def on_key(self, event: Key) -> None:
+        focused = self.focused
+        if isinstance(focused, (Input, Select)):
+            return
+        key = event.key
+        if self.view == "launcher":
+            if key == "n":
+                self._show_create("single")
+            elif key == "m":
+                self._show_create("multi")
+            elif key == "q":
+                self.exit()
+            elif key == "/":
+                field = self.query_one("#launcher-filter", Input)
+                field.remove_class("hidden")
+                field.focus()
+            elif key == "question_mark":
+                self._open_focus("help", return_to="launcher")
+            else:
+                return
+        elif self.view == "create":
+            if key == "a":
+                self._add_project_path()
+            elif key == "space":
+                index = self.query_one("#create-projects", OptionList).highlighted
+                if index is not None:
+                    self._toggle_project(index)
+            else:
+                return
+        elif self.view == "focus":
+            if key == "/":
+                self._open_focus("commands")
+            elif key == "question_mark":
+                self._open_focus("help")
+            else:
+                return
+        else:
+            return
+        event.prevent_default()
+        event.stop()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        key = event.option.id
+        if key is None:
+            return
         if event.option_list.id == "session-list":
-            if event.option.id:
-                self._open_choice(event.option.id)
-        elif event.option_list.id == "work-list":
-            self._update_work_detail(event.option.id)
+            self._open_choice(key)
+        elif event.option_list.id == "create-projects":
+            self._toggle_project(int(key))
+            if self.form_kind == "single":
+                self.query_one("#create-purpose", Input).focus()
+        elif event.option_list.id == "focus-list":
+            self._choose_focus(key)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        if event.option_list.id == "work-list":
-            self._update_work_detail(event.option.id)
-        elif event.option_list.id == "session-list":
-            choice = next((item for item in self.choices if item.id == event.option.id), None)
+        key = event.option.id
+        if event.option_list.id == "session-list":
+            choice = next((item for item in self.visible_choices if item.id == key), None)
             if choice:
-                self.query_one("#session-detail", Static).update(
-                    f"{choice.kind} · {choice.id}\n{choice.project}\n"
-                    f"Purpose: {choice.purpose or 'none recorded'}"
-                    f" · Created: {choice.created_at}"
-                )
+                self._show_choice_detail(choice)
+        elif event.option_list.id == "focus-list":
+            item = next((item for item in self._focus_options if item[0] == key), None)
+            if item:
+                self.query_one("#focus-detail", Static).update(item[2])
+                if self.focus_kind == "work":
+                    self.focus_work_ref = item[0]
 
-    def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id != "project-switch" or not self.coordination_id:
-            return
-        if not isinstance(event.value, str) or event.value == self.session_id:
-            return
-        try:
-            switch_multi_project(self.store, self.coordination_id, event.value)
-            self.session_id = event.value
-            self.review_target = None
-            self.query_one("#review-form").add_class("hidden")
-            self._open_workbench()
-        except (OSError, ValueError, KeyError) as exc:
-            self._notice(f"Project switch refused: {exc}")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button = event.button.id
-        if button == "this-project":
-            self.only_current = self.entry_project is not None
-            self._refresh_launcher()
-        elif button == "all-projects":
-            self.only_current = False
-            self._refresh_launcher()
-        elif button == "new-single":
-            self._show_form("single")
-        elif button == "new-multi":
-            self._show_form("multi")
-        elif button == "create-session":
-            self._create()
-        elif button == "cancel-create":
-            self.query_one("#new-form").add_class("hidden")
-        elif button == "back-sessions":
-            self.action_launcher()
-        elif button == "select-work":
-            self.action_select_work()
-        elif button == "check-work":
-            self.action_check_work()
-        elif button == "handoff":
-            self.action_handoff()
-        elif button == "review":
-            self.action_review()
-        elif button == "save-review":
-            self._save_review()
-        elif button == "cancel-review":
-            self.query_one("#review-form").add_class("hidden")
-        elif button in {"launch-claude", "launch-codex"}:
-            self._launch_provider(button.removeprefix("launch-"))
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "launcher-filter" and self.view == "launcher":
+            self._render_launcher_choices()
+        elif event.input.id == "ask" and self.view == "home" and event.value in {"/", "?"}:
+            event.input.value = ""
+            self._open_focus("commands" if event.value == "/" else "help")
+        elif (
+            event.input.id == "focus-filter"
+            and self.view == "focus"
+            and self.focus_kind == "commands"
+        ):
+            self._render_focus_options()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "new-projects":
+        if event.input.id == "launcher-filter":
+            listing = self.query_one("#session-list", OptionList)
+            if listing.highlighted is not None:
+                option = listing.get_option_at_index(listing.highlighted)
+                if option.id:
+                    self._open_choice(option.id)
+        elif event.input.id == "create-path":
+            self._accept_project_path()
+        elif event.input.id == "create-purpose":
             self._create()
         elif event.input.id == "ask":
             question = event.value.strip()
             event.input.value = ""
             if question:
                 self._answer(question)
+        elif event.input.id == "focus-filter":
+            if self._focus_options:
+                self._choose_focus(self._focus_options[0][0])
+        elif event.input.id == "review-rationale":
+            self._save_review()
+
+    def _choose_focus(self, key: str) -> None:
+        if self.focus_kind == "commands":
+            actions = {
+                "work": lambda: self._open_focus("work"),
+                "check": self.action_check_work,
+                "review": self.action_review,
+                "handoff": self.action_handoff,
+                "evidence": self.action_evidence,
+                "answer": lambda: self._open_focus("answer"),
+                "project": self.action_switch_project,
+                "claude": lambda: self._launch_provider("claude"),
+                "codex": lambda: self._launch_provider("codex"),
+                "sessions": self.action_launcher,
+                "refresh": self.action_refresh,
+            }
+            self._show("home")
+            actions[key]()
+            if self.view == "home":
+                self.query_one("#ask", Input).focus()
+        elif self.focus_kind == "providers":
+            self._show("home")
+            self._launch_provider(key)
+            self.query_one("#ask", Input).focus()
+        elif self.focus_kind == "work":
+            self.focus_work_ref = key
+            self.action_select_work()
+        elif self.focus_kind == "project":
+            if self.coordination_id:
+                try:
+                    switch_multi_project(self.store, self.coordination_id, key)
+                    self.session_id = key
+                    self.review_target = None
+                    self._open_home()
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    self.query_one("#focus-detail", Static).update(
+                        f"Project switch refused: {exc}"
+                    )
 
     def _answer(self, question: str) -> None:
         if question.startswith("/"):
             command = question[1:].strip().lower()
-            actions = {
-                "check": self.action_check_work,
-                "select": self.action_select_work,
-                "handoff": self.action_handoff,
-                "review": self.action_review,
-                "sessions": self.action_launcher,
-                "evidence": self.action_evidence,
-            }
-            if command in actions:
-                actions[command]()
+            options = {item[0] for item in COMMANDS}
+            if command in options:
+                self._choose_focus_command(command)
             else:
-                self._notice("Commands: /check /review /select /handoff /evidence /sessions")
+                self._open_focus("commands")
             return
         if self.session_id is None:
             return
-        self.query_one("#work-detail", Static).update("Asking the AI guide…")
+        self.query_one("#home-ai", Static).update(
+            "Astra  Reading this session's bounded local context…"
+        )
         self.run_worker(
             self._ask_async(self.session_id, question), group="guide", exclusive=True
         )
+
+    def _choose_focus_command(self, command: str) -> None:
+        self.focus_kind = "commands"
+        self._choose_focus(command)
 
     async def _ask_async(self, session_id: str, question: str) -> None:
         try:
             answer = await asyncio.to_thread(ask_guide, self.store, session_id, question)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.query_one("#work-detail", Static).update(f"AI guide unavailable: {exc}")
+            if self.session_id == session_id:
+                self.query_one("#home-ai", Static).update(f"Astra  Guide unavailable: {exc}")
+                self.query_one("#home-next", Static).update(
+                    "Suggested   Use / actions or Ctrl+P"
+                )
             return
         if self.session_id == session_id:
-            self.query_one("#work-detail", Static).update(self._format_answer(answer))
+            self.guide_answer = answer
+            self.guide_session_id = session_id
+            citations = " ".join(f"[{item}]" for item in answer.citations)
+            self.query_one("#home-ai", Static).update(
+                f"Astra  {shorten(answer.summary, width=125, placeholder='…')}\n"
+                f"Sources  {citations or 'none cited'}"
+            )
+            proposal = answer.next_action + " · " + answer.reason
+            self.query_one("#home-next", Static).update(
+                f"Suggested   {shorten(proposal, width=90, placeholder='…')}"
+            )
+            unknown = answer.unknowns[0] if answer.unknowns else "No further limits supplied"
+            self.query_one("#home-unknown", Static).update(
+                f"Limits   {shorten(unknown, width=110, placeholder='…')}"
+            )
 
     @staticmethod
     def _format_answer(answer: GuideAnswer) -> str:
-        limits = "\n".join(f"• {item}" for item in answer.unknowns)
         return (
-            f"AI guide · {answer.provider} · citations: {', '.join(answer.citations)}\n\n"
-            f"{answer.summary}\n\n"
-            f"Proposed: {answer.next_action} · {answer.reason}\n"
-            + (f"\nStill unknown:\n{limits}" if limits else "")
+            f"Provider {answer.provider} · citations {', '.join(answer.citations)}\n\n"
+            f"{answer.summary}\n\nNext: {answer.next_action} · {answer.reason}\n\n"
+            "Unknown:\n"
+            + "\n".join(f"• {item}" for item in answer.unknowns)
             + "\n\nAI proposals never execute an Astra action."
         )
 
+    def action_tab(self) -> None:
+        if self.view == "launcher":
+            if self.entry_project:
+                self.only_current = not self.only_current
+                self._refresh_launcher()
+                self.query_one("#session-list", OptionList).focus()
+        elif self.view == "home":
+            self._open_focus("work")
+        elif self.view == "focus":
+            if self.focus_kind == "commands":
+                target = "#focus-list" if self.focused.id == "focus-filter" else "#focus-filter"
+                self.query_one(target).focus()
+        else:
+            self.focus_next()
+
+    def action_back(self) -> None:
+        if self.view == "launcher" and not self.query_one("#launcher-filter").has_class(
+            "hidden"
+        ):
+            field = self.query_one("#launcher-filter", Input)
+            field.value = ""
+            field.add_class("hidden")
+            self.query_one("#session-list", OptionList).focus()
+        elif self.view == "focus":
+            if self.focus_return == "launcher":
+                self._show("launcher")
+                self.query_one("#session-list", OptionList).focus()
+            else:
+                self._show("home")
+                self.query_one("#ask", Input).focus()
+        elif self.view in {"create", "home"}:
+            self.action_launcher()
+        elif self.view == "review":
+            self.review_target = None
+            self._show("home")
+            self.query_one("#ask", Input).focus()
+
     def action_launcher(self) -> None:
-        self.query_one("#workbench").add_class("hidden")
-        self.query_one("#launcher").remove_class("hidden")
+        self._show("launcher")
         self._refresh_launcher()
+        self.query_one("#session-list", OptionList).focus()
 
     def action_refresh(self) -> None:
-        if self.query_one("#workbench").has_class("hidden"):
+        if self.session_id is None or self.view == "launcher":
             self._refresh_launcher()
         else:
-            self._refresh_workbench()
+            self._refresh_home()
+            self._notice("Refreshed exact project state")
+
+    def action_providers(self) -> None:
+        if self.view == "home":
+            self._open_focus("providers")
 
     def action_select_work(self) -> None:
-        if self.session_id is None or not (ref := self._highlighted_work()):
-            self._notice("Highlight an exact work item first")
+        if self.session_id is None:
             return
-        self.store.select_work(self.session_id, ref)
-        self._refresh_workbench()
-        self._notice(f"Selected {ref} for the next provider launch")
+        if self.view != "focus" or self.focus_kind != "work":
+            self._open_focus("work")
+            return
+        if self.focus_work_ref is None:
+            self.query_one("#focus-detail", Static).update("Choose exact work first")
+            return
+        self.store.select_work(self.session_id, self.focus_work_ref)
+        self._show("home")
+        self._refresh_home()
+        self._notice(f"Selected {self.focus_work_ref} for the next launch")
+        self.query_one("#ask", Input).focus()
 
     def action_check_work(self) -> None:
         if self.session_id is None:
@@ -516,7 +881,7 @@ class AstraTui(App[None]):
                 sources=selected_sources(session, ref),
                 persist=True,
             )
-            self._refresh_workbench()
+            self._refresh_home()
             self._notice(
                 f"Saved assessment {result['id']} · {len(result['findings'])} finding(s)"
             )
@@ -541,9 +906,8 @@ class AstraTui(App[None]):
             self._notice(f"Handoff preview refused: {exc}")
 
     def action_evidence(self) -> None:
-        self.showing_evidence = not self.showing_evidence
-        panel = self.query_one("#evidence")
-        panel.display = self.showing_evidence or self.size.width >= 80
+        if self.session_id:
+            self._open_focus("evidence")
 
     def action_review(self) -> None:
         if self.session_id is None:
@@ -562,9 +926,10 @@ class AstraTui(App[None]):
                 raise ValueError("Latest assessment is stale or already reviewed; run Check")
             self.review_target = (latest["id"], latest["digest"])
             self.query_one("#review-target", Static).update(
-                f"Review {ref} · assessment {latest['id']} · exact digest {latest['digest']}"
+                f"{ref}\nassessment {latest['id']} · exact digest {latest['digest']}"
             )
-            self.query_one("#review-form").remove_class("hidden")
+            self.query_one("#review-notice", Static).update("")
+            self._show("review")
             self.query_one("#review-verdict", Select).focus()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._notice(f"Review unavailable: {exc}")
@@ -581,29 +946,21 @@ class AstraTui(App[None]):
                 raise ValueError("Choose a verdict")
             project = Path(self.store.for_launch(self.session_id)["project"])
             result = assessment.review_assessment(
-                project,
-                assessment_id,
-                verdict,
-                reviewer,
-                rationale,
-                expected_digest=digest,
+                project, assessment_id, verdict, reviewer, rationale, expected_digest=digest
             )
             self.review_target = None
-            self.query_one("#review-form").add_class("hidden")
-            self._refresh_workbench()
+            self._show("home")
+            self._refresh_home()
             self._notice(f"Saved review {result['id']} · {verdict}")
+            self.query_one("#ask", Input).focus()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._notice(f"Review refused: {exc}")
 
     def action_switch_project(self) -> None:
         if self.coordination_id:
-            self.query_one("#project-switch", Select).focus()
+            self._open_focus("project")
         else:
             self._notice("This is a single-project session")
-
-    def action_commands(self) -> None:
-        self.query_one("#ask", Input).focus()
-        self._notice("Type /check, /review, /select, /handoff, /evidence, or a question")
 
     def _launch_provider(self, provider: str) -> None:
         if self.session_id is None:
@@ -611,16 +968,13 @@ class AstraTui(App[None]):
         try:
             with self.suspend():
                 code = launch(self.store, self.session_id, provider)
-            self._refresh_workbench()
+            self._refresh_home()
             self._notice(f"{provider} exited with code {code}; Astra restored")
         except (OSError, ValueError, RuntimeError) as exc:
             self._notice(f"Provider launch refused: {exc}")
 
-    def action_detach(self) -> None:
-        self.exit()
-
 
 def run_tui(store: Store, project: Path | None = None) -> int:
-    """Run the full-screen TUI; caller chooses a plain fallback before import."""
+    """Run the terminal UI; the caller chooses the plain fallback first."""
     AstraTui(store, project).run()
     return 0

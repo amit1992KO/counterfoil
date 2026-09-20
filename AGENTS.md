@@ -8,6 +8,7 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 
 - `sources/`: original architecture, user request, and SHA-256 manifest.
 - `docs/`: operational contract, adoption guide, acceptance cases, and implementation limits.
+- `docs/TUI.md`, `docs/images/tui/`: illustrated current terminal flow and Textual captures made from synthetic projects.
 - `docs/VERIFICATION.md`: current validation plus dated 0.3.1 evidence and limits of synthetic, compatibility and native checks.
 - `docs/MODEL-OPERATING-DESIGN.md`: portable WS00–WS05 behavior, host boundaries, structural checks and semantic acceptance limits.
 - `docs/MODEL-IMPLEMENTATION-STATUS.md`: historical 0.3.1 implementation status and explicit acceptance boundary; current checks are in `docs/VERIFICATION.md`.
@@ -30,6 +31,7 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `examples/`: fictional domain contracts and an editable record example.
 - `examples/owner-declarations/prepare_example.py`: executable neutral nested-owner configuration, CLI listing and observer verification.
 - `examples/review-pilot/prepare_demo.py`: creates a fresh temporary synthetic review project and private session; prints the inspector command without starting a server or model.
+- `examples/tui-screenshots/capture.py`: reproduces the README/TUI SVG screenshots from temporary synthetic projects with an offline labelled demo guide answer.
 - `outputs/`: ignored local demonstration and verification evidence. Historical case material is preserved in the external archive and is not active configuration or instructions.
 
 Python uses type annotations, frozen dataclasses, and Ruff. Run

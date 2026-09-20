@@ -1,145 +1,86 @@
 # Astra
 
-Astra 0.4.0 is a local terminal application for project-owned AI work. It preserves
-work identity, evidence versions, explicit review decisions and bounded handoffs across
-sessions. Each project owns its method and records. The shared application supplies
-instructions to native providers and shows the evidence available to the local host.
+**A quiet terminal home for AI work across projects.** Pick up an exact session, see what local evidence supports, ask what matters, and continue in Claude or Codex without losing the project's identity.
 
-The repository is [astra-cli](https://github.com/example-org/example-repo). It also contains a
-separate reference kernel for experimenting with stronger record and use contracts.
-Neither component establishes model compliance or the truth of a domain judgment.
+![Astra's compact session picker with an exact single-project session and a two-project coordination session](docs/images/tui/01-session-picker.svg)
 
-## Install and enter a project
+Bare `astra` opens this picker in an interactive terminal. **Enter** resumes the highlighted session; **n** starts a fresh session in the current project; **m** starts a coordination session. Nothing launches a model merely because you open a row.
 
-Use Python 3.11+ with SQLite on a POSIX host. macOS is the exercised development host;
-Windows support is not established. From this repository root:
+## The daily path
+
+```text
+astra  →  Enter a session  →  Ask Astra or Ctrl+P to continue in a native CLI
+```
+
+![Astra's single-column work view with exact next-launch work, a cited sample brief, and one question input](docs/images/tui/03-ai-workbench.svg)
+
+The work view keeps three things in sight: **which project and session are active**, **which work is assigned to the next native launch**, and **what Astra can currently say from bounded local sources**. The guide gives a short answer with source IDs, a proposed next move, and an explicit limit. Its suggestion never performs an action.
+
+Type a question directly. Type `/` for a searchable action list. **Tab** opens work, where moving the highlight only inspects; **Enter** explicitly selects it for the next launch. **Ctrl+P** chooses Claude or Codex, pauses Astra, and gives that native CLI the terminal. Astra returns when it exits. In a tight Orca pane, the same flow remains one column at 60 or 80 characters.
+
+## Start once, then keep using it
+
+Python 3.11+ and a POSIX terminal are required; macOS is the exercised development host. From this repository:
 
 ```sh
-python3 -m astra_session.install
 python3 -m pip install 'textual>=8,<9'
+python3 -m astra_session.install
 export PATH="$HOME/.local/bin:$PATH"
 astra doctor
 ```
 
-The installer copies the application into `~/.local/share/astra/app` and creates
-`~/.local/bin/astra`. Use `--prefix DIRECTORY` for another installation root. Reinstalling
-updates the application; each project's method stays independently pinned. New adoption
-uses method 2.1.0. Schema names such as `astra-owners-v1` identify formats, not releases.
-
-From the project you want to adopt:
+Adopt a project once, then enter from that directory:
 
 ```sh
+cd /path/to/project
 astra init .
 astra
 ```
 
-First adoption creates `.astra/` configuration and missing SQLite primitives, and appends
-managed entry blocks to `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`. Existing instruction text
-is preserved. Declare existing owners before adoption with `astra init . --owners FILE`;
-see [adoption and owner configuration](docs/ADOPTION.md). Folder names never select owners
-or domain rules. An existing legacy database requires explicit owner bindings.
+`astra init` creates missing Astra project files and managed entry blocks. If a project already has a work registry or graph, declare its owner before adoption; see the [adoption guide](docs/ADOPTION.md). Private session metadata defaults to `~/.local/state/astra`, outside the checkout.
 
-Bare `astra` opens an AI-first terminal session chooser on an interactive terminal. Choose
-an exact saved session, or create a new single-project or multi-project session. The AI
-guide summarizes the active project's structural state with source IDs and visible limits;
-its suggested actions require a separate user action. The multi-project view keeps each
-project's method, work, and evidence separate. Use `astra --plain` for the line-oriented
-shell, where you can type `claude`, `codex` or `gemini`. Direct terminal entry also works:
+### More than one project, without mixed context
 
-```sh
-astra claude
-astra codex
-astra gemini
-```
+![Astra's focused multi-project chooser with one exact project selected and another available](docs/images/tui/02-new-multi.svg)
 
-Install and authenticate the chosen native CLI separately. Native accounts, tools and
-permissions remain native. Astra records supplied instructions and launch identity;
-that receipt does not prove the model read or followed the method.
+Press **m**, select two or more known adopted projects with **Space**, or press **a** to add an exact adopted path. Give the coordination an optional purpose. Astra creates a separate child session for each project; switching the active child changes the method, work, evidence, and AI context together. The picker shows the coordination as one row, without duplicating its child rows. A question or launch uses only the active project's context.
 
-Inside tmux, use the same `astra` command. To open a tmux session from a regular terminal,
-use `astra open . --terminal tmux`. Other adapters and explicit observation entry are in
-the [session guide](docs/ASTRA-SESSION.md).
+## Keys worth remembering
 
-## Inspect, check, review and continue
+| Where | Keys | Result |
+|---|---|---|
+| Sessions | `Enter`, `n`, `m` | Resume exact session, create single, or create multi. |
+| Sessions | `/`, `Tab`, `?`, `q` | Filter, switch this/all project scope, see exact details, quit. |
+| Work view | Type, `/`, `Tab`, `Ctrl+P` | Ask, open actions, choose work, open native provider. |
+| Work view | `Esc`, `?` | Return to sessions or inspect help and exact scope. |
+| Focused views | `↑`/`↓`, `Enter`, `Esc` | Inspect, explicitly choose, or return. |
 
-```sh
-astra work list --json
-astra sessions
-astra inspect SESSION_ID
-```
+The action list includes check, review, handoff preview, evidence, project switch, refresh, and native provider launch. **Check** saves a structural assessment of selected work. **Review** records a human verdict against the exact current assessment digest. **Handoff preview** checks readiness without writing a packet. The [TUI guide](docs/TUI.md) shows these views and their evidence boundaries.
 
-Replace `SESSION_ID` with a listed session. The authenticated loopback inspector shows
-work, source versions, visible events and saved reviews. Viewing work does not assign it
-to the next model launch. `astra work select REF` explicitly sets that assignment.
+![Astra's focused evidence view with assessment freshness, digest, structural findings, and explicit limits](docs/images/tui/05-assessment.svg)
 
-`work select`, `check`, `review` and `handoff` act on the session named by `--session` or
-`ASTRA_SESSION_ID`; with several sessions bound to one project and neither supplied, they
-refuse and list the candidates rather than choosing. A worker started outside Astra — a
-multiplexer pane, a headless run — is bound with `astra worker register`, which records its
-own provider session ID, vehicle, lane and role and links its native log by that ID.
+## Direct terminal paths remain
 
-Checks run on request. Reviews name the reviewer, rationale and exact assessment digest.
-Handoffs require a current saved accepted or qualified review, preserve mandatory evidence
-and refuse overflow. Source or method changes make earlier assessments stale. A review
-asserts a decision; it does not grant external action authority.
-
-For a complete offline check/review/handoff sequence in a fresh project, follow the
-[runnable examples](examples/README.md). Two helpers create only temporary synthetic data:
-
-```sh
-python3 examples/owner-declarations/prepare_example.py
-python3 examples/review-pilot/prepare_demo.py
-```
-
-The first verifies nested owner declarations, observation and context. The second prints
-an inspector command for a synthetic project with intentionally questionable comparisons.
-Neither starts a model or server. JSON work-list stdout remains an array; partial owner
-coverage is reported on stderr and in the inspector. An empty or bounded list is not a
-claim of complete project knowledge.
-
-## Six concurrent responsibilities
-
-| Workstream | What it keeps visible |
+| Command | Use |
 |---|---|
-| WS00 — Information | Identity, provenance, versions and the distinction between assertion and observation |
-| WS01 — Work | Outcome, acceptance, ownership and unresolved obligations |
-| WS02 — Inquiry | Questions, alternatives, evidence and the limits of a conclusion |
-| WS03 — Change | Dated comparisons, source changes and the basis for revising an interpretation |
-| WS04 — Continuity | Dependencies, freshness, exact handoffs and material omissions |
-| WS05 — Learning | Candidates, review, scope, corrections and evidence from reuse |
+| `astra codex` / `astra claude` / `astra gemini` | Enter the current project and launch a native provider directly. |
+| `astra --plain` | Use the line-oriented session shell. |
+| `astra tui` | Require the TUI and report clearly if this is not an interactive terminal. |
+| `astra sessions` / `astra resume SESSION_ID` | List or resume exact saved sessions. |
+| `astra inspect SESSION_ID` | Open the authenticated local inspector for deeper observation. |
 
-These are lenses on shared work. There is no fixed six-stage workflow or requirement for
-six agents. The [operating design](docs/MODEL-OPERATING-DESIGN.md) explains what the
-application can record and check for each responsibility.
+The automatic guide uses a short-lived, tool-disabled Claude call, then an ephemeral read-only Codex call if needed. Set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off` to choose one or disable guide calls. Guide availability never blocks the session picker or explicit actions. A provider being installed does not establish account access.
 
-## Ownership and limits
+## What Astra keeps separate
 
-`.astra/project.json` owns project identity, bindings and pinned method version;
-`.astra/method.json` and `.astra/METHOD.md` hold its method. Fallback records and separate
-assessment/review receipts live in `.astra/state/work.db`. Declared external owners retain
-their own write workflows. Session metadata and inspector credentials live separately in
-`~/.local/state/astra`. No cross-project recall or automatic database synchronization occurs.
+| Owner | Data |
+|---|---|
+| Each `.astra/` project | Project identity, method revision, owner mappings, and local fallback records. |
+| Private Astra state | Session IDs, launch receipts, and coordination references. |
+| Native Claude/Codex | Authentication, tools, permissions, and provider session history. |
 
-Claude and Codex visible logs have bounded observation support. Gemini and custom log
-schemas are unsupported. The inspector excludes hidden reasoning and redacts common
-secrets. Capture is partial; a captured version is not proof of what an earlier worker read.
-No live connectors, remote health verification, scheduler, sandbox or universal provider
-permission enforcement are installed. Semantic usefulness needs task-specific acceptance.
+The six WS00–WS05 responsibilities are concurrent lenses, not mandatory stages or six agents. Astra can check local structure and source freshness. It cannot infer source truth, unseen model compliance, or external delivery from a terminal capture. See the [operating design](docs/MODEL-OPERATING-DESIGN.md) and [verification record](docs/VERIFICATION.md).
 
-Record observation reads at most 80 JSON files per snapshot: the work root first, then
-newest first. `status` names the unread files and how many observation issues it does not
-print. Valid JSON under an observed root that is neither a work record nor `*.astra.json`
-is counted as data in a limit line, never reported as a broken record.
-A ledger row that names its contract under `id` (a pre-2026-09-17 spelling) is projected
-under that id; only a row with neither `contract` nor `id` is an unsupported event.
-A contract's document is read from its latest ledger row's `source`; an earlier row's path
-(where the contract lived when that row was written) is not reported as unavailable.
+**Screenshots:** these are SVG captures of the running 0.5.0 Textual interface using temporary synthetic projects. The AI answer is a labelled offline demo fixture, not a live model result. Reproduce them with `PYTHONPATH=. python3 examples/tui-screenshots/capture.py`.
 
-A row about several dispatches names them in `contracts` (a non-empty list of ids) and is one
-event labelled with every id; a row with neither `contract`, `id` nor a usable `contracts` list
-is still reported as unsupported with its line number.
-
-The [current implementation status](docs/MODEL-IMPLEMENTATION-STATUS.md) and
-[verification record](docs/VERIFICATION.md) separate automated checks, synthetic exercises
-and optional native or external acceptance. The [documentation index](docs/README.md)
-links the contracts, command guide and reference-kernel limits.
+More: [TUI walkthrough](docs/TUI.md) · [session and CLI guide](docs/ASTRA-SESSION.md) · [documentation index](docs/README.md) · [offline examples](examples/README.md). The original WS00–WS05 materials in `sources/` are preserved unchanged.

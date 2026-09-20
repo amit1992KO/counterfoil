@@ -1,5 +1,8 @@
 # Astra — one command, a method owned by each project
 
+For a visual tour of the current terminal screens, begin with the
+[illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
+
 From a project directory, including an IDE terminal, zsh, tmux or cmux:
 
 ```sh
@@ -155,6 +158,18 @@ astra observe SESSION_ID claude /absolute/session.jsonl --launch LAUNCH_ID
 assessment ignores it. `--launch` binds it to a saved launch receipt, so the log inherits
 that receipt's work reference and native session ID instead of being matched by guesswork.
 
+Work observation reads at most 80 JSON files per snapshot: the declared work root first,
+then newest first. `status` names omitted files and counts additional observation issues.
+Valid JSON under an observed root that is neither a work record nor `*.astra.json` is
+counted as data within the limit, not reported as a broken record. An empty or bounded
+list is not evidence of complete project coverage.
+
+For a declared contract ledger, a row with a pre-2026-09-17 `id` field still names that
+contract. A row with a nonempty `contracts` list names one event associated with each ID;
+rows with no usable contract identity remain unsupported and retain their line number.
+A contract's document is read from the latest row's `source`, so an older row's historical
+path is not treated as a current missing file.
+
 ### Workers started outside Astra
 
 A lane worker is often started by something else — a multiplexer pane, a headless
@@ -211,7 +226,8 @@ rather than being implied by a version number. A source that is not a git checko
 `source_status: unversioned` — the absence of a VCS is not evidence that the copy matches
 anything. The previous application copy remains at `<prefix>/share/astra/previous`.
 
-Python 3.11+ and standard SQLite are sufficient. Installation uses
+Python 3.11+ and standard SQLite are sufficient for the plain shell; the TUI adds the
+optional Textual dependency above. Installation uses
 `~/.local/share/astra/app` and `~/.local/bin/astra`; the latter must be on PATH. `--prefix`
 selects another installation root. Execution metadata, launch snapshots and inspector
 credentials live at `~/.local/state/astra`, keyed by session and project path.
