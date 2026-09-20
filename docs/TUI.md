@@ -69,7 +69,7 @@ The work list, selected assignment, method pin, assessment, and next guide conte
 
 `astra --plain` opens the line-oriented shell. Bare `astra` also uses that path if Textual is missing or input/output are not interactive terminals. `astra tui` requires the full-screen interface and reports when it cannot start.
 
-For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native provider tools, accounts, and permissions stay with the provider. The guide's ability to answer does not establish model compliance with injected instructions.
+For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native Claude and Codex launches default to YOLO permissions, with explicit native permission options taking precedence; see [provider launch details](ASTRA-SESSION.md#provider-injection). The guide's ability to answer does not establish model compliance with injected instructions.
 
 ## Screenshot provenance
 
