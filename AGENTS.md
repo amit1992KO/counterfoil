@@ -42,3 +42,9 @@ it does not isolate Python callers or authenticate a real operator.
 
 Keep docs and implementation claims aligned. No provider, database, retrieval technology,
 or fixed WS00-to-WS05 sequence is part of the conceptual architecture.
+
+<!-- ASTRA PROJECT START -->
+Apply this project’s Astra method in `.astra/METHOD.md` and its owner mappings in `.astra/project.json`. Read `.astra/method.json` for the current WS00–WS05 revision. Existing project instructions, permissions and domain owners remain authoritative. Do not substitute another project’s context. Record actual capability loads, evidence limits, corrections and the owner of the next action.
+<!-- ASTRA PROJECT END -->
+
+Related Astra entry cards: [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md)

@@ -1,0 +1,5 @@
+state/
+review-inputs/
+.project.lock
+.adoption.json
+.method-upgrade.json
