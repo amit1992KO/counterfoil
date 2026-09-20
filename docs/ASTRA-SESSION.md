@@ -40,6 +40,16 @@ Native options follow `--`, for example `astra codex -- -m MODEL_NAME`. Account 
 stays native. A missing executable is reported; Astra does not install a provider, copy
 credentials, change connector registrations or authenticate on your behalf.
 
+Claude and Codex launches from the TUI, plain shell, and direct commands default to their
+native YOLO modes: `--dangerously-skip-permissions` for Claude and
+`--dangerously-bypass-approvals-and-sandbox` for Codex. This skips native approval prompts;
+Codex also runs without its native sandbox. An explicit native permission option after `--`
+takes precedence, for example `astra claude -- --permission-mode plan` or
+`astra codex -- --sandbox workspace-write`. Gemini and custom adapters keep their native
+defaults. The TUI's separate AI guide remains tool-disabled/read-only. Astra still does not
+authorize a task or external action just by starting a provider; project instructions and
+the user's task remain the source of work scope.
+
 `astra init /path/to/project` explicitly adopts that directory without starting a model.
 Repeating it preserves project identity and method revision. Bare `astra` uses the nearest
 adopted, Git or package root; from home/filesystem roots it uses a picker. Nested repositories

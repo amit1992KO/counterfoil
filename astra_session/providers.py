@@ -123,6 +123,35 @@ def _validate_native_options(provider: str, extra: list[str]) -> None:
             )
 
 
+def _permission_override(provider: str, extra: list[str]) -> bool:
+    """Let explicit native permission settings take precedence over the default."""
+    options = extra[: extra.index("--")] if "--" in extra else extra
+    if provider == "claude":
+        return any(
+            _option_name(argument) in {"--permission-mode", "--dangerously-skip-permissions"}
+            for argument in options
+        )
+    if provider == "codex":
+        for index, argument in enumerate(options):
+            option = _option_name(argument)
+            if option in {
+                "--ask-for-approval",
+                "--sandbox",
+                "--approve-for-me",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-a",
+                "-s",
+            }:
+                return True
+            if option in {"-c", "--config"}:
+                setting = argument.split("=", 1)[1] if "=" in argument else ""
+                if not setting and index + 1 < len(options):
+                    setting = options[index + 1]
+                if setting.split("=", 1)[0] in {"approval_policy", "sandbox_mode"}:
+                    return True
+    return False
+
+
 def _custom_command(provider: str, session: dict, prompt: str) -> list[str]:
     adapters = session.get("provider_adapters", {})
     adapter = adapters.get(provider) if isinstance(adapters, dict) else None
@@ -167,14 +196,23 @@ def build_native_command(
 
     _validate_native_options(provider, extra)
     if provider == "claude":
+        permission = (
+            [] if _permission_override(provider, extra) else ["--dangerously-skip-permissions"]
+        )
         return [
             provider,
             "--session-id",
             marker,
             "--append-system-prompt",
             prompt,
+            *permission,
             *extra,
         ]
     if provider == "codex":
-        return [provider, *extra, prompt]
+        permission = (
+            []
+            if _permission_override(provider, extra)
+            else ["--dangerously-bypass-approvals-and-sandbox"]
+        )
+        return [provider, *permission, *extra, prompt]
     return [provider, *extra, "--prompt-interactive", prompt]

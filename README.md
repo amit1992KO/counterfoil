@@ -18,6 +18,10 @@ The work view keeps three things in sight: **which project and session are activ
 
 Type a question directly. Type `/` for a searchable action list. **Tab** opens work, where moving the highlight only inspects; **Enter** explicitly selects it for the next launch. **Ctrl+P** chooses Claude or Codex, pauses Astra, and gives that native CLI the terminal. Astra returns when it exits. In a tight Orca pane, the same flow remains one column at 60 or 80 characters.
 
+Native Claude and Codex launches start in YOLO mode by default. Pass an explicit native
+permission option after `--` to override it; the [session guide](docs/ASTRA-SESSION.md)
+lists the exact flags. The short AI orientation in the work view remains read-only.
+
 ## Start once, then keep using it
 
 Python 3.11+ and a POSIX terminal are required; macOS is the exercised development host. From this repository:

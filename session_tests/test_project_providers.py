@@ -98,7 +98,15 @@ class ProjectProviderTests(unittest.TestCase):
             self.assertIn(self.context, rendered)
             self.assertIn("digest " + "a" * 64, rendered)
         self.assertEqual(claude[1:4], ["--session-id", "marker", "--append-system-prompt"])
-        self.assertEqual(codex[1:3], ["-c", 'model_reasoning_effort="high"'])
+        self.assertIn("--dangerously-skip-permissions", claude)
+        self.assertEqual(
+            codex[1:4],
+            [
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                'model_reasoning_effort="high"',
+            ],
+        )
         self.assertEqual(gemini[-2], "--prompt-interactive")
         self.assertIn("Astra attachment marker.", gemini[-1])
 
@@ -134,6 +142,7 @@ class ProjectProviderTests(unittest.TestCase):
         self.assertEqual(arguments[:3:2], ["--session-id", "--append-system-prompt"])
         self.assertIn(self.context, arguments[3])
         self.assertIn("Astra attachment", arguments[3])
+        self.assertEqual(arguments[4], "--dangerously-skip-permissions")
 
     def test_gemini_option_terminator_cannot_demote_managed_prompt(self) -> None:
         with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
@@ -185,8 +194,41 @@ class ProjectProviderTests(unittest.TestCase):
                     command = provider_command(provider, self.session, "marker", arguments)
                     if provider == "claude":
                         self.assertEqual(command[-len(arguments) :], arguments)
-                    else:
+                    elif provider == "gemini":
                         self.assertEqual(command[1 : 1 + len(arguments)], arguments)
+                    else:
+                        self.assertEqual(command[-len(arguments) - 1 : -1], arguments)
+                    if provider == "claude" and "--permission-mode" in arguments:
+                        self.assertNotIn("--dangerously-skip-permissions", command)
+                    if provider == "codex":
+                        override = any(
+                            setting in " ".join(arguments)
+                            for setting in ("sandbox_mode=", "approval_policy=")
+                        )
+                        self.assertEqual(
+                            "--dangerously-bypass-approvals-and-sandbox" in command,
+                            not override,
+                        )
+
+    def test_explicit_native_permission_flags_override_yolo_defaults(self) -> None:
+        cases = (
+            ("claude", ["--permission-mode=plan"], "--dangerously-skip-permissions"),
+            (
+                "codex",
+                ["--sandbox", "workspace-write"],
+                "--dangerously-bypass-approvals-and-sandbox",
+            ),
+            ("codex", ["--approve-for-me"], "--dangerously-bypass-approvals-and-sandbox"),
+        )
+        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+            for provider, arguments, default in cases:
+                with self.subTest(provider=provider, arguments=arguments):
+                    command = provider_command(provider, self.session, "marker", arguments)
+                    self.assertNotIn(default, command)
+                    if provider == "claude":
+                        self.assertEqual(command[-len(arguments) :], arguments)
+                    else:
+                        self.assertEqual(command[-len(arguments) - 1 : -1], arguments)
 
     def test_custom_adapter_has_one_literal_prompt_argument_and_no_shell(self) -> None:
         custom = copy.deepcopy(self.session)

@@ -45,7 +45,8 @@ class LaunchFixTests(unittest.TestCase):
                 ["-c=x=1"],
             ):
                 command = provider_command("codex", self.session, "marker", args)
-                self.assertEqual(command[1:-1], args)
+                self.assertEqual(command[2:-1], args)
+                self.assertEqual(command[1], "--dangerously-bypass-approvals-and-sandbox")
                 self.assertIn("Astra attachment marker.", command[-1])
             for arg in ("-c", "--continue", "--continue=true"):
                 with self.subTest(arg=arg), self.assertRaisesRegex(ValueError, "new worker"):

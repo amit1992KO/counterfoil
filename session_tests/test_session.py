@@ -113,7 +113,7 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(entry["ended_at"])
         self.assertEqual(list(self.project.iterdir()), [])
 
-    def test_provider_command_pins_revision_without_permission_bypass(self) -> None:
+    def test_provider_command_pins_revision_with_native_yolo_defaults(self) -> None:
         self.store.revise(
             self.sid, 1, dict(DEFAULT_METHOD, WS01="Test revised work contract"), "Test"
         )
@@ -128,7 +128,12 @@ class SessionTests(unittest.TestCase):
                 self.assertIn("method revision 2", text)
                 self.assertIn("Test revised work contract", text)
                 self.assertIn("Astra attachment unique-marker.", text)
-                self.assertNotIn("--dangerously", text)
+                expected = (
+                    "--dangerously-skip-permissions"
+                    if provider == "claude"
+                    else "--dangerously-bypass-approvals-and-sandbox"
+                )
+                self.assertIn(expected, command)
                 self.assertNotIn("--bare", text)
             with self.assertRaises(ValueError):
                 provider_command("claude", self.session, "id", ["--resume", "old"])
