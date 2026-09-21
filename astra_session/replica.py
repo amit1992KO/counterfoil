@@ -1,0 +1,175 @@
+"""Private checkout-local replica identity.
+
+Creating this identity does not select or create the runtime v2 database. That remains
+an explicit migration/adoption operation owned by :mod:`astra_session.runtime_store`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from .project import directory_identity, project_identity, project_lock, safe_path
+
+_REPLICA_PATH = ".astra/state/replica.json"
+_SCHEMA = "astra-replica-v1"
+_MAX_IDENTITY_BYTES = 16_384
+
+
+@dataclass(frozen=True)
+class ReplicaIdentity:
+    replica_id: str
+    device: int
+    inode: int
+
+
+def _uuid(value: object, label: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {label}")
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError) as exc:
+        raise ValueError(f"Invalid {label}") from exc
+    if str(parsed) != value:
+        raise ValueError(f"Invalid {label}")
+    return value
+
+
+def _read_identity(path: Path, expected_project_id: str) -> ReplicaIdentity:
+    if path.is_symlink():
+        raise ValueError("Symlink replica identity refused")
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("Replica identity must be a regular file")
+        if stat.S_IMODE(metadata.st_mode) != 0o600:
+            raise ValueError("Replica identity mode must be 0600")
+        if metadata.st_size > _MAX_IDENTITY_BYTES:
+            raise ValueError("Replica identity is too large")
+        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            descriptor = -1
+            payload = json.load(handle)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Replica identity must be valid UTF-8 JSON") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    if not isinstance(payload, dict) or set(payload) != {
+        "schema",
+        "project_id",
+        "replica_id",
+        "directory",
+    }:
+        raise ValueError("Replica identity has an invalid shape")
+    if payload["schema"] != _SCHEMA:
+        raise ValueError("Unsupported replica identity schema")
+    if payload["project_id"] != expected_project_id:
+        raise ValueError("Replica identity belongs to another project")
+    replica_id = _uuid(payload["replica_id"], "replica identity")
+    directory = payload["directory"]
+    if not isinstance(directory, dict) or set(directory) != {"device", "inode"}:
+        raise ValueError("Replica directory identity has an invalid shape")
+    device = directory["device"]
+    inode = directory["inode"]
+    if type(device) is not int or device < 0 or type(inode) is not int or inode < 0:
+        raise ValueError("Replica directory identity must contain nonnegative integers")
+    return ReplicaIdentity(replica_id=replica_id, device=device, inode=inode)
+
+
+def _write_identity(path: Path, project_id: str, identity: ReplicaIdentity) -> None:
+    payload = {
+        "schema": _SCHEMA,
+        "project_id": project_id,
+        "replica_id": identity.replica_id,
+        "directory": {"device": identity.device, "inode": identity.inode},
+    }
+    encoded = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    descriptor, temporary = tempfile.mkstemp(prefix=".replica-", dir=path.parent)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            descriptor = -1
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _project_and_state(project: Path) -> tuple[Path, Path, str, tuple[int, int]]:
+    supplied = project.expanduser().absolute()
+    before = directory_identity(supplied)
+    project = supplied.resolve(strict=True)
+    project_id = project_identity(project)
+    after = directory_identity(project)
+    if before != after:
+        raise ValueError("Project directory identity changed during replica access")
+    state = safe_path(project, ".astra/state")
+    if state.exists():
+        state_metadata = state.lstat()
+        if not stat.S_ISDIR(state_metadata.st_mode):
+            raise ValueError("Astra state path must be a directory")
+    else:
+        state.mkdir(mode=0o700)
+    return project, state, project_id, after
+
+
+def load_or_create_replica(project: Path) -> ReplicaIdentity:
+    """Load this checkout's private identity, creating it only when absent."""
+    project, state, project_id, current_directory = _project_and_state(project)
+    with project_lock(project):
+        if directory_identity(project) != current_directory:
+            raise ValueError("Project directory identity changed during replica access")
+        path = safe_path(project, _REPLICA_PATH)
+        if path.exists() or path.is_symlink():
+            identity = _read_identity(path, project_id)
+            if (identity.device, identity.inode) != current_directory:
+                raise ValueError(
+                    "Copied private replica identity refused; run explicit replica rebind"
+                )
+            return identity
+        identity = ReplicaIdentity(
+            replica_id=str(uuid.uuid4()),
+            device=current_directory[0],
+            inode=current_directory[1],
+        )
+        _write_identity(state / "replica.json", project_id, identity)
+        return identity
+
+
+def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
+    """Explicitly replace a copied checkout identity with a fresh replica ID."""
+    expected_replica_id = _uuid(expected_replica_id, "expected replica identity")
+    project, state, project_id, current_directory = _project_and_state(project)
+    with project_lock(project):
+        path = safe_path(project, _REPLICA_PATH)
+        if not path.exists() and not path.is_symlink():
+            raise ValueError("No saved replica identity to rebind")
+        saved = _read_identity(path, project_id)
+        if saved.replica_id != expected_replica_id:
+            raise ValueError("Saved replica does not match expected replica identity")
+        rebound = ReplicaIdentity(
+            replica_id=str(uuid.uuid4()),
+            device=current_directory[0],
+            inode=current_directory[1],
+        )
+        _write_identity(state / "replica.json", project_id, rebound)
+        return rebound
+
+
+__all__ = ["ReplicaIdentity", "load_or_create_replica", "rebind_replica"]

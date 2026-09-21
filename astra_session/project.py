@@ -237,6 +237,14 @@ def load_project(project: Path) -> dict:
         return manifest
 
 
+def project_identity(project: Path) -> str:
+    """Return the authoritative identity from an adopted project's manifest."""
+    project_id = load_project(project)["project_id"]
+    if not isinstance(project_id, str):  # Kept explicit at this public boundary.
+        raise ValueError("Invalid project identity")
+    return project_id
+
+
 def validate_manifest(project: Path, manifest: dict) -> None:
     if manifest.get("schema") != "astra-project-v1":
         raise ValueError("Unsupported Astra project manifest")
