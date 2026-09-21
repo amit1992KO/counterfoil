@@ -5,7 +5,9 @@ import shutil
 import stat
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from astra_session.project import initialize
 from astra_session.replica import load_or_create_replica, rebind_replica
@@ -60,6 +62,40 @@ class ReplicaIdentityTests(unittest.TestCase):
                 self.project, expected_replica_id="00000000-0000-4000-8000-000000000000"
             )
         self.assertEqual(load_or_create_replica(self.project), original)
+
+    def test_rebind_refuses_while_runtime_v2_database_exists(self) -> None:
+        original = load_or_create_replica(self.project)
+        identity_path = self.project / ".astra/state/replica.json"
+        before = identity_path.read_bytes()
+        (self.project / ".astra/state/runtime-v2.db").write_bytes(b"owned by migration")
+
+        with self.assertRaisesRegex(ValueError, "runtime-v2.db|migration"):
+            rebind_replica(self.project, expected_replica_id=original.replica_id)
+
+        self.assertEqual(identity_path.read_bytes(), before)
+        self.assertEqual(load_or_create_replica(self.project), original)
+
+    def test_rebind_refuses_directory_replacement_before_publishing(self) -> None:
+        original = load_or_create_replica(self.project)
+        replacement = self.root / "replacement"
+        displaced = self.root / "displaced"
+        shutil.copytree(self.project, replacement)
+        original_bytes = (self.project / ".astra/state/replica.json").read_bytes()
+
+        @contextmanager
+        def replacing_lock(project: Path):
+            project.rename(displaced)
+            replacement.rename(project)
+            yield
+
+        with patch("astra_session.replica.project_lock", replacing_lock):
+            with self.assertRaisesRegex(ValueError, "directory identity changed"):
+                rebind_replica(self.project, expected_replica_id=original.replica_id)
+
+        self.assertEqual((displaced / ".astra/state/replica.json").read_bytes(), original_bytes)
+        self.assertEqual(
+            (self.project / ".astra/state/replica.json").read_bytes(), original_bytes
+        )
 
     def test_symlink_project_and_replica_file_are_refused(self) -> None:
         project_link = self.root / "project-link"

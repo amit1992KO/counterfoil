@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from astra_session.runtime_contracts import (
     InvocationPrincipal,
@@ -113,6 +117,39 @@ class RuntimeStoreTests(unittest.TestCase):
             page = view.page_records(cursor=page.next_cursor, limit=100, kind=None)
         self.assertEqual(len(seen), 650)
         self.assertEqual(len({item["id"] for item in seen}), 650)
+
+    def test_head_revision_between_pages_does_not_duplicate_or_starve_rows(self) -> None:
+        with self.store.transaction(write=True) as db:
+            for number in range(250):
+                self.store.put_record_in_transaction(db, self.record(number))
+        view = self.store.for_invocation(self.address, self.principal)
+        first = view.page_records(cursor=None, limit=100, kind=None)
+
+        for number in (0, 199):
+            revised = self.record(
+                number,
+                expected_revision=1,
+                retry_key=f"revise-after-page-{number}",
+            )
+            revised["body"] = {
+                "kind": "note",
+                "value": f"revised after first page {number}",
+            }
+            self.put(revised)
+
+        second = view.page_records(cursor=first.next_cursor, limit=100, kind=None)
+        self.assertEqual(
+            [item["id"] for item in second.items],
+            [f"record-{number:04d}" for number in range(100, 200)],
+        )
+        self.assertFalse(second.complete)
+        third = view.page_records(cursor=second.next_cursor, limit=100, kind=None)
+        self.assertEqual(
+            [item["id"] for item in third.items],
+            [f"record-{number:04d}" for number in range(200, 250)],
+        )
+        self.assertTrue(third.complete)
+        self.assertIsNone(third.next_cursor)
 
     def test_saved_invocation_principal_cannot_be_broadened_by_caller(self) -> None:
         self.put(
@@ -232,6 +269,122 @@ class RuntimeStoreTests(unittest.TestCase):
         self.assertIn("runtime_heads_by_scope", details["scope"])
         self.assertNotIn("SCAN runtime_records", details["history"])
         self.assertNotIn("SCAN runtime_heads", details["runtime"])
+
+    def test_actual_history_query_uses_record_index_before_analyze(self) -> None:
+        with self.store.transaction(write=True) as db:
+            for number in range(40):
+                self.store.put_record_in_transaction(db, self.record(number))
+                for revision in range(1, 5):
+                    updated = self.record(
+                        number,
+                        expected_revision=revision,
+                        retry_key=f"history-{number}-{revision}",
+                    )
+                    updated["body"] = {"kind": "note", "value": revision}
+                    self.store.put_record_in_transaction(db, updated)
+        with self.store.transaction() as db:
+            self.assertIsNone(
+                db.execute(
+                    "SELECT name FROM sqlite_master WHERE name='sqlite_stat1'"
+                ).fetchone()
+            )
+
+        statements: list[str] = []
+        real_connect = sqlite3.connect
+
+        def tracing_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        view = self.store.for_invocation(self.address, self.principal)
+        with patch("astra_session.runtime_store.sqlite3.connect", tracing_connect):
+            view.page_history("record-0020", cursor=None, limit=100)
+        production_query = next(
+            statement
+            for statement in statements
+            if statement.startswith("SELECT r.*") and "runtime_records" in statement
+        )
+        with self.store.transaction() as db:
+            plan = " ".join(
+                str(row[3])
+                for row in db.execute(f"EXPLAIN QUERY PLAN {production_query}").fetchall()
+            )
+        self.assertIn("runtime_history_by_record", plan)
+        self.assertNotIn("runtime_history_by_runtime", plan)
+
+    def test_concurrent_initialization_cannot_clobber_winner_writes(self) -> None:
+        path = self.root / "concurrent-runtime-v2.db"
+        stores = [RuntimeStore(path, "project-one", "replica-one") for _ in range(2)]
+        real_replace = os.replace
+        first_waiting = threading.Event()
+        winner_written = threading.Event()
+        guard = threading.Lock()
+        replace_calls = 0
+        second_thread_id: int | None = None
+
+        def racing_replace(source, target):
+            nonlocal replace_calls, second_thread_id
+            if Path(target) != path:
+                return real_replace(source, target)
+            with guard:
+                replace_calls += 1
+                position = replace_calls
+                if position == 2:
+                    second_thread_id = threading.get_ident()
+            if position == 1:
+                first_waiting.set()
+                if not winner_written.wait(timeout=5):
+                    raise RuntimeError("concurrent initializer did not publish")
+            else:
+                if not first_waiting.wait(timeout=5):
+                    raise RuntimeError("first initializer did not reach publication")
+            return real_replace(source, target)
+
+        def initialize_and_write(store: RuntimeStore, runtime_id: str) -> None:
+            store.initialize_empty_for_migration()
+            with store.transaction(write=True) as db:
+                db.execute(
+                    "INSERT INTO runtime_entities VALUES (?, ?, ?, ?, ?, ?)",
+                    (runtime_id, runtime_id, "test", "{}", "active", runtime_id),
+                )
+            if threading.get_ident() == second_thread_id:
+                winner_written.set()
+
+        with patch("astra_session.runtime_store.os.replace", racing_replace):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(initialize_and_write, store, f"runtime-{index}")
+                    for index, store in enumerate(stores)
+                ]
+                for future in futures:
+                    future.result(timeout=10)
+
+        with stores[0].transaction() as db:
+            runtime_ids = {
+                row[0] for row in db.execute("SELECT runtime_id FROM runtime_entities")
+            }
+        self.assertEqual(runtime_ids, {"runtime-0", "runtime-1"})
+
+    def test_database_replacement_with_symlink_during_open_is_refused(self) -> None:
+        replacement_path = self.root / "replacement-runtime-v2.db"
+        replacement = RuntimeStore(replacement_path, "project-one", "replica-one")
+        replacement.initialize_empty_for_migration()
+        real_connect = sqlite3.connect
+        replaced = False
+
+        def replacing_connect(*args, **kwargs):
+            nonlocal replaced
+            if not replaced and str(args[0]).startswith(self.path.as_uri()):
+                self.path.unlink()
+                self.path.symlink_to(replacement_path)
+                replaced = True
+            return real_connect(*args, **kwargs)
+
+        with patch("astra_session.runtime_store.sqlite3.connect", replacing_connect):
+            with self.assertRaisesRegex(ValueError, "changed|Symlink|regular file"):
+                with self.store.transaction():
+                    pass
 
     def test_store_is_explicitly_initialized_and_does_not_touch_legacy_database(self) -> None:
         absent = RuntimeStore(self.root / "absent.db", "project-one", "replica-one")

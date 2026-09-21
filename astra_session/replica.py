@@ -155,14 +155,25 @@ def load_or_create_replica(project: Path) -> ReplicaIdentity:
 def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
     """Explicitly replace a copied checkout identity with a fresh replica ID."""
     expected_replica_id = _uuid(expected_replica_id, "expected replica identity")
-    project, state, project_id, current_directory = _project_and_state(project)
+    project, _, project_id, current_directory = _project_and_state(project)
     with project_lock(project):
+        if directory_identity(project) != current_directory:
+            raise ValueError("Project directory identity changed during replica rebind")
+        state = safe_path(project, ".astra/state")
+        state_metadata = state.lstat()
+        if not stat.S_ISDIR(state_metadata.st_mode):
+            raise ValueError("Astra state path must be an exact directory")
         path = safe_path(project, _REPLICA_PATH)
         if not path.exists() and not path.is_symlink():
             raise ValueError("No saved replica identity to rebind")
         saved = _read_identity(path, project_id)
         if saved.replica_id != expected_replica_id:
             raise ValueError("Saved replica does not match expected replica identity")
+        runtime_database = safe_path(project, ".astra/state/runtime-v2.db")
+        if runtime_database.exists() or runtime_database.is_symlink():
+            raise ValueError(
+                "runtime-v2.db exists; replica rebind requires the explicit migration owner"
+            )
         rebound = ReplicaIdentity(
             replica_id=str(uuid.uuid4()),
             device=current_directory[0],

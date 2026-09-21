@@ -7,12 +7,14 @@ normal project entry must not call it before migration publishes the v2 contract
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import stat
 import tempfile
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -33,6 +35,8 @@ from .store import now
 _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
+_LOCK_GUARD = threading.Lock()
+_DATABASE_LOCKS: dict[str, threading.RLock] = {}
 
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -151,11 +155,17 @@ def _page_limit(limit: object) -> int:
     return limit
 
 
-def _page(rows: Sequence[sqlite3.Row], limit: int, decoder: Any) -> RuntimePage:
+def _page(
+    rows: Sequence[sqlite3.Row],
+    limit: int,
+    decoder: Any,
+    *,
+    cursor_key: str = "sequence",
+) -> RuntimePage:
     visible = rows[:limit]
     has_more = len(rows) > limit
     items = tuple(decoder(row) for row in visible)
-    next_cursor = encode_cursor(visible[-1]["sequence"]) if has_more else None
+    next_cursor = encode_cursor(visible[-1][cursor_key]) if has_more else None
     return RuntimePage(items=items, next_cursor=next_cursor, complete=not has_more)
 
 
@@ -164,6 +174,51 @@ def _decode_body(value: str, label: str = "stored JSON") -> Any:
         return json.loads(value)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{label} is invalid") from exc
+
+
+@contextmanager
+def _database_lock(path: Path, *, write: bool) -> Iterator[None]:
+    """Serialize cooperating local opens and bind them to the exact parent directory."""
+    key = str(path)
+    with _LOCK_GUARD:
+        local = _DATABASE_LOCKS.setdefault(key, threading.RLock())
+    with local:
+        try:
+            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise ValueError("Runtime database parent must be an exact directory") from exc
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            yield
+        finally:
+            os.close(directory_fd)
+
+
+def _database_identity(path: Path) -> tuple[int, int]:
+    if path.is_symlink():
+        raise ValueError("Symlink runtime database refused")
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("Runtime database must be a regular file")
+    if stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise ValueError("Runtime database mode must be 0600")
+    return metadata.st_dev, metadata.st_ino
+
+
+def _verify_open_database(
+    db: sqlite3.Connection, path: Path, expected_identity: tuple[int, int]
+) -> None:
+    database = db.execute("PRAGMA database_list").fetchone()
+    if database is None or not database[2]:
+        raise ValueError("Runtime database open identity is unavailable")
+    opened_path = Path(database[2])
+    try:
+        current_identity = _database_identity(path)
+        opened_identity = _database_identity(opened_path)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Runtime database changed during open") from exc
+    if current_identity != expected_identity or opened_identity != expected_identity:
+        raise ValueError("Runtime database changed during open")
 
 
 class RuntimeStore:
@@ -176,11 +231,6 @@ class RuntimeStore:
 
     def initialize_empty_for_migration(self) -> None:
         """Create an empty v2 store for explicit migration/tests, never normal entry."""
-        if self.path.is_symlink():
-            raise ValueError("Symlink runtime database refused")
-        if self.path.exists():
-            with self.transaction():
-                return
         parent = self.path.parent
         if parent.is_symlink():
             raise ValueError("Symlink runtime database directory refused")
@@ -188,82 +238,87 @@ class RuntimeStore:
         if not parent.is_dir() or parent.is_symlink():
             raise ValueError("Runtime database parent must be an exact directory")
 
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{self.path.name}.", suffix=".tmp", dir=parent
-        )
-        temporary = Path(temporary_name)
-        os.close(descriptor)
-        os.chmod(temporary, 0o600)
+        temporary: Path | None = None
         connection: sqlite3.Connection | None = None
+        published = False
         try:
-            connection = sqlite3.connect(temporary, isolation_level=None)
-            connection.execute("BEGIN IMMEDIATE")
-            for statement in _SCHEMA:
-                connection.execute(statement)
-            connection.executemany(
-                "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
-                (
-                    ("schema", _SCHEMA_VERSION),
-                    ("project_id", self.project_id),
-                    ("replica_id", self.replica_id),
-                ),
-            )
-            connection.commit()
-            connection.close()
-            connection = None
-            if self.path.exists() or self.path.is_symlink():
-                raise ValueError("Runtime database appeared during explicit initialization")
-            os.replace(temporary, self.path)
-            directory_fd = os.open(parent, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            with _database_lock(self.path, write=True):
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{self.path.name}.", suffix=".tmp", dir=parent
+                )
+                temporary = Path(temporary_name)
+                os.close(descriptor)
+                os.chmod(temporary, 0o600)
+                connection = sqlite3.connect(temporary, isolation_level=None)
+                connection.execute("BEGIN IMMEDIATE")
+                for statement in _SCHEMA:
+                    connection.execute(statement)
+                connection.executemany(
+                    "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
+                    (
+                        ("schema", _SCHEMA_VERSION),
+                        ("project_id", self.project_id),
+                        ("replica_id", self.replica_id),
+                    ),
+                )
+                connection.commit()
+                connection.close()
+                connection = None
+                try:
+                    os.link(temporary, self.path, follow_symlinks=False)
+                except FileExistsError:
+                    pass
+                else:
+                    published = True
+                    directory_fd = os.open(parent, os.O_RDONLY | os.O_NOFOLLOW)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
         except sqlite3.DatabaseError as exc:
             raise ValueError(f"Runtime database unavailable or invalid: {exc}") from exc
         finally:
             if connection is not None:
                 connection.close()
-            if temporary.exists():
+            if temporary is not None and temporary.exists():
                 temporary.unlink()
+        if not published:
+            with self.transaction():
+                return
 
     @contextmanager
     def transaction(self, write: bool = False) -> Iterator[sqlite3.Connection]:
         """Yield one identity-checked transaction and own its commit or rollback."""
         if type(write) is not bool:
             raise ValueError("write must be a boolean")
-        if self.path.is_symlink():
-            raise ValueError("Symlink runtime database refused")
-        if not self.path.exists():
+        if not self.path.exists() and not self.path.is_symlink():
             raise ValueError(
                 "Runtime v2 database is absent; explicit migration initialization is required"
             )
-        metadata = self.path.lstat()
-        if not stat.S_ISREG(metadata.st_mode):
-            raise ValueError("Runtime database must be a regular file")
-        if stat.S_IMODE(metadata.st_mode) != 0o600:
-            raise ValueError("Runtime database mode must be 0600")
-        mode = "rw" if write else "ro"
-        uri = self.path.resolve(strict=True).as_uri() + f"?mode={mode}"
         connection: sqlite3.Connection | None = None
-        try:
-            connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=10)
-            connection.row_factory = sqlite3.Row
-            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            self._check_identity(connection)
-            yield connection
-            connection.commit()
-        except sqlite3.DatabaseError as exc:
-            if connection is not None and connection.in_transaction:
-                connection.rollback()
-            raise ValueError(f"Runtime database unavailable or invalid: {exc}") from exc
-        except BaseException:
-            if connection is not None and connection.in_transaction:
-                connection.rollback()
-            raise
-        finally:
-            if connection is not None:
-                connection.close()
+        with _database_lock(self.path, write=write):
+            try:
+                expected_identity = _database_identity(self.path)
+                mode = "rw" if write else "ro"
+                uri = self.path.as_uri() + f"?mode={mode}"
+                connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=10)
+                connection.row_factory = sqlite3.Row
+                _verify_open_database(connection, self.path, expected_identity)
+                connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                self._check_identity(connection)
+                yield connection
+                connection.commit()
+            except sqlite3.DatabaseError as exc:
+                if connection is not None and connection.in_transaction:
+                    connection.rollback()
+                raise ValueError(f"Runtime database unavailable or invalid: {exc}") from exc
+            except BaseException:
+                if connection is not None and connection.in_transaction:
+                    connection.rollback()
+                raise
+            finally:
+                if connection is not None:
+                    connection.close()
 
     def _check_identity(self, db: sqlite3.Connection) -> None:
         objects = {
@@ -437,7 +492,7 @@ class RuntimeStore:
             "INSERT INTO runtime_heads VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, "
             "runtime_id=excluded.runtime_id, scope=excluded.scope, "
-            "semantic_class=excluded.semantic_class, sequence=excluded.sequence",
+            "semantic_class=excluded.semantic_class",
             (
                 record_id,
                 revision,
@@ -608,7 +663,8 @@ class RuntimeReadView:
         parameters.append(limit + 1)
         with self._store.transaction() as db:
             rows = db.execute(
-                "SELECT r.*, a.agent_id, a.invocation_id, a.owner_ref "
+                "SELECT h.sequence AS page_sequence, r.*, "
+                "a.agent_id, a.invocation_id, a.owner_ref "
                 "FROM runtime_heads h "
                 "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
                 "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
@@ -616,7 +672,7 @@ class RuntimeReadView:
                 "ORDER BY h.sequence, h.id LIMIT ?",
                 parameters,
             ).fetchall()
-        return _page(rows, limit, self._record)
+        return _page(rows, limit, self._record, cursor_key="page_sequence")
 
     def page_history(self, record_id: str, cursor: str | None, limit: int) -> RuntimePage:
         record_id = _identifier(record_id, "record id")
@@ -626,7 +682,7 @@ class RuntimeReadView:
         with self._store.transaction() as db:
             rows = db.execute(
                 "SELECT r.*, a.agent_id, a.invocation_id, a.owner_ref "
-                "FROM runtime_records r "
+                "FROM runtime_records AS r INDEXED BY runtime_history_by_record "
                 "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
                 f"WHERE r.id=? AND r.runtime_id=? AND r.sequence>? AND {scope_sql} "
                 "ORDER BY r.sequence LIMIT ?",
