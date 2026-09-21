@@ -6,8 +6,10 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 
 ## Architecture
 
+- `CONTEXT.md`: canonical glossary for project, Evergreen entity, independent runtime, messaging, record scope and launch-projection terms.
 - `sources/`: original architecture, user request, and SHA-256 manifest.
 - `docs/`: operational contract, adoption guide, acceptance cases, and implementation limits.
+- `docs/adr/`: accepted repo-scoped architecture decisions; ADR 0001 records the independent lazy runtime boundary for Evergreen entities.
 - `docs/TUI.md`, `docs/images/tui/`: illustrated current terminal flow and Textual captures made from synthetic projects.
 - `docs/VERIFICATION.md`: current validation plus dated 0.3.1 evidence and limits of synthetic, compatibility and native checks.
 - `docs/MODEL-OPERATING-DESIGN.md`: portable WS00–WS05 behavior, host boundaries, structural checks and semantic acceptance limits.
