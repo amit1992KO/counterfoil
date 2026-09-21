@@ -132,10 +132,9 @@ def context_inventory(project: Path) -> dict:
     sources = [
         {
             **source,
-            "transport": source_transport(
-                Path(source["path"]),
-                manifest,
-            ),
+            "transport": "embedded"
+            if source["declared_context"]
+            else source_transport(Path(source["path"]), manifest),
         }
         for source in sources
     ]

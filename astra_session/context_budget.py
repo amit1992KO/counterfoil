@@ -117,7 +117,11 @@ def measure_launch_context(
     ]
     for source in inventory.get("sources", []):
         row = dict(source)
-        row["transport"] = source_transport(Path(row["path"]), manifest)
+        row["transport"] = (
+            "embedded"
+            if row.get("declared_context")
+            else source_transport(Path(row["path"]), manifest)
+        )
         sources.append(row)
         if row.get("availability") in {"refused", "unavailable"}:
             warnings.append(

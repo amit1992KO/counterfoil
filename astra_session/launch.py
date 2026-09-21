@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .context_budget import measure_launch_context
 from .lifecycle import context_inventory
+from .project import SETUP_PENDING, safe_path
 from .providers import NATIVE_PROVIDERS, build_native_command
 from .store import Store, codex_session_id, now
 
@@ -114,10 +115,22 @@ def _json_digest(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _context_budget(session: dict, prompt: str) -> dict:
-    """Measure the rendered prompt with project inventory when one is available."""
+def _refuse_pending_setup(session: dict) -> None:
     project = Path(session["project"])
-    if (project / ".astra/project.json").is_file():
+    if (project / ".astra/project.json").is_file() and safe_path(
+        project, SETUP_PENDING
+    ).exists():
+        raise ValueError(
+            "Interrupted setup apply; run astra setup apply with its original "
+            "plan and expected plan digest to recover"
+        )
+
+
+def _context_budget(session: dict, prompt: str) -> dict:
+    """Measure project inventory only for sessions bound to that project policy."""
+    _refuse_pending_setup(session)
+    project = Path(session["project"])
+    if session.get("method_source") == "project":
         inventory = context_inventory(project)
     else:
         inventory = {
@@ -501,6 +514,7 @@ def worker_rows(store: Store, session_id: str) -> list[dict]:
 
 def launch(store: Store, session_id: str, provider: str, extra: list[str] | None = None) -> int:
     session = _launch_snapshot(store, session_id)
+    _refuse_pending_setup(session)
     provider_id = str(uuid.uuid4())
     prompt = prompt_for(session, provider_id)
     command = provider_command(provider, session, provider_id, extra or [])

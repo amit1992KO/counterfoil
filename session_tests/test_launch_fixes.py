@@ -88,6 +88,42 @@ class LaunchFixTests(unittest.TestCase):
         self.assertEqual(receipt["context_budget_digest"], snapshot["context_budget_digest"])
         self.assertEqual(receipt["context_budget_status"], "not-evaluated")
 
+    def test_unbound_session_keeps_session_only_budget_after_project_adoption(self) -> None:
+        with patch(
+            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+        ):
+            self.assertEqual(launch(self.store, self.session["id"], "codex"), 0)
+            initialize(self.project)
+            self.assertEqual(launch(self.store, self.session["id"], "codex"), 0)
+
+        receipt = self.store.read(self.session["id"])["launches"][-1]
+        snapshot = json.loads(Path(receipt["instruction_snapshot"]).read_text(encoding="utf-8"))
+        self.assertIsNone(snapshot["context_budget"]["session"]["project_id"])
+        self.assertEqual(snapshot["context_budget"]["sources"], [])
+
+    def test_project_bound_launch_keeps_pending_setup_refusal(self) -> None:
+        initialize(self.project)
+        session = self.store.create(self.project, project_bound=True)
+        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+
+        with self.assertRaisesRegex(ValueError, "setup apply"):
+            launch(self.store, session["id"], "codex")
+
+    def test_unbound_launch_keeps_pending_setup_refusal_after_adoption(self) -> None:
+        initialize(self.project)
+        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+
+        with (
+            patch(
+                "astra_session.launch.provider_command",
+                side_effect=AssertionError(
+                    "pending setup must refuse before provider preparation"
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "setup apply"),
+        ):
+            launch(self.store, self.session["id"], "codex")
+
     def test_codex_log_uses_child_environment_and_requires_exact_launch(self) -> None:
         folder = self.root / "codex-home" / "sessions" / datetime.now(UTC).strftime("%Y/%m/%d")
         folder.mkdir(parents=True)

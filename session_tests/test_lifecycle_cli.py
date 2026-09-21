@@ -248,6 +248,31 @@ class LifecycleCliTests(unittest.TestCase):
             by_path[str(self.project / ".astra/METHOD.md")]["transport"], "embedded"
         )
 
+    def test_declared_root_card_has_embedded_and_provider_discovery_rows(self) -> None:
+        configured = self.root / "declared-root-card"
+        configured.mkdir()
+        (configured / "AGENTS.md").write_text("# Existing root card\n")
+        owners = self.root / "root-card-owners.json"
+        owners.write_text(json.dumps({"schema": "astra-owners-v1", "context": ["AGENTS.md"]}))
+        initialize(configured, owners=owners)
+        session = Store(self.state).create(configured, project_bound=True)
+
+        code, output, errors = self.invoke(
+            "context", str(configured), "--budget", "--session", session["id"], "--json"
+        )
+
+        self.assertEqual(code, 0, errors)
+        report = json.loads(output)
+        cards = [
+            source
+            for source in report["sources"]
+            if source["path"] == str(configured / "AGENTS.md")
+        ]
+        self.assertEqual(
+            [(source["declared_context"], source["transport"]) for source in cards],
+            [(False, "provider-discovery"), (True, "embedded")],
+        )
+
     def test_context_budget_requires_the_exact_matching_session(self) -> None:
         store = Store(self.state)
         matching = store.create(self.project, project_bound=True)
