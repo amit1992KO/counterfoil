@@ -19,7 +19,7 @@ astra  →  Enter a session  →  Ask Astra or Ctrl+P to continue in a native CL
 
 The work view keeps three things in sight: **which project and session are active**, **which work is assigned to the next native launch**, and **what Astra can currently say from bounded local sources**. The guide gives a short answer with source IDs, a proposed next move, and an explicit limit. Its suggestion never performs an action.
 
-Type a question directly. Type `/` for a searchable action list. **Tab** opens work, where moving the highlight only inspects; **Enter** explicitly selects it for the next launch. **Ctrl+P** chooses Claude or Codex, pauses Astra, and gives that native CLI the terminal. Astra returns when it exits. In a tight Orca pane, the same flow remains one column at 60 or 80 characters.
+Type a question directly. Type `/` for a searchable action list. **Tab** opens work, where moving the highlight only inspects; **Enter** explicitly selects it for the next launch. **Ctrl+P** chooses Claude or Codex, pauses Astra, and gives that native CLI the terminal. Astra returns when it exits. The Textual layout was tested at 60 and 80 columns as a single column; rendering in an Orca pane remains unverified.
 
 For a bonded project, **n** immediately creates a distinct fresh project-bound session. From
 home, **Ctrl+N** or `/new` does the same for the active project. Fresh entry prepares local

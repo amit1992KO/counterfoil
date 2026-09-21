@@ -1,6 +1,6 @@
 # Project adoption and declared owners
 
-Astra 0.3.7 shares an executable while each project owns its identity, method and data.
+Astra 0.6.0 shares an executable while each project owns its identity, method and data.
 For a new project with no external owners, `astra init .` provisions missing primitives
 in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or
 supported package root; explicit `init PATH` adopts that exact directory. Nested Git and
@@ -46,7 +46,7 @@ Context is bounded UTF-8 `.md`/`.txt`, at most 16,000 bytes per file. Its conten
 project context and method digest; changes stale assessments, reviews and handoffs.
 
 Repeated adoption preserves identity and method. A different supplied configuration fails;
-0.3.7 has no configuration-update command. Do not edit the manifest as a substitute for a
+this release has no configuration-update command. Do not edit the manifest as a substitute for a
 validated owner migration. Interrupted adoption resumes only known unchanged artifacts.
 Unmanaged collisions and changed partial artifacts stop for reconciliation.
 
@@ -75,7 +75,7 @@ See the [interface](../astra_session/INTERFACE.md) for exact admission and recei
 
 Adoption creates a stable identity, method files and managed native entry blocks while
 preserving existing instruction text. Method 2.1.0 is the new-adoption default, independently
-pinned from application 0.3.7. Existing manifests remain readable; profile labels do not
+pinned separately from the application release. Existing manifests remain readable; profile labels do not
 select adapters, rules, roots or digest identity.
 
 Session identity includes canonical checkout path. Private fallback records, credentials
