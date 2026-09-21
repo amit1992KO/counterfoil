@@ -144,6 +144,18 @@ class ProjectProviderTests(unittest.TestCase):
         self.assertIn("Astra attachment", arguments[3])
         self.assertEqual(arguments[4], "--dangerously-skip-permissions")
 
+    def test_project_bound_legacy_session_without_adoption_uses_session_budget(self) -> None:
+        store = ReceiptStore(self.session, self.root / "legacy-store")
+        with patch(
+            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+        ):
+            self.assertEqual(launch(store, self.session["id"], "codex"), 0)
+
+        receipt = store.read(self.session["id"])["launches"][0]
+        snapshot = json.loads(Path(receipt["instruction_snapshot"]).read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["context_budget"]["session"]["project_id"], "project-123")
+        self.assertEqual(snapshot["context_budget"]["sources"], [])
+
     def test_gemini_option_terminator_cannot_demote_managed_prompt(self) -> None:
         with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
             with self.assertRaisesRegex(ValueError, "managed prompt"):

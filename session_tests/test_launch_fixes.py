@@ -124,6 +124,24 @@ class LaunchFixTests(unittest.TestCase):
         ):
             launch(self.store, self.session["id"], "codex")
 
+    def test_pending_setup_refuses_before_legacy_inventory_fallback(self) -> None:
+        pending = self.project / ".astra/state/.setup-apply.json"
+        pending.parent.mkdir(parents=True)
+        pending.write_text("{}")
+        legacy = dict(self.session, method_source="project", project_id="legacy-project")
+        self.store.update(self.session["id"], lambda _: legacy)
+
+        with (
+            patch(
+                "astra_session.launch.provider_command",
+                side_effect=AssertionError(
+                    "pending setup must refuse before provider preparation"
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "setup apply"),
+        ):
+            launch(self.store, self.session["id"], "codex")
+
     def test_codex_log_uses_child_environment_and_requires_exact_launch(self) -> None:
         folder = self.root / "codex-home" / "sessions" / datetime.now(UTC).strftime("%Y/%m/%d")
         folder.mkdir(parents=True)

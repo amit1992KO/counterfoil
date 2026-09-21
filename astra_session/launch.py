@@ -117,30 +117,36 @@ def _json_digest(value: object) -> str:
 
 def _refuse_pending_setup(session: dict) -> None:
     project = Path(session["project"])
-    if (project / ".astra/project.json").is_file() and safe_path(
-        project, SETUP_PENDING
-    ).exists():
+    if safe_path(project, SETUP_PENDING).exists():
         raise ValueError(
             "Interrupted setup apply; run astra setup apply with its original "
             "plan and expected plan digest to recover"
         )
 
 
+def _session_budget_inventory(session: dict) -> dict:
+    """Return the exact launch metadata retained by a legacy session."""
+    return {
+        "project": session["project"],
+        "project_id": session.get("project_id"),
+        "method_revision": session["method_revision"],
+        "method_digest": session.get("method_digest"),
+        "manifest": {},
+        "sources": [],
+    }
+
+
 def _context_budget(session: dict, prompt: str) -> dict:
-    """Measure project inventory only for sessions bound to that project policy."""
+    """Measure inventory when retained session binding has live project metadata."""
     _refuse_pending_setup(session)
     project = Path(session["project"])
-    if session.get("method_source") == "project":
+    if (
+        session.get("method_source") == "project"
+        and (project / ".astra/project.json").is_file()
+    ):
         inventory = context_inventory(project)
     else:
-        inventory = {
-            "project": session["project"],
-            "project_id": session.get("project_id"),
-            "method_revision": session["method_revision"],
-            "method_digest": session.get("method_digest"),
-            "manifest": {},
-            "sources": [],
-        }
+        inventory = _session_budget_inventory(session)
     return measure_launch_context(session, prompt, inventory)
 
 
