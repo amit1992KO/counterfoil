@@ -1,0 +1,46 @@
+{
+  "provider": "codex",
+  "observed_at": "2026-09-22T00:04:36+03:00",
+  "version_command": "codex --version",
+  "version_output": "codex-cli 0.155.1",
+  "help_command": "codex app-server --help",
+  "help_witnesses": [
+    "--listen stdio://",
+    "generate-json-schema"
+  ],
+  "schema": {
+    "command": "codex app-server generate-json-schema --out <temporary-directory>",
+    "bundle": "codex_app_server_protocol.schemas.json",
+    "bytes": 697192,
+    "sha256": "f1f3591667d8dcf77352c04be5d0667153e492d1a378e4205d69e9af6f31c0c3",
+    "method_witnesses": [
+      "account/login/start",
+      "account/read",
+      "app/installed",
+      "command/exec",
+      "item/commandExecution/requestApproval",
+      "item/completed",
+      "item/started",
+      "item/tool/call",
+      "skills/list",
+      "thread/compact/start",
+      "thread/items/list",
+      "thread/resume",
+      "thread/revert",
+      "thread/rollback",
+      "thread/start",
+      "thread/turns/list",
+      "turn/completed",
+      "turn/start"
+    ],
+    "type_witnesses": [
+      "CollabAgentToolCallThreadItem",
+      "SubAgentActivityThreadItem"
+    ]
+  },
+  "cross_runtime_context_isolation": {
+    "probe": "not-run",
+    "verified": false
+  },
+  "limits": "Selected method and type names plus the full generated bundle digest; no provider runtime logic is copied."
+}
