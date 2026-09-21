@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .assessment_sources import DENIED
@@ -86,7 +87,7 @@ def _project(project: Path) -> Path:
     return resolved
 
 
-def _source_path(project: Path, relative: object) -> Path:
+def _source_data(project: Path, relative: object) -> tuple[Path, bytes]:
     if not isinstance(relative, str):
         raise ValueError("Setup source path must be text")
     path = safe_path(project, relative)
@@ -102,11 +103,18 @@ def _source_path(project: Path, relative: object) -> Path:
         raise ValueError(f"Setup source is not a regular file: {relative}")
     if metadata.st_size > MAX_SOURCE_BYTES:
         raise ValueError(f"Setup source exceeds {MAX_SOURCE_BYTES} bytes: {relative}")
+    data = path.read_bytes()
+    if len(data) > MAX_SOURCE_BYTES:
+        raise ValueError(f"Setup source exceeds {MAX_SOURCE_BYTES} bytes: {relative}")
     try:
-        path.read_bytes().decode("utf-8")
+        data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"Setup source is not UTF-8: {relative}") from exc
-    return path
+    return path, data
+
+
+def _source_path(project: Path, relative: object) -> Path:
+    return _source_data(project, relative)[0]
 
 
 def validate_setup_proposal(project: Path, value: object) -> dict:
@@ -329,8 +337,7 @@ def _target_row(relative: str, before: bytes | None, after: bytes | None) -> dic
 def _source_pins(project: Path, sources: list[str]) -> list[dict]:
     pins = []
     for source in sources:
-        path = _source_path(project, source)
-        data = path.read_bytes()
+        _, data = _source_data(project, source)
         pins.append({"path": source, "sha256": _sha256(data), "bytes": len(data)})
     return pins
 
@@ -684,7 +691,12 @@ def _bounded_provider_output(process: subprocess.Popen, answer: Path) -> tuple[b
 
 
 def run_setup_provider(
-    project: Path, provider: str, prompt: str, *, receipt_root: Path | None = None
+    project: Path,
+    provider: str,
+    prompt: str,
+    *,
+    receipt_root: Path | None = None,
+    finalize: Callable[[dict], dict] | None = None,
 ) -> dict:
     """Run a native proposal process; return validated data and a private receipt."""
     project = _project(project)
@@ -797,10 +809,12 @@ def run_setup_provider(
                 raise ValueError("Codex setup proposal unavailable or exceeds byte bound")
             value = strict_setup_json(answer.read_bytes())
         proposal = validate_setup_proposal(project, value)
+        # Orchestration freshness must pass before either validated artifact exists.
+        finalized = finalize(proposal) if finalize is not None else {}
         receipt["states"].append("validated")
         atomic_json(receipt_path, receipt)
         atomic_json(folder / "proposal.json", proposal)
-        return {"proposal": proposal, "receipt": receipt}
+        return {"proposal": proposal, "receipt": receipt, **finalized}
     except BaseException:
         if process is not None and process.poll() is None:
             try:
@@ -846,11 +860,12 @@ def propose_setup(store: Store, project: Path, provider: str, session_id: str | 
             session, prompt_for(session, PREFLIGHT_ATTACHMENT_ID), inventory
         )
         seed = deterministic_setup_proposal(project, budget)
-        pins = _source_pins(project, seed["sources"])
-        contents = [
-            {**pin, "content": _source_path(project, pin["path"]).read_bytes().decode()}
-            for pin in pins
-        ]
+        pins, contents = [], []
+        for source in seed["sources"]:
+            _, data = _source_data(project, source)
+            pin = {"path": source, "sha256": _sha256(data), "bytes": len(data)}
+            pins.append(pin)
+            contents.append({**pin, "content": data.decode()})
         prompt = (
             "Return exactly one astra-setup-proposal-v1 JSON object matching the "
             "example fields. Propose only managed block bodies in cards and optional "
@@ -865,26 +880,49 @@ def propose_setup(store: Store, project: Path, provider: str, session_id: str | 
         )
         _bounded_text(prompt, "Setup prompt", MAX_SETUP_PROMPT_BYTES)
         initial = preview_setup(project, seed)
-    result = (
-        {
+        if initial["sources"] != pins:
+            raise RevisionConflict("Setup sources changed during prompt snapshot")
+        _check_pins(project, initial)
+
+    def finalize(proposal: dict) -> dict:
+        with project_lock(project, write=False):
+            _check_pins(project, initial)
+            for row in initial["targets"]:
+                if not _before_matches(_target_bytes(project, row["path"]), row):
+                    raise RevisionConflict("Setup target changed during proposal generation")
+            if not set(proposal["sources"]).issubset(seed["sources"]):
+                raise ValueError("Setup proposal cites sources outside supplied inventory")
+            # Every admitted input retains its original captured pin, even if uncited.
+            proposal["sources"] = seed["sources"]
+            plan = preview_setup(project, proposal)
+            if plan["sources"] != pins:
+                raise RevisionConflict("Setup sources changed during final preview")
+            if any(
+                plan[key] != initial[key]
+                for key in ("project", "project_id", "manifest_sha256", "method")
+            ):
+                raise RevisionConflict("Setup project changed during final preview")
+            original_targets = {row["path"]: row["before_sha256"] for row in initial["targets"]}
+            if any(
+                row["before_sha256"] != original_targets[row["path"]] for row in plan["targets"]
+            ):
+                raise RevisionConflict("Setup target changed during final preview")
+            _check_pins(project, initial)
+            return {"plan": plan}
+
+    if provider == "off":
+        finalized = finalize(seed)
+        result = {
             "proposal": seed,
             "receipt": {
                 "provider": "off",
                 "states": ["prepared", "validated"],
                 "limits": "Deterministic local proposal; no provider was started.",
             },
+            **finalized,
         }
-        if provider == "off"
-        else run_setup_provider(project, provider, prompt, receipt_root=store.root)
-    )
-    with project_lock(project, write=False):
-        _check_pins(project, initial)
-        for row in initial["targets"]:
-            if not _before_matches(_target_bytes(project, row["path"]), row):
-                raise RevisionConflict("Setup target changed during proposal generation")
-        if not set(result["proposal"]["sources"]).issubset(seed["sources"]):
-            raise ValueError("Setup proposal cites sources outside supplied inventory")
-        # Pin every admitted input even if the provider omitted a citation.
-        result["proposal"]["sources"] = seed["sources"]
-        result["plan"] = preview_setup(project, result["proposal"])
+    else:
+        result = run_setup_provider(
+            project, provider, prompt, receipt_root=store.root, finalize=finalize
+        )
     return {**result, "budget": budget}

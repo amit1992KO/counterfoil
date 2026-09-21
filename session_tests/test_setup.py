@@ -725,6 +725,78 @@ class SetupProviderTests(SetupTestCase):
 
 
 class SetupCliTests(SetupTestCase):
+    def test_source_snapshot_races_never_validate_mismatched_model_input(self) -> None:
+        from astra_session.store import Store
+
+        manifest_path = self.project / ".astra/project.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["context"] = ["evidence.md"]
+        manifest_path.write_text(json.dumps(manifest))
+        source = self.project / "evidence.md"
+        original = source.read_bytes()
+        changed = b"External editor replaced evidence after prompt capture.\n"
+        preview = setup.preview_setup
+        fake = SetupProviderTests.fake_provider(self)
+        for phase in (1, 2):
+            with self.subTest(snapshot_phase=phase):
+                source.write_bytes(original)
+                store = Store(Path(self.temporary.name) / f"race-state-{phase}")
+                session = store.project_session(self.project)
+                calls = 0
+
+                def raced_preview(project: Path, proposal: dict, phase: int = phase) -> dict:
+                    nonlocal calls
+                    calls += 1
+                    if calls == phase:
+                        source.write_bytes(changed)
+                    return preview(project, proposal)
+
+                result = None
+                persisted_states = []
+                write_json = setup.atomic_json
+
+                def recorded_write(
+                    path: Path,
+                    value: dict,
+                    persisted_states: list = persisted_states,
+                    write_json=write_json,
+                ) -> None:
+                    if path.name == "receipt.json":
+                        persisted_states.append(tuple(value["states"]))
+                    write_json(path, value)
+
+                with (
+                    patch.object(setup, "preview_setup", side_effect=raced_preview),
+                    patch("shutil.which", return_value=str(fake)),
+                    patch("subprocess.Popen", wraps=subprocess.Popen) as spawned,
+                    patch.object(setup, "atomic_json", side_effect=recorded_write),
+                ):
+                    try:
+                        result = setup.propose_setup(
+                            store, self.project, "claude", session["id"]
+                        )
+                    except ValueError:
+                        pass
+                if result is not None:
+                    # Demonstrate the precise failure before asserting refusal:
+                    # model consumed A and its A hash, yet the accepted plan pins B.
+                    supplied = json.loads(spawned.call_args.args[0][-1].split("\n", 1)[1])
+                    model_source = next(
+                        row for row in supplied["sources"] if row["path"] == "evidence.md"
+                    )
+                    plan_source = next(
+                        row for row in result["plan"]["sources"] if row["path"] == "evidence.md"
+                    )
+                    self.assertEqual(model_source["content"].encode(), original)
+                    self.assertEqual(model_source["sha256"], _sha256(original))
+                    self.assertEqual(plan_source["sha256"], _sha256(changed))
+                    self.fail("Accepted a plan pinning B after supplying source A to the model")
+                for receipt in store.root.rglob("receipt.json"):
+                    self.assertNotIn("validated", json.loads(receipt.read_text())["states"])
+                self.assertTrue(all("validated" not in states for states in persisted_states))
+                self.assertEqual(list(store.root.rglob("proposal.json")), [])
+                self.assertFalse((self.project / ".astra/SETUP.md").exists())
+
     def cli(self, arguments: list[str]) -> tuple[int, dict]:
         from astra_session.cli import main
 
@@ -820,13 +892,19 @@ class SetupCliTests(SetupTestCase):
 
         store = Store(Path(self.temporary.name) / "state")
         session = store.project_session(self.project)
+        output = setup._bounded_provider_output
+        fake = SetupProviderTests.fake_provider(self)
 
-        def changed(*args, **kwargs) -> dict:
+        def changed(*args, **kwargs) -> tuple[bytes, int]:
+            result = output(*args, **kwargs)
             with (self.project / ".astra/METHOD.md").open("a") as handle:
                 handle.write("\nOwner edited guide during provider execution.\n")
-            return {"proposal": self.proposal(), "receipt": {}}
+            return result
 
-        with patch.object(setup, "run_setup_provider", side_effect=changed):
+        with (
+            patch.object(setup, "_bounded_provider_output", side_effect=changed),
+            patch("shutil.which", return_value=str(fake)),
+        ):
             code, _ = self.cli(
                 [
                     "propose",
@@ -839,6 +917,10 @@ class SetupCliTests(SetupTestCase):
             )
         self.assertNotEqual(code, 0)
         self.assertFalse((self.project / ".astra/SETUP.md").exists())
+        receipts = list(store.root.rglob("receipt.json"))
+        self.assertEqual(len(receipts), 1)
+        self.assertNotIn("validated", json.loads(receipts[0].read_text())["states"])
+        self.assertEqual(list(store.root.rglob("proposal.json")), [])
 
     def test_native_propose_receipts_use_selected_cli_state_and_pin_all_inputs(self) -> None:
         from astra_session.store import Store

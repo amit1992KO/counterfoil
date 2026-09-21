@@ -473,6 +473,9 @@ returns a proposal, exact plan, budget report and receipt without writing projec
 The selected session must belong to that exact adopted project. The bounded source
 inventory is pinned before generation and checked again afterwards; every admitted input
 remains pinned even when the model omits its citation. Provider `off` is deterministic.
+Each source's supplied content, hash and byte count come from the same captured bytes.
+Both previews must retain those original pins. Native proposal persistence and the
+validated receipt state occur only after the final freshness check succeeds.
 
 Use `astra setup preview PROJECT --proposal FILE --json` to preview a saved proposal,
 then `astra setup apply PROJECT --plan FILE --expected-plan-digest DIGEST` for a separate
