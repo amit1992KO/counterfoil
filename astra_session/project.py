@@ -120,6 +120,7 @@ Checks happen on explicit requests, not automatically on every native tool use. 
 """
 GUIDE = BASE_GUIDE_2_0 + GUIDE_ADDITION
 UPGRADE_PENDING = ".astra/.method-upgrade.json"
+SETUP_PENDING = ".astra/state/.setup-apply.json"
 _LOCK_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_DEPTH = threading.local()
@@ -221,6 +222,11 @@ def read_json(path: Path, limit: int = 100_000) -> dict:
 def load_project(project: Path) -> dict:
     project = project.expanduser().resolve(strict=True)
     with project_lock(project, write=False):
+        if safe_path(project, SETUP_PENDING).exists():
+            raise ValueError(
+                "Interrupted setup apply; run astra setup apply with its original "
+                "plan and expected plan digest to recover"
+            )
         if safe_path(project, UPGRADE_PENDING).exists():
             raise ValueError(
                 "Interrupted method upgrade; run astra method upgrade --apply with"
@@ -298,7 +304,7 @@ def validate_bridges(project: Path) -> None:
         path = safe_path(project, name)
         if not path.is_file() or path.stat().st_size > 300_000:
             raise ValueError(f"Managed Astra bridge missing or invalid: {name}")
-        text = path.read_bytes().decode("utf-8")
+        text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
         if text.count(START) != 1 or text.count(END) != 1 or BRIDGE not in text:
             raise ValueError(f"Managed Astra bridge changed in {name}; restore it explicitly")
 

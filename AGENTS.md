@@ -24,6 +24,7 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `astra_session/handoff.py`, `review_cli.py`, `method_upgrade.py`: shared exact review-bound handoff envelopes, project/session CLI work association, and explicit journaled 2.1.0 policy upgrades; wire schema and regression fixtures under `session_tests/fixtures/assessment/`.
 - `astra_session/primitives.py`: project-local SQLite fallback primitives with revisions, retry keys and graph relationships; existing registries and graphs remain authoritative.
 - `astra_session/providers.py`: native Claude/Codex/Gemini injection and explicit custom CLI adapters; receipts distinguish supplied instructions from model compliance.
+- `astra_session/setup.py`: bounded native headless proposals, exact managed-block previews and locked journaled application; `session_tests/test_setup.py` covers byte preservation, recovery, process concurrency and CLI/provider boundaries.
 - `docs/ASTRA-PROJECT-ENTRY-DESIGN.md`: project-owned entry and provisioning design; implementation and preservation evidence in `outputs/project-entry-build/`.
 - `session_tests/`: observer, session persistence, provider launch, installer and local API boundary checks for the separate session application.
 - `astra_harness/grounding.py`: opt-in claims-v1 evidence capture, domain standards, claim assessments, acceptance adjudication and content-bound delivery.

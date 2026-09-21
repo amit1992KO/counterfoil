@@ -17,6 +17,12 @@ from astra_session.project import (
 
 
 class ProjectTests(unittest.TestCase):
+    def test_pending_setup_blocks_project_loading(self) -> None:
+        initialize(self.project)
+        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "setup"):
+            load_project(self.project)
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

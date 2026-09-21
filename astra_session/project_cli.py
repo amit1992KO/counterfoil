@@ -112,6 +112,23 @@ def configure(commands: argparse._SubParsersAction) -> None:
     apply.add_argument("--reason")
     discard = methods.add_parser("discard")
     discard.add_argument("--session", required=True)
+    setup = commands.add_parser(
+        "setup", help="Propose, preview, or explicitly apply local setup"
+    )
+    setups = setup.add_subparsers(dest="setup_action", required=True)
+    propose = setups.add_parser("propose")
+    propose.add_argument("project")
+    propose.add_argument("--provider", choices=("claude", "codex", "off"), required=True)
+    propose.add_argument("--session")
+    propose.add_argument("--json", action="store_true")
+    preview = setups.add_parser("preview")
+    preview.add_argument("project")
+    preview.add_argument("--proposal", type=Path, required=True)
+    preview.add_argument("--json", action="store_true")
+    setup_apply = setups.add_parser("apply")
+    setup_apply.add_argument("project")
+    setup_apply.add_argument("--plan", type=Path, required=True)
+    setup_apply.add_argument("--expected-plan-digest", required=True)
 
 
 COMMANDS = {
@@ -126,11 +143,37 @@ COMMANDS = {
     "graph",
     "records",
     "method",
+    "setup",
 }
 
 
 def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
     from .primitives import FIELDS, validate_record
+
+    if args.command == "setup":
+        from .setup import (
+            MAX_PLAN_BYTES,
+            apply_setup,
+            preview_setup,
+            propose_setup,
+            strict_setup_json,
+        )
+
+        selected = Path(args.project).expanduser().resolve(strict=True)
+        if args.setup_action == "propose":
+            result = propose_setup(store, selected, args.provider, args.session)
+        else:
+            file = args.proposal if args.setup_action == "preview" else args.plan
+            if file.stat().st_size > MAX_PLAN_BYTES:
+                raise ValueError("Setup input exceeds byte bound")
+            value = strict_setup_json(file.read_bytes(), MAX_PLAN_BYTES)
+            result = (
+                preview_setup(selected, value)
+                if args.setup_action == "preview"
+                else apply_setup(selected, value, args.expected_plan_digest)
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result.get("ready") is False else 0
 
     if args.command == "init":
         project = Path(args.project).expanduser().resolve(strict=True)

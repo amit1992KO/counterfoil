@@ -465,3 +465,39 @@ required size, refusal reasons, explicit omissions and carried review limits. It
 no handoff file; packing remains an explicit terminal command with a new output path.
 **Edit method draft** opens the existing six-clause draft editor. Project drafts still
 require local application; running workers retain their launch snapshots.
+
+## Project-local setup service
+
+`astra setup propose PROJECT --provider off|claude|codex --session SESSION --json`
+returns a proposal, exact plan, budget report and receipt without writing project files.
+The selected session must belong to that exact adopted project. The bounded source
+inventory is pinned before generation and checked again afterwards; every admitted input
+remains pinned even when the model omits its citation. Provider `off` is deterministic.
+
+Use `astra setup preview PROJECT --proposal FILE --json` to preview a saved proposal,
+then `astra setup apply PROJECT --plan FILE --expected-plan-digest DIGEST` for a separate
+explicit apply. Plans authorize only managed local setup blocks in the three entry cards
+and optional `.astra/SETUP.md`. Recommendations do not change owner mappings. Apply consumes
+the reviewed after bytes, preserves surrounding bytes, line endings and file modes, and
+checks every source, target, project, manifest and method pin under the project lock.
+
+The private `.astra/state/.setup-apply.json` journal is persisted and directory-synced
+before target writes. Project loading refuses while it exists. Interrupted applications
+recover with the same saved plan and digest; rollback touches only exact journaled after
+bytes and preserves unfamiliar external edits for manual reconciliation. A completed
+no-op reports `applied: false`. Concurrent changing applications have one winner.
+
+Headless generation uses its own fixed native argv, disabled stdin and a 90-second
+deadline. Claude uses restricted safe mode, plan permissions and no tools; Codex uses
+noninteractive read-only isolation with approval prompts disabled and user configuration
+and rules ignored. Custom adapters and Gemini are refused. Stdout and the proposal are
+limited to 1,000,000 bytes; stderr is limited to 80,000 bytes. The supplied setup prompt
+is limited to 120,000 UTF-8 bytes and an over-limit input is refused explicitly.
+Strict JSON rejects duplicate keys, nonstandard numeric constants and unknown proposal
+fields before preview. Native auth and sandbox enforcement remain provider-owned.
+
+Receipts live under the selected external private Astra state directory, with prepared,
+supplied, exited and validated states. They retain metadata rather than raw malformed
+output; only validated proposals are saved. These states do not prove model attention,
+instruction compliance, external delivery or semantic acceptance. Tests exercise local
+fixture executables and native CLI help; no live model execution is implied.
