@@ -107,34 +107,76 @@ def _enum(value: object, enum_type: type[StrEnum], label: str) -> StrEnum:
 
 
 def _canonical_json_object(value: object, label: str) -> dict[str, Any]:
-    if not isinstance(value, dict) or not _is_json_value(value):
+    if not isinstance(value, Mapping):
         raise ValueError(f"{label} must be a JSON object")
     try:
-        encoded = json.dumps(
+        copied = _snapshot_json_value(
             value,
+            active=set(),
+            allow_frozen_sequences=isinstance(value, MappingProxyType),
+        )
+        encoded = json.dumps(
+            copied,
             allow_nan=False,
             ensure_ascii=False,
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
         decoded = json.loads(encoded)
-    except (TypeError, ValueError, UnicodeError) as exc:
+    except (RecursionError, RuntimeError, TypeError, ValueError, UnicodeError) as exc:
         raise ValueError(f"{label} must contain finite JSON values") from exc
     if not isinstance(decoded, dict):  # Defensive: the input check already establishes this.
         raise ValueError(f"{label} must be a JSON object")
     return decoded
 
 
-def _is_json_value(value: object) -> bool:
+def _snapshot_json_value(
+    value: object,
+    *,
+    active: set[int],
+    allow_frozen_sequences: bool,
+) -> Any:
     if value is None or type(value) in {str, bool, int}:
-        return True
+        return value
     if type(value) is float:
-        return math.isfinite(value)
-    if type(value) is list:
-        return all(_is_json_value(item) for item in value)
-    if type(value) is dict:
-        return all(type(key) is str and _is_json_value(item) for key, item in value.items())
-    return False
+        if math.isfinite(value):
+            return value
+        raise ValueError("non-finite number")
+    if isinstance(value, Mapping):
+        identity = id(value)
+        if identity in active:
+            raise ValueError("cyclic mapping")
+        active.add(identity)
+        try:
+            copied: dict[str, Any] = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise ValueError("JSON object keys must be strings")
+                copied[key] = _snapshot_json_value(
+                    item,
+                    active=active,
+                    allow_frozen_sequences=allow_frozen_sequences,
+                )
+            return copied
+        finally:
+            active.remove(identity)
+    if type(value) is list or (allow_frozen_sequences and type(value) is tuple):
+        identity = id(value)
+        if identity in active:
+            raise ValueError("cyclic sequence")
+        active.add(identity)
+        try:
+            return [
+                _snapshot_json_value(
+                    item,
+                    active=active,
+                    allow_frozen_sequences=allow_frozen_sequences,
+                )
+                for item in value
+            ]
+        finally:
+            active.remove(identity)
+    raise ValueError("unsupported JSON value")
 
 
 def _freeze_json(value: Any) -> Any:
@@ -299,6 +341,73 @@ class EntityRegistration:
 
 
 @dataclass(frozen=True)
+class WorkReference:
+    work_ref: str
+
+    def __post_init__(self) -> None:
+        _reference(self.work_ref, "work_ref")
+
+    def as_dict(self) -> dict[str, str]:
+        return {"work_ref": self.work_ref}
+
+    @classmethod
+    def from_dict(cls, value: object) -> Self:
+        data = _object(value, frozenset({"work_ref"}), "WorkReference")
+        return cls(work_ref=_reference(data["work_ref"], "work_ref"))
+
+
+@dataclass(frozen=True)
+class RecordReference:
+    record_ref: str
+
+    def __post_init__(self) -> None:
+        _reference(self.record_ref, "record_ref")
+
+    def as_dict(self) -> dict[str, str]:
+        return {"record_ref": self.record_ref}
+
+    @classmethod
+    def from_dict(cls, value: object) -> Self:
+        data = _object(value, frozenset({"record_ref"}), "RecordReference")
+        return cls(record_ref=_reference(data["record_ref"], "record_ref"))
+
+
+@dataclass(frozen=True)
+class RevisionReference:
+    subject_ref: str
+    revision: int
+
+    def __post_init__(self) -> None:
+        _reference(self.subject_ref, "subject_ref")
+        _nonnegative_integer(self.revision, "revision")
+
+    def as_dict(self) -> dict[str, object]:
+        return {"subject_ref": self.subject_ref, "revision": self.revision}
+
+    @classmethod
+    def from_dict(cls, value: object) -> Self:
+        data = _object(
+            value,
+            frozenset({"subject_ref", "revision"}),
+            "RevisionReference",
+        )
+        return cls(
+            subject_ref=_reference(data["subject_ref"], "subject_ref"),
+            revision=_nonnegative_integer(data["revision"], "revision"),
+        )
+
+
+def _typed_reference_tuple(
+    value: object,
+    expected: type[WorkReference] | type[RecordReference],
+    label: str,
+) -> tuple[WorkReference, ...] | tuple[RecordReference, ...]:
+    if not isinstance(value, tuple) or any(type(item) is not expected for item in value):
+        raise ValueError(f"{label} must be a tuple of {expected.__name__} values")
+    return value
+
+
+@dataclass(frozen=True)
 class MessageEnvelope:
     message_id: str
     retry_key: str
@@ -307,6 +416,14 @@ class MessageEnvelope:
     kind: MessageKind
     payload: Mapping[str, Any] = field(compare=True, repr=True)
     state: MessageState = MessageState.PENDING
+    source_entity_id: str | None = None
+    target_entity_id: str | None = None
+    related_work_refs: tuple[WorkReference, ...] = ()
+    related_record_refs: tuple[RecordReference, ...] = ()
+    source_revision: RevisionReference | None = None
+    expected_target_revision: RevisionReference | None = None
+    response_to_message_id: str | None = None
+    resulting_revision: RevisionReference | None = None
 
     def __post_init__(self) -> None:
         _identifier(self.message_id, "message_id")
@@ -319,6 +436,18 @@ class MessageEnvelope:
             raise ValueError("kind must be a MessageKind")
         if not isinstance(self.state, MessageState):
             raise ValueError("state must be a MessageState")
+        _optional_identifier(self.source_entity_id, "source_entity_id")
+        _optional_identifier(self.target_entity_id, "target_entity_id")
+        _typed_reference_tuple(self.related_work_refs, WorkReference, "related_work_refs")
+        _typed_reference_tuple(self.related_record_refs, RecordReference, "related_record_refs")
+        for label, revision in (
+            ("source_revision", self.source_revision),
+            ("expected_target_revision", self.expected_target_revision),
+            ("resulting_revision", self.resulting_revision),
+        ):
+            if revision is not None and not isinstance(revision, RevisionReference):
+                raise ValueError(f"{label} must be a RevisionReference or null")
+        _optional_identifier(self.response_to_message_id, "response_to_message_id")
         copied = _canonical_json_object(self.payload, "payload")
         object.__setattr__(self, "payload", _freeze_json(copied))
 
@@ -331,7 +460,15 @@ class MessageEnvelope:
         source: RuntimeAddress,
         target: RuntimeAddress,
         kind: MessageKind,
-        payload: dict[str, Any],
+        payload: Mapping[str, Any],
+        source_entity_id: str | None = None,
+        target_entity_id: str | None = None,
+        related_work_refs: tuple[WorkReference, ...] = (),
+        related_record_refs: tuple[RecordReference, ...] = (),
+        source_revision: RevisionReference | None = None,
+        expected_target_revision: RevisionReference | None = None,
+        response_to_message_id: str | None = None,
+        resulting_revision: RevisionReference | None = None,
     ) -> Self:
         return cls(
             message_id=message_id,
@@ -341,6 +478,14 @@ class MessageEnvelope:
             kind=kind,
             payload=payload,
             state=MessageState.PENDING,
+            source_entity_id=source_entity_id,
+            target_entity_id=target_entity_id,
+            related_work_refs=related_work_refs,
+            related_record_refs=related_record_refs,
+            source_revision=source_revision,
+            expected_target_revision=expected_target_revision,
+            response_to_message_id=response_to_message_id,
+            resulting_revision=resulting_revision,
         )
 
     def as_dict(self) -> dict[str, object]:
@@ -352,6 +497,24 @@ class MessageEnvelope:
             "kind": self.kind.value,
             "payload": _thaw_json(self.payload),
             "state": self.state.value,
+            "source_entity_id": self.source_entity_id,
+            "target_entity_id": self.target_entity_id,
+            "related_work_refs": [ref.as_dict() for ref in self.related_work_refs],
+            "related_record_refs": [ref.as_dict() for ref in self.related_record_refs],
+            "source_revision": (
+                self.source_revision.as_dict() if self.source_revision is not None else None
+            ),
+            "expected_target_revision": (
+                self.expected_target_revision.as_dict()
+                if self.expected_target_revision is not None
+                else None
+            ),
+            "response_to_message_id": self.response_to_message_id,
+            "resulting_revision": (
+                self.resulting_revision.as_dict()
+                if self.resulting_revision is not None
+                else None
+            ),
         }
 
     @classmethod
@@ -367,10 +530,22 @@ class MessageEnvelope:
                     "kind",
                     "payload",
                     "state",
+                    "source_entity_id",
+                    "target_entity_id",
+                    "related_work_refs",
+                    "related_record_refs",
+                    "source_revision",
+                    "expected_target_revision",
+                    "response_to_message_id",
+                    "resulting_revision",
                 }
             ),
             "MessageEnvelope",
         )
+        work_refs = data["related_work_refs"]
+        record_refs = data["related_record_refs"]
+        if not isinstance(work_refs, list) or not isinstance(record_refs, list):
+            raise ValueError("MessageEnvelope reference collections must be JSON arrays")
         return cls(
             message_id=_identifier(data["message_id"], "message_id"),
             retry_key=_identifier(data["retry_key"], "retry_key"),
@@ -379,6 +554,28 @@ class MessageEnvelope:
             kind=_enum(data["kind"], MessageKind, "message kind"),  # type: ignore[arg-type]
             payload=_canonical_json_object(data["payload"], "payload"),
             state=_enum(data["state"], MessageState, "message state"),  # type: ignore[arg-type]
+            source_entity_id=_optional_identifier(data["source_entity_id"], "source_entity_id"),
+            target_entity_id=_optional_identifier(data["target_entity_id"], "target_entity_id"),
+            related_work_refs=tuple(WorkReference.from_dict(item) for item in work_refs),
+            related_record_refs=tuple(RecordReference.from_dict(item) for item in record_refs),
+            source_revision=(
+                None
+                if data["source_revision"] is None
+                else RevisionReference.from_dict(data["source_revision"])
+            ),
+            expected_target_revision=(
+                None
+                if data["expected_target_revision"] is None
+                else RevisionReference.from_dict(data["expected_target_revision"])
+            ),
+            response_to_message_id=_optional_identifier(
+                data["response_to_message_id"], "response_to_message_id"
+            ),
+            resulting_revision=(
+                None
+                if data["resulting_revision"] is None
+                else RevisionReference.from_dict(data["resulting_revision"])
+            ),
         )
 
 
@@ -642,11 +839,14 @@ __all__ = [
     "MessageState",
     "ProjectionReceipt",
     "RecordPin",
+    "RecordReference",
     "RecordScope",
     "RegistrationState",
     "RequirementBoundary",
     "RuntimeAddress",
     "SemanticClass",
+    "RevisionReference",
+    "WorkReference",
     "decode_cursor",
     "encode_cursor",
 ]

@@ -1,8 +1,10 @@
 import base64
 import json
 import unittest
-from dataclasses import FrozenInstanceError
+from collections import UserDict
+from dataclasses import FrozenInstanceError, replace
 
+import astra_session
 from astra_session.runtime_contracts import (
     CrossReplicaEnvelope,
     EntityRegistration,
@@ -13,11 +15,14 @@ from astra_session.runtime_contracts import (
     MessageState,
     ProjectionReceipt,
     RecordPin,
+    RecordReference,
     RecordScope,
     RegistrationState,
     RequirementBoundary,
+    RevisionReference,
     RuntimeAddress,
     SemanticClass,
+    WorkReference,
     decode_cursor,
     encode_cursor,
 )
@@ -48,6 +53,106 @@ class RuntimeContractTests(unittest.TestCase):
         del incomplete["target"]["replica_id"]
         with self.assertRaises(ValueError):
             MessageEnvelope.from_dict(incomplete)
+
+    def test_message_round_trip_keeps_typed_identity_and_revision_references(self) -> None:
+        value = MessageEnvelope.new(
+            message_id="msg-2",
+            retry_key="retry-2",
+            source=self.source,
+            target=self.target,
+            source_entity_id="entity-a",
+            target_entity_id="entity-b",
+            kind=MessageKind.COMMAND,
+            payload={"operation": "revise"},
+            related_work_refs=(WorkReference("work-1"),),
+            related_record_refs=(RecordReference("record-1"),),
+            source_revision=RevisionReference("runtime-a", 4),
+            expected_target_revision=RevisionReference("runtime-b", 8),
+            response_to_message_id="msg-1",
+            resulting_revision=RevisionReference("record-1", 9),
+        )
+
+        expected = {
+            "message_id": "msg-2",
+            "retry_key": "retry-2",
+            "source": {
+                "project_id": "project",
+                "replica_id": "replica-a",
+                "runtime_id": "runtime-a",
+            },
+            "target": {
+                "project_id": "project",
+                "replica_id": "replica-b",
+                "runtime_id": "runtime-b",
+            },
+            "source_entity_id": "entity-a",
+            "target_entity_id": "entity-b",
+            "kind": "command",
+            "payload": {"operation": "revise"},
+            "state": "pending",
+            "related_work_refs": [{"work_ref": "work-1"}],
+            "related_record_refs": [{"record_ref": "record-1"}],
+            "source_revision": {"subject_ref": "runtime-a", "revision": 4},
+            "expected_target_revision": {
+                "subject_ref": "runtime-b",
+                "revision": 8,
+            },
+            "response_to_message_id": "msg-1",
+            "resulting_revision": {"subject_ref": "record-1", "revision": 9},
+        }
+        self.assertEqual(value.as_dict(), expected)
+        self.assertEqual(MessageEnvelope.from_dict(expected), value)
+        self.assertNotEqual(value.source_entity_id, value.source.runtime_id)
+        self.assertNotEqual(value.related_work_refs, value.related_record_refs)
+
+    def test_message_reference_fields_are_strict_and_optional(self) -> None:
+        value = MessageEnvelope.new(
+            message_id="msg-1",
+            retry_key="retry-1",
+            source=self.source,
+            target=self.target,
+            kind=MessageKind.EVENT,
+            payload={},
+        )
+        self.assertIsNone(value.source_entity_id)
+        self.assertIsNone(value.target_entity_id)
+        self.assertEqual(value.related_work_refs, ())
+        self.assertEqual(value.related_record_refs, ())
+        self.assertIsNone(value.source_revision)
+        self.assertIsNone(value.expected_target_revision)
+        self.assertIsNone(value.response_to_message_id)
+        self.assertIsNone(value.resulting_revision)
+
+        with self.assertRaises(ValueError):
+            replace(value, source_entity_id="entity id with spaces")
+        with self.assertRaises(ValueError):
+            replace(
+                value,
+                related_work_refs=(RecordReference("record-1"),),  # type: ignore[arg-type]
+            )
+        incomplete = value.as_dict()
+        del incomplete["source_entity_id"]
+        with self.assertRaises(ValueError):
+            MessageEnvelope.from_dict(incomplete)
+
+    def test_message_reference_types_are_exported_and_strict(self) -> None:
+        self.assertIs(astra_session.WorkReference, WorkReference)
+        self.assertIs(astra_session.RecordReference, RecordReference)
+        self.assertIs(astra_session.RevisionReference, RevisionReference)
+        self.assertEqual(
+            WorkReference.from_dict({"work_ref": "file:plan.md#task"}),
+            WorkReference("file:plan.md#task"),
+        )
+        self.assertEqual(
+            RecordReference.from_dict({"record_ref": "record-1"}),
+            RecordReference("record-1"),
+        )
+        self.assertEqual(
+            RevisionReference.from_dict({"subject_ref": "record-1", "revision": 2}),
+            RevisionReference("record-1", 2),
+        )
+        with self.assertRaises(ValueError):
+            RevisionReference.from_dict({"subject_ref": "record-1", "revision": True})
 
     def test_runtime_address_uses_existing_identifier_policy(self) -> None:
         maximum = "a" + "._:-Z09" * 22 + "x" * 5
@@ -122,6 +227,46 @@ class RuntimeContractTests(unittest.TestCase):
         exported = value.as_dict()
         exported["payload"]["z"][1]["enabled"] = False
         self.assertTrue(value.as_dict()["payload"]["z"][1]["enabled"])
+
+    def test_message_accepts_mapping_and_replace_preserves_frozen_payload(self) -> None:
+        payload = UserDict({"items": [{"record_id": "knowledge-1"}]})
+        value = MessageEnvelope.new(
+            message_id="msg-1",
+            retry_key="retry-1",
+            source=self.source,
+            target=self.target,
+            kind=MessageKind.EVENT,
+            payload=payload,
+        )
+        payload["items"][0]["record_id"] = "changed"
+
+        processing = replace(value, state=MessageState.PROCESSING)
+
+        self.assertEqual(
+            processing.as_dict()["payload"],
+            {"items": [{"record_id": "knowledge-1"}]},
+        )
+        self.assertEqual(value.state, MessageState.PENDING)
+        self.assertEqual(processing.state, MessageState.PROCESSING)
+        with self.assertRaises(TypeError):
+            processing.payload["late"] = True  # type: ignore[index]
+
+    def test_message_rejects_cyclic_payloads_as_invalid_json(self) -> None:
+        cyclic_dict: dict[str, object] = {}
+        cyclic_dict["self"] = cyclic_dict
+        cyclic_list: list[object] = []
+        cyclic_list.append(cyclic_list)
+
+        for payload in (cyclic_dict, {"items": cyclic_list}):
+            with self.subTest(payload_type=type(payload)), self.assertRaises(ValueError):
+                MessageEnvelope.new(
+                    message_id="msg-1",
+                    retry_key="retry-1",
+                    source=self.source,
+                    target=self.target,
+                    kind=MessageKind.EVENT,
+                    payload=payload,
+                )
 
     def test_strict_decoders_reject_missing_and_extra_fields(self) -> None:
         address = self.source.as_dict()
