@@ -63,6 +63,7 @@ astra bootstrap my-project --parent /work  # creates and adopts /work/my-project
 cd ~/Projects/my-project
 astra new . --purpose 'first local pass'
 astra context . --json
+astra context . --budget --session SESSION_ID --input-budget-tokens 12000 --json
 ```
 
 `astra bootstrap` exclusively creates one empty directory and refuses a pre-existing file,
@@ -73,6 +74,13 @@ does both bootstrap and fresh-session creation: if adoption succeeds but session
 it retains the adopted directory and names it with the error so it can be recovered. These local
 path checks are designed for a trusted local host, not for isolation from a hostile same-UID
 writer.
+
+`astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json` measures
+the Astra-rendered preflight prompt for that exact session. It uses a fixed UUID-width attachment
+marker so its byte count matches a native launch's attachment field without claiming a real launch
+ID was allocated. The report gives exact UTF-8 prompt bytes and only the heuristic
+`ceil(bytes / 4)` token estimate; it does not claim tokenizer precision, a model context window,
+or that a provider will receive or follow the prompt.
 
 ![Synthetic 0.6.0 bootstrap form; it is not a real project creation](docs/images/tui/11-bootstrap-project.svg)
 

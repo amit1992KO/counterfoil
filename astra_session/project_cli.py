@@ -208,7 +208,7 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
     manifest = load_project(project)
     if args.command == "context":
         if args.budget:
-            from .context_budget import measure_launch_context
+            from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
             from .launch import prompt_for
             from .lifecycle import context_inventory
 
@@ -225,7 +225,7 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
                 raise ValueError("Session belongs to a different project")
             report = measure_launch_context(
                 session,
-                prompt_for(session),
+                prompt_for(session, PREFLIGHT_ATTACHMENT_ID),
                 context_inventory(project),
                 allocated_input_tokens=args.input_budget_tokens,
             )

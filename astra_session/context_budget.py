@@ -14,6 +14,7 @@ EXCLUDED_SURFACES = (
     "later repository reads",
     "output reserve",
 )
+PREFLIGHT_ATTACHMENT_ID = "00000000-0000-0000-0000-000000000000"
 _CAPABILITY_STATES = (
     "available",
     "selected",
@@ -49,11 +50,7 @@ def source_transport(path: Path, manifest: dict) -> str:
             return "not-available"
     else:
         normalized = path.as_posix()
-    if normalized in {"AGENTS.md", "CLAUDE.md", "GEMINI.md"} or Path(normalized).name in {
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-    }:
+    if normalized in {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}:
         return "provider-discovery"
     if normalized in {
         ".astra/project.json",

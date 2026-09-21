@@ -17,6 +17,7 @@ class ContextBudgetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.project = Path("/workspace/project")
         self.manifest = {
+            "project": str(self.project),
             "project_id": "project-123",
             "method_file": ".astra/method.json",
             "guide_file": ".astra/METHOD.md",
@@ -98,6 +99,17 @@ class ContextBudgetTests(unittest.TestCase):
         )
         self.assertEqual(
             source_transport(self.project / "other.md", self.manifest), "not-available"
+        )
+
+    def test_nested_provider_card_names_are_embedded_declared_context(self) -> None:
+        manifest = {
+            **self.manifest,
+            "project": str(self.project),
+            "context": ["nested/AGENTS.md"],
+        }
+
+        self.assertEqual(
+            source_transport(self.project / "nested/AGENTS.md", manifest), "embedded"
         )
 
     def test_measurement_reports_only_astra_owned_prompt_and_unknown_surfaces(self) -> None:

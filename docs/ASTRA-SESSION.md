@@ -37,6 +37,7 @@ astra new PROJECT --purpose 'optional local note'
 astra bootstrap NAME
 astra bootstrap NAME --parent /exact/parent
 astra context PROJECT --json
+astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json
 ```
 
 `astra new [PROJECT]` requires an existing adopted project (default `.`) and always creates a
@@ -48,12 +49,30 @@ explicit parent. It creates no session or provider. Enter the result with `astra
 `astra context PROJECT --json` is a read-only inventory of the project inputs Astra has prepared
 for a later local/provider path: root `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` cards; the
 manifest, method, guide, and declared context files. Each source reports its absolute path,
-role, declared-context status, availability, SHA-256 digest, and nanosecond modification time.
+role, declared-context status, availability, SHA-256 digest, nanosecond modification time, and
+UTF-8 `size_bytes`. Source transport is explicit: root entry cards are `provider-discovery`, the
+manifest and method are `represented`, the guide and declared context are `embedded`, and anything
+outside those admitted surfaces is `not-available`. These rows are not an additive prompt total.
 Missing entry cards remain `unavailable`; symlinks, non-regular files, and a file changed while
 being read are `refused` without a digest. Plain `astra context` keeps its established
 project-context JSON output.
 The inventory rechecks the project manifest and context digest after collection. If they changed,
 it reports an error requiring refresh instead of returning sources with mismatched metadata.
+
+`astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json` requires
+that exact saved session (or `ASTRA_SESSION_ID`) and refuses a project path or project-ID mismatch.
+It renders the same `prompt_for()` text as launch with a fixed UUID-width attachment marker. That
+marker represents the byte width of a future native launch ID; it is not a reserved launch ID and
+does not create a provider session. The report's `utf8_bytes` is exact for that Astra prompt and
+its token value is only `ceil(bytes / 4)`. An optional allocation yields `within-estimate` or
+`exceeds-estimate`, never a claim that the full provider context fits.
+
+The report excludes provider system instructions, tool schemas/results, skill catalogs and
+bodies, conversation history, later repository reads, and output reserve. Those provider-owned
+surfaces remain unknown to Astra. Native launch snapshots retain the complete `context_budget`
+report and `context_budget_digest`; their launch receipts retain the same digest and
+`context_budget_status`. These fields prove what Astra prepared, not provider attention,
+acknowledgment, or compliance.
 
 Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
 launch receipt recorded those bytes/instructions as passed to a native provider. Observed means

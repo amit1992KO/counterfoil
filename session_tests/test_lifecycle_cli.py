@@ -283,6 +283,17 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(report["session"]["id"], matching["id"])
         self.assertEqual(report["prompt"]["allocation_status"], "within-estimate")
         self.assertNotIn("model_window", report)
+        from astra_session.launch import prompt_for
+
+        preflight_marker = "00000000-0000-0000-0000-000000000000"
+        session = store.for_launch(matching["id"])
+        self.assertEqual(
+            report["prompt"]["utf8_bytes"],
+            len(prompt_for(session, preflight_marker).encode("utf-8")),
+        )
+        self.assertNotEqual(
+            report["prompt"]["utf8_bytes"], len(prompt_for(session).encode("utf-8"))
+        )
 
     def test_context_inventory_refuses_method_update_between_metadata_and_sources(self) -> None:
         import astra_session.lifecycle as lifecycle
