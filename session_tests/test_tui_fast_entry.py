@@ -18,7 +18,7 @@ from astra_session.context_budget import PREFLIGHT_ATTACHMENT_ID
 from astra_session.launch import prompt_for
 from astra_session.lifecycle import new_project_session
 from astra_session.primitives import PrimitiveStore
-from astra_session.project import initialize, revise_method
+from astra_session.project import initialize, load_project, revise_method
 from astra_session.setup import SETUP_START
 from astra_session.store import Store
 from astra_session.tui import AstraTui
@@ -197,6 +197,91 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"astra setup apply {shlex.quote(str(self.project))}", detail)
             self.assertIn(f"--plan {shlex.quote(str(app.setup_plan_path))}", detail)
             self.assertIn(f"--expected-plan-digest {plan['plan_digest']}", detail)
+
+    async def test_pending_apply_recovery_reopens_without_loading_project(self) -> None:
+        # A persisted apply journal must not hide the same-session recovery plan.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            plan = app.setup_plan
+            await pilot.press("a")
+            app.query_one("#setup-confirm", Input).value = plan["plan_digest"][:12]
+            with patch(
+                "astra_session.setup._sync_directory", side_effect=OSError("sync failed")
+            ):
+                await pilot.press("enter")
+                await app.workers.wait_for_complete()
+            journal = self.project / ".astra/state/.setup-apply.json"
+            self.assertTrue(journal.is_file())
+            with self.assertRaisesRegex(ValueError, "setup"):
+                load_project(self.project)
+            saved_path = app.setup_plan_path
+            await pilot.press("escape", "escape", "ctrl+s")
+            self.assertEqual(app.view, "setup")
+            self.assertEqual(app.setup_plan, plan)
+            self.assertEqual(app.setup_plan_path, saved_path)
+            await pilot.press("enter")
+            detail = str(app.query_one("#setup-detail").render())
+            self.assertIn(f"--plan {shlex.quote(str(saved_path))}", detail)
+            self.assertIn(f"--expected-plan-digest {plan['plan_digest']}", detail)
+            await pilot.press("a")
+            app.query_one("#setup-confirm", Input).value = plan["plan_digest"][:12]
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            self.assertFalse(journal.exists())
+            self.assertIn(SETUP_START, (self.project / "AGENTS.md").read_text())
+
+    async def test_retained_setup_refuses_rebound_saved_session(self) -> None:
+        # Reopening a retained plan cannot bypass its saved session project identity.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.press("escape")
+            self.store.update(app.session_id, lambda value: value.update(project_id="rebound"))
+            await pilot.press("ctrl+s")
+            self.assertEqual(app.view, "home")
+            self.assertIn("Setup unavailable", str(app.query_one("#home-notice").render()))
+
+    async def test_generated_plan_refreshes_visible_budget_and_retains_it_on_reopen(
+        self,
+    ) -> None:
+        # Generation uses a newer source snapshot than opening; both UI surfaces must match it.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s")
+            initial = str(app.query_one("#setup-ledger").render())
+            session = self.store.for_launch(app.session_id)
+            revised = dict(session["method"], WS00="Review the full local context. " * 20)
+            revise_method(self.project, 1, revised, "Exercise a newer generation snapshot")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            budget = app.setup_budget["prompt"]
+            ledger = str(app.query_one("#setup-ledger").render())
+            self.assertNotEqual(ledger, initial)
+            self.assertIn(f"{budget['utf8_bytes']} bytes", ledger)
+            self.assertIn(f"{budget['token_estimate']['value']} heuristic tokens", ledger)
+            self.assertEqual(app.setup_plan["method"]["revision"], 2)
+            revise_method(
+                self.project, 2, dict(revised, WS00="Another later context"), "After preview"
+            )
+            await pilot.press("escape", "ctrl+s")
+            self.assertEqual(str(app.query_one("#setup-ledger").render()), ledger)
+            self.assertEqual(app.setup_plan["method"]["revision"], 2)
+
+    async def test_cancel_setup_confirmation_restores_visible_scroll_focus(self) -> None:
+        # Escape must leave keyboard scrolling on visible details in a narrow drilldown.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.press("enter", "a", "escape")
+            self.assertEqual(app.focused.id, "setup-scroll")
+            self.assertTrue(app.focused.is_on_screen)
+            await pilot.press("pagedown")
+            self.assertGreater(app.query_one("#setup-scroll", VerticalScroll).scroll_y, 0)
+            self.assertNotIn(SETUP_START, (self.project / "AGENTS.md").read_text())
 
     async def test_setup_target_diff_and_pending_apply_block_navigation(self) -> None:
         # Catches applying the wrong session or hiding a transaction in progress.

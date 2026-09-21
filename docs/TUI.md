@@ -117,6 +117,11 @@ unknown external bytes and refuses to overwrite them. A saved recovery copy can 
 the TUI exits. Preview-only plans remain in memory until an apply confirmation. If saving the
 private recovery copy fails, apply does not begin and the plan remains in memory; resolve the
 storage error and confirm again before closing the app. Recovery storage rejects symlinks.
+Reopening setup for the same saved session retains its plan, snapshot budget and recovery
+command even while a pending journal blocks project loading. This view does not refresh or
+revalidate the plan; retrying apply still checks the shared service's exact pins. Generation
+replaces the plan and visible budget together. Cancelling confirmation restores detail focus
+so compact-screen scrolling remains usable.
 
 ![Synthetic provider-off setup diff; no provider or apply action](images/tui/13-headless-setup.svg)
 

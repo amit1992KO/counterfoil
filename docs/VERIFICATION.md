@@ -5,16 +5,19 @@
 Task 4 first observed five failing Textual interaction tests for absent setup routes and budget
 presentation. Follow-up regressions observed navigation away during apply and a private plan
 directory symlink escape before their fixes. The final local checkout passes Ruff formatting
-and linting across 62 Python files, **60 reference-kernel tests** and **289 session/application
+and linting across 62 Python files, **60 reference-kernel tests** and **293 session/application
 tests**. The latter includes exact prompt byte/heuristic and transport checks, proposal schema,
 captured source pins, fixed native runner boundaries, stale/concurrent/crash recovery and the
-13 fast-entry/TUI tests. Native runner tests use fixture executables; this is not live model proof.
+17 fast-entry/TUI tests. Native runner tests use fixture executables; this is not live model proof.
 
 TUI checks exercise `/context` and provider summaries, explicit unknown capability/window state,
 opening `/setup` without writes/provider calls, provider-off preview, scrollable diffs,
 asynchronous generation, session-bound late results, separate digest confirmation, private
 recovery-copy admission, retained exact CLI recovery commands and held navigation during apply.
 The interaction cases cover 60×20, 80×24 and wide layouts.
+Review regressions additionally cover reopening a retained recovery plan while its real pending
+journal blocks project loading, refusing a rebound saved session, synchronizing the visible
+ledger with generation's snapshot and restoring visible compact detail focus after cancellation.
 
 The six current `08`–`13` SVGs are deterministic temporary-project captures. New
 `12-context-budget.svg` and `13-headless-setup.svg` were rendered to PNG and visually inspected

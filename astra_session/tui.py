@@ -715,8 +715,20 @@ class AstraTui(App[None]):
                     raise ValueError("Open an exact project session first")
                 self.session_id = choice.id
                 self.coordination_id = None
-            budget = self._current_budget()
-            if self.setup_session_id != self.session_id:
+            if self.setup_session_id == self.session_id and self.setup_plan is not None:
+                # A pending apply journal intentionally blocks project loading. Retained
+                # recovery uses only saved session identity; apply still checks every pin.
+                session = self.store.read(self.session_id)
+                if (
+                    session["project"] != self.setup_plan["project"]
+                    or session.get("project_id") != self.setup_plan["project_id"]
+                    or self.setup_budget is None
+                    or self.setup_budget["session"]["id"] != self.session_id
+                ):
+                    raise ValueError("Retained setup belongs to a different session project")
+                budget = self.setup_budget
+            else:
+                budget = self._current_budget()
                 self.setup_plan = None
                 self.setup_plan_path = None
                 self.setup_error = ""
@@ -725,6 +737,7 @@ class AstraTui(App[None]):
             self.setup_budget = budget
             self.query_one("#setup-scope", Static).update(
                 f"{Path(budget['session']['project']).name} · session {self.session_id[-6:]}"
+                + (" · retained plan" if self.setup_plan else "")
             )
             self.query_one("#setup-ledger", Static).update(self._budget_ledger(budget))
             self.query_one("#setup-confirm").add_class("hidden")
@@ -802,6 +815,9 @@ class AstraTui(App[None]):
                 return
             self.setup_plan = result["plan"]
             self.setup_budget = result["budget"]
+            self.query_one("#setup-ledger", Static).update(
+                self._budget_ledger(self.setup_budget)
+            )
             self.setup_provider = provider
             self.query_one("#setup-scope", Static).update(
                 f"{project.name} · provider {provider} · proposal only"
@@ -1521,7 +1537,9 @@ class AstraTui(App[None]):
             confirmation = self.query_one("#setup-confirm", Input)
             if not confirmation.has_class("hidden"):
                 confirmation.add_class("hidden")
-                self.query_one("#setup-list").focus()
+                self.query_one(
+                    "#setup-scroll" if self.setup_detail_open else "#setup-list"
+                ).focus()
             elif self.setup_detail_open:
                 self.setup_detail_open = False
                 self._set_setup_layout()

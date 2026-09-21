@@ -1,6 +1,6 @@
 # Project adoption and declared owners
 
-Astra 0.6.0 shares an executable while each project owns its identity, method and data.
+Astra 0.7.0 shares an executable while each project owns its identity, method and data.
 For a new project with no external owners, `astra init .` provisions missing primitives
 in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or
 supported package root; explicit `init PATH` adopts that exact directory. Nested Git and
