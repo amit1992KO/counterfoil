@@ -196,50 +196,75 @@ class Store:
         if self.root.is_relative_to(project):
             raise ValueError("Astra state must be outside the project; select --state-dir")
         created_at = now()
-        self.root.joinpath("sessions").mkdir(parents=True, exist_ok=True, mode=0o700)
-        for _ in range(32):
-            session_id = datetime.now(UTC).strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
-            folder = self.directory(session_id)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root_fd = os.open(self.root, directory_flags)
+        try:
             try:
-                folder.mkdir(mode=0o700)
+                os.mkdir("sessions", 0o700, dir_fd=root_fd)
             except FileExistsError:
-                continue
-            value = {
-                "id": session_id,
-                "project": str(project),
-                "purpose": purpose[:4000],
-                "work_ref": None,
-                "lane_ref": None,
-                "worker_ref": None,
-                "created_at": created_at,
-                "method_revision": 1,
-                "method": dict(DEFAULT_METHOD),
-                "sources": sources or [],
-                "revisions": [
-                    {
-                        "revision": 1,
-                        "at": created_at,
-                        "reason": "Session created",
-                        "method": dict(DEFAULT_METHOD),
-                    }
-                ],
-                "launches": [],
-                "source_versions": {},
-                "source_changes": [],
-            }
-            if project_bound:
-                from .project import project_context
+                pass
+            try:
+                sessions_fd = os.open("sessions", directory_flags, dir_fd=root_fd)
+            except OSError as exc:
+                raise ValueError(
+                    "Astra state sessions directory is unavailable or unsafe"
+                ) from exc
+            try:
+                for _ in range(32):
+                    session_id = datetime.now(UTC).strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
+                    try:
+                        os.mkdir(session_id, 0o700, dir_fd=sessions_fd)
+                    except FileExistsError:
+                        continue
+                    folder_fd = os.open(session_id, directory_flags, dir_fd=sessions_fd)
+                    try:
+                        value = {
+                            "id": session_id,
+                            "project": str(project),
+                            "purpose": purpose[:4000],
+                            "work_ref": None,
+                            "lane_ref": None,
+                            "worker_ref": None,
+                            "created_at": created_at,
+                            "method_revision": 1,
+                            "method": dict(DEFAULT_METHOD),
+                            "sources": sources or [],
+                            "revisions": [
+                                {
+                                    "revision": 1,
+                                    "at": created_at,
+                                    "reason": "Session created",
+                                    "method": dict(DEFAULT_METHOD),
+                                }
+                            ],
+                            "launches": [],
+                            "source_versions": {},
+                            "source_changes": [],
+                        }
+                        if project_bound:
+                            from .project import project_context
 
-                value.update(project_context(project))
-                value["revisions"] = []
-            path = folder / "session.json"
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(value, handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            return value
+                            value.update(project_context(project))
+                            value["revisions"] = []
+                        fd = os.open(
+                            "session.json",
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                            0o600,
+                            dir_fd=folder_fd,
+                        )
+                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                            json.dump(value, handle, ensure_ascii=False, indent=2)
+                            handle.write("\n")
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        return value
+                    finally:
+                        os.close(folder_fd)
+            finally:
+                os.close(sessions_fd)
+        finally:
+            os.close(root_fd)
         raise RuntimeError(
             "Unable to allocate a unique session ID; existing sessions preserved"
         )

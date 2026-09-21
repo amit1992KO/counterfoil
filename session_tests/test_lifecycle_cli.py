@@ -143,6 +143,32 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertTrue((target / ".astra/project.json").is_file())
         self.assertEqual(results[0]["project"], str(target))
 
+    def test_bootstrap_refuses_a_target_replaced_before_initialization(self) -> None:
+        import astra_session.lifecycle as lifecycle
+
+        parent = self.root / "parent"
+        parent.mkdir()
+        target = parent / "replaced"
+        moved = parent / "original-directory"
+        outside = self.root / "outside"
+        outside.mkdir()
+        real_initialize = lifecycle.initialize
+
+        def replace_before_initialize(
+            path: Path, owners: Path | None = None, **kwargs: object
+        ) -> dict:
+            path.rename(moved)
+            path.symlink_to(outside, target_is_directory=True)
+            return real_initialize(path, owners, **kwargs)
+
+        with patch.object(lifecycle, "initialize", side_effect=replace_before_initialize):
+            with self.assertRaisesRegex(ValueError, "changed|identity"):
+                lifecycle.bootstrap_project("replaced", parent)
+
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(list(moved.iterdir()), [])
+
     def test_context_json_inventories_exact_read_only_sources(self) -> None:
         configured = self.root / "context-project"
         configured.mkdir()
@@ -211,6 +237,31 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertIsNone(source["modified_at"])
         self.assertTrue(source["declared_context"])
 
+    def test_context_source_keeps_one_descriptor_when_path_is_swapped_during_read(self) -> None:
+        from astra_session.lifecycle import _source
+
+        source_path = self.root / "source.md"
+        source_path.write_text("original evidence\n")
+        target = self.root / "external.md"
+        target.write_text("external evidence\n")
+        expected_digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
+        expected_mtime = source_path.stat().st_mtime_ns
+        real_read_bytes = Path.read_bytes
+
+        def swap_then_read(path: Path) -> bytes:
+            if path == source_path:
+                path.unlink()
+                path.symlink_to(target)
+            return real_read_bytes(path)
+
+        with patch.object(Path, "read_bytes", swap_then_read):
+            source = _source(source_path, "declared context", declared_context=True)
+
+        self.assertEqual(source["availability"], "available")
+        self.assertEqual(source["digest"], expected_digest)
+        self.assertEqual(source["modified_at"], expected_mtime)
+        self.assertTrue(source_path.is_file())
+
     def test_store_retries_a_session_id_collision_without_replacing_existing_bytes(
         self,
     ) -> None:
@@ -225,6 +276,17 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertNotEqual(created["id"], existing["id"])
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(Store(self.state).read(created["id"])["purpose"], "second")
+
+    def test_store_refuses_a_symlinked_sessions_root_without_writing_through_it(self) -> None:
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.state.mkdir()
+        (self.state / "sessions").symlink_to(outside, target_is_directory=True)
+
+        with self.assertRaisesRegex((ValueError, OSError), "sessions"):
+            Store(self.state).create(self.project, "must not escape")
+
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 if __name__ == "__main__":

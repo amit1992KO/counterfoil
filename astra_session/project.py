@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import uuid
@@ -138,6 +139,14 @@ def safe_path(project: Path, relative: str) -> Path:
     if not path.resolve().is_relative_to(project):
         raise ValueError("Project path escape refused")
     return path
+
+
+def directory_identity(path: Path) -> tuple[int, int]:
+    """Return a non-symlink directory identity for an exact-path operation."""
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise ValueError("Expected an exact directory, not a symlink or non-directory")
+    return metadata.st_dev, metadata.st_ino
 
 
 def discover_project(start: Path) -> Path | None:
@@ -358,8 +367,15 @@ def finish_adoption(project: Path, journal: dict) -> dict:
     return manifest
 
 
-def initialize(project: Path, owners: Path | None = None) -> dict:
+def initialize(
+    project: Path,
+    owners: Path | None = None,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> dict:
     project = project.expanduser().resolve(strict=True)
+    if expected_identity is not None and directory_identity(project) != expected_identity:
+        raise ValueError("Project directory identity changed before initialization")
     if not project.is_dir() or project in {Path.home().resolve(), Path(project.anchor)}:
         raise ValueError("Choose a project directory, not your home or filesystem root")
     supplied = read_config(project, owners) if owners is not None else None
@@ -377,6 +393,8 @@ def initialize(project: Path, owners: Path | None = None) -> dict:
                 "Existing legacy database requires explicit read-only owner bindings"
             )
     with project_lock(project):
+        if expected_identity is not None and directory_identity(project) != expected_identity:
+            raise ValueError("Project directory identity changed before initialization")
         state = safe_path(project, ".astra/state")
         if state.exists() and not state.is_dir():
             raise ValueError(".astra/state must be a directory; existing file left unchanged")

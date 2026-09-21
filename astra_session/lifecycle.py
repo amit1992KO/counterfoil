@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .project import ENTRY_FILES, MANIFEST, initialize, load_project, project_context, safe_path
+from .project import (
+    ENTRY_FILES,
+    MANIFEST,
+    directory_identity,
+    initialize,
+    load_project,
+    project_context,
+    safe_path,
+)
 
 if TYPE_CHECKING:
     from .store import Store
@@ -42,38 +52,32 @@ def bootstrap_project(name: str, parent: Path | None = None) -> dict:
     resolved = destination.resolve(strict=True)
     if resolved != destination or not destination.is_dir():
         raise ValueError(f"Bootstrap destination is not the created directory: {destination}")
-    manifest = initialize(destination)
+    manifest = initialize(destination, expected_identity=directory_identity(destination))
     return {"project": str(destination), "manifest": manifest}
 
 
 def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
     """Describe one locally readable source without changing it."""
-    if path.is_symlink():
-        return {
-            "path": str(path),
-            "role": role,
-            "availability": "refused",
-            "digest": None,
-            "modified_at": None,
-            "declared_context": declared_context,
-        }
-    if not path.is_file():
-        return {
-            "path": str(path),
-            "role": role,
-            "availability": "unavailable",
-            "digest": None,
-            "modified_at": None,
-            "declared_context": declared_context,
-        }
-    data = path.read_bytes()
+    base = {"path": str(path), "role": role, "declared_context": declared_context}
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return {**base, "availability": "unavailable", "digest": None, "modified_at": None}
+    except OSError:
+        return {**base, "availability": "refused", "digest": None, "modified_at": None}
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            return {**base, "availability": "refused", "digest": None, "modified_at": None}
+        data = b"".join(iter(lambda: os.read(fd, 65_536), b""))
+    finally:
+        os.close(fd)
     return {
-        "path": str(path),
-        "role": role,
+        **base,
         "availability": "available",
         "digest": hashlib.sha256(data).hexdigest(),
-        "modified_at": path.stat().st_mtime_ns,
-        "declared_context": declared_context,
+        "modified_at": metadata.st_mtime_ns,
     }
 
 
