@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Input, OptionList
 
 from astra_session.lifecycle import new_project_session
+from astra_session.primitives import PrimitiveStore
 from astra_session.project import initialize, revise_method
 from astra_session.store import Store
 from astra_session.tui import AstraTui
@@ -195,6 +198,43 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             notice = str(app.query_one("#bootstrap-notice").render())
             self.assertIn("Project created at", notice)
             self.assertIn("state must be outside the project", notice)
+
+    async def test_bootstrap_database_failure_retains_target_and_usable_recovery_form(
+        self,
+    ) -> None:
+        target = self.root / "retained project"
+        app = AstraTui(self.store)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("b")
+            app.query_one("#bootstrap-parent", Input).value = str(self.root)
+            name = app.query_one("#bootstrap-name", Input)
+            name.value = target.name
+            with patch.object(
+                PrimitiveStore, "initialize", side_effect=sqlite3.OperationalError("disk full")
+            ):
+                try:
+                    app._bootstrap()
+                except sqlite3.Error as exc:
+                    self.fail(f"Adoption database failure escaped the bootstrap form: {exc}")
+            self.assertEqual(app.view, "bootstrap")
+            self.assertIsNone(app.session_id)
+            self.assertEqual(self.store.sessions(), [])
+            self.assertTrue((target / ".astra/.adoption.json").is_file())
+            notice = str(app.query_one("#bootstrap-notice").render())
+            self.assertIn(str(target), notice)
+            self.assertIn("retained", notice)
+            self.assertIn("disk full", notice)
+            self.assertIn(f"astra init {shlex.quote(str(target))}", notice)
+            initialize(target)
+            self.assertFalse((target / ".astra/.adoption.json").exists())
+            self.assertTrue((target / ".astra/project.json").is_file())
+            name.value = "another-project"
+            name.focus()
+            await pilot.press("enter")
+            self.assertEqual(app.view, "home")
+            self.assertEqual(
+                self.store.read(app.session_id)["project"], str(self.root / "another-project")
+            )
 
 
 if __name__ == "__main__":

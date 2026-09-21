@@ -7,6 +7,8 @@ store, assessment, review, handoff, and native launch functions as the CLI.
 from __future__ import annotations
 
 import asyncio
+import shlex
+import sqlite3
 from pathlib import Path
 from textwrap import shorten
 
@@ -23,7 +25,12 @@ from . import assessment
 from .guide import GuideAnswer, ask_guide
 from .handoff import preview_handoff
 from .launch import launch
-from .lifecycle import bootstrap_project, context_inventory, new_project_session
+from .lifecycle import (
+    bootstrap_destination,
+    bootstrap_project,
+    context_inventory,
+    new_project_session,
+)
 from .project import load_project
 from .review_cli import selected_sources
 from .store import Store
@@ -496,11 +503,13 @@ class AstraTui(App[None]):
 
     def _bootstrap(self) -> None:
         project: Path | None = None
+        destination: Path | None = None
         try:
             name = self.query_one("#bootstrap-name", Input).value.strip()
             parent = self.query_one("#bootstrap-parent", Input).value.strip()
             if not parent:
                 raise ValueError("Enter a parent directory")
+            destination = bootstrap_destination(name, Path(parent))
             result = bootstrap_project(name, Path(parent))
             project = Path(result["project"])
             session = new_project_session(self.store, project)
@@ -509,12 +518,18 @@ class AstraTui(App[None]):
             self.session_id = session["id"]
             self.coordination_id = None
             self._open_home(fresh=True)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self._notice(
-                f"Project created at {project}; cannot open fresh session: {exc}"
-                if project is not None
-                else f"Cannot bootstrap project: {exc}"
-            )
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            if project is not None:
+                notice = f"Project created at {project}; cannot open fresh session: {exc}"
+            elif isinstance(exc, sqlite3.Error) and destination is not None:
+                notice = (
+                    f"Bootstrap target retained at {destination}; adoption failed: {exc}. "
+                    "After resolving the database error, recover with "
+                    f"astra init {shlex.quote(str(destination))}"
+                )
+            else:
+                notice = f"Cannot bootstrap project: {exc}"
+            self._notice(notice)
 
     def _open_home(self, *, fresh: bool = False) -> None:
         if self.session_id is None:

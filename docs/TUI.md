@@ -22,6 +22,8 @@ Fresh entry prepares the current project context without calling the AI guide or
 Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
 
 If adoption succeeds but session creation fails, the form names the created project and the session error. The adopted directory is retained for recovery.
+If a database error interrupts adoption, the form names the retained target and shows an exact
+`astra init PATH` recovery command to use after resolving the database error.
 
 ![Synthetic 0.6.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
 
@@ -66,6 +68,7 @@ The work list, selected assignment, method pin, assessment, and next guide conte
 Use `/context` or **Project context** in the action palette. The source list uses the shared context inventory service and shows project entry cards, method/guide/manifest sources, and declared context. Search matches source paths, roles, and availability. **Tab** moves between search and list; **Enter** opens the selected detail. At 60×20 and 80×24, detail replaces the list; at 100 columns or wider they appear side by side. **Esc** returns to sources, then home.
 
 Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
+A project context change during collection refuses the inventory; refresh to collect it again.
 
 ![Synthetic 0.6.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
 

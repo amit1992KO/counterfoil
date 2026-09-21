@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from astra_session.cli import main
-from astra_session.project import initialize
+from astra_session.project import initialize, project_context, revise_method
 from astra_session.store import Store
 
 
@@ -221,6 +221,43 @@ class LifecycleCliTests(unittest.TestCase):
         )
         self.assertIn(str(self.project / ".astra/project.json"), by_path)
         self.assertIn(str(self.project / ".astra/METHOD.md"), by_path)
+
+    def test_context_inventory_refuses_method_update_between_metadata_and_sources(self) -> None:
+        import astra_session.lifecycle as lifecycle
+
+        before = project_context(self.project)
+        method_path = self.project / ".astra/method.json"
+        before_bytes = method_path.read_bytes()
+        updated = False
+
+        def revise_after_metadata(project: Path) -> dict:
+            nonlocal updated
+            current = project_context(project)
+            if not updated:
+                revise_method(
+                    project,
+                    1,
+                    dict(current["method"], WS00="Inspect the new dated source."),
+                    "Concurrent update during inventory",
+                )
+                updated = True
+            return current
+
+        with patch.object(lifecycle, "project_context", side_effect=revise_after_metadata):
+            with self.assertRaisesRegex(ValueError, "changed.*reload|changed.*refresh"):
+                lifecycle.context_inventory(self.project)
+
+        self.assertTrue(updated)
+        self.assertNotEqual(method_path.read_bytes(), before_bytes)
+        inventory = lifecycle.context_inventory(self.project)
+        self.assertEqual(inventory["method_revision"], 2)
+        self.assertNotEqual(inventory["method_digest"], before["method_digest"])
+        method_source = next(
+            source for source in inventory["sources"] if source["path"] == str(method_path)
+        )
+        self.assertEqual(
+            method_source["digest"], hashlib.sha256(method_path.read_bytes()).hexdigest()
+        )
 
     def test_context_source_refuses_a_symlink_without_hashing_its_target(self) -> None:
         from astra_session.lifecycle import _source

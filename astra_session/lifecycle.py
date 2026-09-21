@@ -117,6 +117,11 @@ def context_inventory(project: Path) -> dict:
             for relative in declared
         ],
     ]
+    if (
+        load_project(project) != manifest
+        or project_context(project)["method_digest"] != current["method_digest"]
+    ):
+        raise ValueError("Project context changed during inventory; refresh and retry")
     return {
         "project": str(project),
         "project_id": manifest["project_id"],

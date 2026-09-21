@@ -39,14 +39,17 @@ returns `{project,manifest}` and starts neither a session nor a provider. The te
 flow separately calls `new_project_session`; if that second operation fails, it retains and names
 the successfully adopted project. This is a trusted-local-host safety boundary, not filesystem
 isolation against a hostile same-UID writer after the in-lock identity check.
+The terminal also catches adoption database errors, names the retained target, and supplies an
+exact `astra init PATH` recovery command while leaving the form usable.
 
 `lifecycle.context_inventory(project)` is read-only and returns
 `{project,project_id,manifest,method_revision,method_digest,declared_context_status,
 prepared_status:"prepared",observed_status:"not observed",sources,limits}`. A source row is
 `{path,role,declared_context,availability,digest,modified_at}`. `availability` is `available`,
 `unavailable`, or `refused`; source reads use one no-follow file descriptor and refuse a changed,
-symlinked, or non-regular source. Its prepared inputs do not prove that a provider received,
-acknowledged, or complied with them. `astra new [PROJECT] [--purpose TEXT]`,
+symlinked, or non-regular source. After collection, the manifest and context digest are rechecked;
+a change refuses the inventory with a refresh error. Its prepared inputs do not prove that a
+provider received, acknowledged, or complied with them. `astra new [PROJECT] [--purpose TEXT]`,
 `astra bootstrap NAME [--parent PATH]`, and `astra context PROJECT --json` expose these services;
 the existing no-argument `astra context` remains the project-context JSON route.
 

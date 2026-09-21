@@ -52,6 +52,8 @@ role, declared-context status, availability, SHA-256 digest, and nanosecond modi
 Missing entry cards remain `unavailable`; symlinks, non-regular files, and a file changed while
 being read are `refused` without a digest. Plain `astra context` keeps its established
 project-context JSON output.
+The inventory rechecks the project manifest and context digest after collection. If they changed,
+it reports an error requiring refresh instead of returning sources with mismatched metadata.
 
 Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
 launch receipt recorded those bytes/instructions as passed to a native provider. Observed means
@@ -64,6 +66,8 @@ session; on home **Ctrl+N** and `/new` use the active project; **b** opens the b
 and `/context` opens the prepared-source inventory. Literal `n` remains input text. The bootstrap
 form creates/adopts first and then creates its fresh session. If the second step fails, it reports
 the retained adopted project and session error so the operator can recover with `astra new PATH`.
+If adoption encounters a database error, the form retains the target and shows its exact
+`astra init PATH` recovery command for use after resolving the database error.
 
 Bootstrap refuses a destination that already exists, including a file, directory, or symlink, and
 checks the created directory identity again before adoption. Session creation uses exclusive
