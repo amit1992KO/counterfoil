@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .context_budget import source_transport
 from .project import (
     ENTRY_FILES,
     MANIFEST,
@@ -58,7 +59,12 @@ def bootstrap_project(name: str, parent: Path | None = None) -> dict:
 
 def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
     """Describe one locally readable source without changing it."""
-    base = {"path": str(path), "role": role, "declared_context": declared_context}
+    base = {
+        "path": str(path),
+        "role": role,
+        "declared_context": declared_context,
+        "size_bytes": None,
+    }
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
@@ -93,6 +99,7 @@ def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
         "availability": "available",
         "digest": hashlib.sha256(data).hexdigest(),
         "modified_at": metadata.st_mtime_ns,
+        "size_bytes": metadata.st_size,
     }
 
 
@@ -122,6 +129,11 @@ def context_inventory(project: Path) -> dict:
         or project_context(project)["method_digest"] != current["method_digest"]
     ):
         raise ValueError("Project context changed during inventory; refresh and retry")
+    manifest_with_project = {**manifest, "project": str(project)}
+    sources = [
+        {**source, "transport": source_transport(Path(source["path"]), manifest_with_project)}
+        for source in sources
+    ]
     return {
         "project": str(project),
         "project_id": manifest["project_id"],

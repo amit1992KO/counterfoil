@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .project import (
@@ -77,6 +78,11 @@ def configure(commands: argparse._SubParsersAction) -> None:
     context.add_argument(
         "--json", action="store_true", help="Show the exact read-only source inventory"
     )
+    context.add_argument(
+        "--budget", action="store_true", help="Measure the exact Astra launch prompt"
+    )
+    context.add_argument("--session", help="Exact saved session to measure")
+    context.add_argument("--input-budget-tokens", type=int, help="Operator input allocation")
     commands.add_parser("graph", help="Inspect this project graph or its existing owner")
     records = commands.add_parser(
         "records", help="Inspect or write project-local fallback primitives"
@@ -201,7 +207,30 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         return 1 if result.get("ready") is False else 0
     manifest = load_project(project)
     if args.command == "context":
-        if args.json:
+        if args.budget:
+            from .context_budget import measure_launch_context
+            from .launch import prompt_for
+            from .lifecycle import context_inventory
+
+            session_id = args.session or os.environ.get("ASTRA_SESSION_ID")
+            if not session_id:
+                raise ValueError(
+                    "Context budget requires an explicit --session or ASTRA_SESSION_ID"
+                )
+            session = store.for_launch(session_id)
+            if (
+                Path(session["project"]).expanduser().resolve(strict=True) != project
+                or session.get("project_id") != manifest["project_id"]
+            ):
+                raise ValueError("Session belongs to a different project")
+            report = measure_launch_context(
+                session,
+                prompt_for(session),
+                context_inventory(project),
+                allocated_input_tokens=args.input_budget_tokens,
+            )
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        elif args.json:
             from .lifecycle import context_inventory
 
             print(json.dumps(context_inventory(project), indent=2))

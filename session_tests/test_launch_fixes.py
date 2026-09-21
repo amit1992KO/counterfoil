@@ -19,11 +19,13 @@ from unittest.mock import patch
 from astra_session.app import Inspector, make_server
 from astra_session.launch import (
     ProcessProbe,
+    launch,
     matching_codex_log,
     observed_launch,
     process_probe,
     provider_command,
 )
+from astra_session.project import initialize
 from astra_session.store import Store
 
 
@@ -68,6 +70,23 @@ class LaunchFixTests(unittest.TestCase):
                         self.assertRaises(ValueError),
                     ):
                         provider_command(provider, self.session, "marker", args)
+
+    def test_launch_snapshot_measures_its_immutable_rendered_prompt(self) -> None:
+        initialize(self.project)
+        session = self.store.create(self.project, project_bound=True)
+        with patch(
+            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+        ):
+            self.assertEqual(launch(self.store, session["id"], "codex"), 0)
+
+        receipt = self.store.read(session["id"])["launches"][0]
+        snapshot = json.loads(Path(receipt["instruction_snapshot"]).read_text(encoding="utf-8"))
+        self.assertEqual(
+            snapshot["context_budget"]["prompt"]["utf8_bytes"],
+            len(snapshot["prompt"].encode("utf-8")),
+        )
+        self.assertEqual(receipt["context_budget_digest"], snapshot["context_budget_digest"])
+        self.assertEqual(receipt["context_budget_status"], "not-evaluated")
 
     def test_codex_log_uses_child_environment_and_requires_exact_launch(self) -> None:
         folder = self.root / "codex-home" / "sessions" / datetime.now(UTC).strftime("%Y/%m/%d")

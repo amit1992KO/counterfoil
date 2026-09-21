@@ -222,6 +222,68 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertIn(str(self.project / ".astra/project.json"), by_path)
         self.assertIn(str(self.project / ".astra/METHOD.md"), by_path)
 
+    def test_context_inventory_pins_sizes_and_transport_without_additive_claims(self) -> None:
+        code, output, errors = self.invoke("context", str(self.project), "--json")
+
+        self.assertEqual(code, 0, errors)
+        inventory = json.loads(output)
+        for source in inventory["sources"]:
+            path = Path(source["path"])
+            expected_size = (
+                path.stat().st_size if source["availability"] == "available" else None
+            )
+            self.assertEqual(source["size_bytes"], expected_size)
+            self.assertIn(
+                source["transport"],
+                {"embedded", "represented", "provider-discovery", "not-available"},
+            )
+        by_path = {source["path"]: source for source in inventory["sources"]}
+        self.assertEqual(
+            by_path[str(self.project / "AGENTS.md")]["transport"], "provider-discovery"
+        )
+        self.assertEqual(
+            by_path[str(self.project / ".astra/project.json")]["transport"], "represented"
+        )
+        self.assertEqual(
+            by_path[str(self.project / ".astra/METHOD.md")]["transport"], "embedded"
+        )
+
+    def test_context_budget_requires_the_exact_matching_session(self) -> None:
+        store = Store(self.state)
+        matching = store.create(self.project, project_bound=True)
+        other = self.root / "other"
+        other.mkdir()
+        initialize(other)
+        mismatched = store.create(other, project_bound=True)
+
+        code, output, errors = self.invoke("context", str(self.project), "--budget", "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("session", errors.lower())
+
+        code, output, errors = self.invoke(
+            "context", str(self.project), "--budget", "--session", mismatched["id"], "--json"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("different project", errors)
+
+        code, output, errors = self.invoke(
+            "context",
+            str(self.project),
+            "--budget",
+            "--session",
+            matching["id"],
+            "--input-budget-tokens",
+            "99999",
+            "--json",
+        )
+        self.assertEqual(code, 0, errors)
+        report = json.loads(output)
+        self.assertEqual(report["session"]["id"], matching["id"])
+        self.assertEqual(report["prompt"]["allocation_status"], "within-estimate")
+        self.assertNotIn("model_window", report)
+
     def test_context_inventory_refuses_method_update_between_metadata_and_sources(self) -> None:
         import astra_session.lifecycle as lifecycle
 
@@ -272,6 +334,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(source["availability"], "refused")
         self.assertIsNone(source["digest"])
         self.assertIsNone(source["modified_at"])
+        self.assertIsNone(source["size_bytes"])
         self.assertTrue(source["declared_context"])
 
     def test_context_source_refuses_a_descriptor_changed_during_read(self) -> None:
@@ -308,6 +371,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(source["availability"], "refused")
         self.assertIsNone(source["digest"])
         self.assertIsNone(source["modified_at"])
+        self.assertIsNone(source["size_bytes"])
 
     def test_store_retries_a_session_id_collision_without_replacing_existing_bytes(
         self,

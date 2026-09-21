@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .context_budget import measure_launch_context
+from .lifecycle import context_inventory
 from .providers import NATIVE_PROVIDERS, build_native_command
 from .store import Store, codex_session_id, now
 
@@ -105,6 +107,30 @@ def _text_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _json_digest(value: object) -> str:
+    encoded = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _context_budget(session: dict, prompt: str) -> dict:
+    """Measure the rendered prompt with project inventory when one is available."""
+    project = Path(session["project"])
+    if (project / ".astra/project.json").is_file():
+        inventory = context_inventory(project)
+    else:
+        inventory = {
+            "project": session["project"],
+            "project_id": session.get("project_id"),
+            "method_revision": session["method_revision"],
+            "method_digest": session.get("method_digest"),
+            "manifest": {},
+            "sources": [],
+        }
+    return measure_launch_context(session, prompt, inventory)
+
+
 def _persist_instruction_snapshot(
     store: Store,
     session_id: str,
@@ -113,12 +139,14 @@ def _persist_instruction_snapshot(
     started_at: str,
     session: dict,
     prompt: str,
+    context_budget: dict,
 ) -> tuple[Path, str, str]:
     """Create the private, never-rewritten instruction record for one launch."""
     prompt_digest = _text_digest(prompt)
     supplied_context = session.get("context")
     context = supplied_context if isinstance(supplied_context, str) else ""
     context_digest = _text_digest(context)
+    context_budget_digest = _json_digest(context_budget)
     folder = store.directory(session_id) / "launch-snapshots"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if folder.is_symlink() or not folder.is_dir():
@@ -141,6 +169,8 @@ def _persist_instruction_snapshot(
         "context_digest": context_digest,
         "prompt": prompt,
         "prompt_digest": prompt_digest,
+        "context_budget": context_budget,
+        "context_budget_digest": context_budget_digest,
         "status": "prepared",
     }
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -474,6 +504,7 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
     provider_id = str(uuid.uuid4())
     prompt = prompt_for(session, provider_id)
     command = provider_command(provider, session, provider_id, extra or [])
+    context_budget = _context_budget(session, prompt)
     launch_id = uuid.uuid4().hex[:12]
     started_at = now()
     snapshot_path, prompt_digest, context_digest = _persist_instruction_snapshot(
@@ -484,6 +515,7 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         started_at,
         session,
         prompt,
+        context_budget,
     )
     entry = {
         "id": launch_id,
@@ -503,6 +535,8 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         "instruction_snapshot": str(snapshot_path),
         "prompt_digest": prompt_digest,
         "context_digest": context_digest,
+        "context_budget_digest": _json_digest(context_budget),
+        "context_budget_status": context_budget["prompt"]["allocation_status"],
         "pid": None,
         "process_fingerprint": None,
         "launcher_pid": os.getpid(),
