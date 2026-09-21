@@ -62,7 +62,21 @@ def configure(commands: argparse._SubParsersAction) -> None:
     )
     run.add_argument("provider")
     run.add_argument("provider_args", nargs=argparse.REMAINDER)
-    commands.add_parser("context", help="Show the current project-owned method snapshot")
+    new = commands.add_parser(
+        "new", help="Create a fresh project-bound session without opening a provider"
+    )
+    new.add_argument("project", nargs="?", default=".")
+    new.add_argument("--purpose", default="")
+    bootstrap = commands.add_parser(
+        "bootstrap", help="Create and adopt a new project directory"
+    )
+    bootstrap.add_argument("name")
+    bootstrap.add_argument("--parent", type=Path)
+    context = commands.add_parser("context", help="Show current project context")
+    context.add_argument("project", nargs="?")
+    context.add_argument(
+        "--json", action="store_true", help="Show the exact read-only source inventory"
+    )
     commands.add_parser("graph", help="Inspect this project graph or its existing owner")
     records = commands.add_parser(
         "records", help="Inspect or write project-local fallback primitives"
@@ -94,7 +108,19 @@ def configure(commands: argparse._SubParsersAction) -> None:
     discard.add_argument("--session", required=True)
 
 
-COMMANDS = {"init", "claude", "codex", "gemini", "run", "context", "graph", "records", "method"}
+COMMANDS = {
+    "init",
+    "claude",
+    "codex",
+    "gemini",
+    "run",
+    "new",
+    "bootstrap",
+    "context",
+    "graph",
+    "records",
+    "method",
+}
 
 
 def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
@@ -103,6 +129,17 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
     if args.command == "init":
         project = Path(args.project).expanduser().resolve(strict=True)
         print(json.dumps(initialize(project, owners=args.owners), indent=2))
+        return 0
+    if args.command == "bootstrap":
+        from .lifecycle import bootstrap_project
+
+        print(json.dumps(bootstrap_project(args.name, args.parent), indent=2))
+        return 0
+    if args.command == "new":
+        from .lifecycle import new_project_session
+
+        selected = Path(args.project).expanduser().resolve(strict=True)
+        print(json.dumps(new_project_session(store, selected, args.purpose), indent=2))
         return 0
     if args.command in {"claude", "codex", "gemini", "run"}:
         provider = args.provider if args.command == "run" else args.command
@@ -148,6 +185,8 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
             )
         )
         return 0
+    if args.command == "context" and args.project is not None:
+        project = Path(args.project).expanduser().resolve(strict=True)
     project = project or current_project()
     if args.command == "method" and args.method_action == "upgrade":
         from .method_upgrade import apply_upgrade, preview_upgrade
@@ -162,7 +201,12 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         return 1 if result.get("ready") is False else 0
     manifest = load_project(project)
     if args.command == "context":
-        print(json.dumps(project_context(project), indent=2))
+        if args.json:
+            from .lifecycle import context_inventory
+
+            print(json.dumps(context_inventory(project), indent=2))
+        else:
+            print(json.dumps(project_context(project), indent=2))
     elif args.command == "graph":
         owner = manifest["bindings"]["graph"]
         print(

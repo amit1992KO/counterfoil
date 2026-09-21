@@ -1,0 +1,231 @@
+"""Project lifecycle commands create fresh sessions and expose read-only context."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from astra_session.cli import main
+from astra_session.project import initialize
+from astra_session.store import Store
+
+
+class LifecycleCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.state = self.root / "state"
+        self.project = self.root / "adopted"
+        self.project.mkdir()
+        initialize(self.project)
+
+    def invoke(self, *arguments: str) -> tuple[int, str, str]:
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = main(["--state-dir", str(self.state), *arguments])
+            except SystemExit as exc:
+                code = int(exc.code)
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_new_cli_session_never_reuses_a_matching_project_session(self) -> None:
+        existing = Store(self.state).project_session(self.project, "Release")
+
+        code, output, errors = self.invoke("new", str(self.project), "--purpose", "Release")
+
+        self.assertEqual(code, 0, errors)
+        created = json.loads(output)
+        self.assertNotEqual(created["id"], existing["id"])
+        self.assertEqual(created["project"], str(self.project))
+        self.assertEqual(created["method_source"], "project")
+        self.assertEqual(len(Store(self.state).sessions()), 2)
+
+    def test_bootstrap_defaults_to_projects_under_home_and_adopts_the_result(self) -> None:
+        home = self.root / "home"
+        home.mkdir()
+        from unittest.mock import patch
+
+        with patch("pathlib.Path.home", return_value=home):
+            code, output, errors = self.invoke("bootstrap", "first-project")
+
+        self.assertEqual(code, 0, errors)
+        created = json.loads(output)
+        destination = home / "Projects" / "first-project"
+        self.assertEqual(created["project"], str(destination))
+        self.assertTrue((destination / ".astra/project.json").is_file())
+        self.assertEqual(
+            created["manifest"]["project_id"], initialize(destination)["project_id"]
+        )
+
+    def test_bootstrap_uses_an_explicit_parent_and_refuses_an_existing_target(self) -> None:
+        parent = self.root / "custom-parent"
+        parent.mkdir()
+
+        code, output, errors = self.invoke(
+            "bootstrap", "fresh-project", "--parent", str(parent)
+        )
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(output)["project"], str(parent / "fresh-project"))
+        target = parent / "existing-project"
+        target.mkdir()
+        marker = target / "keep.txt"
+        marker.write_text("preserve")
+
+        code, output, errors = self.invoke(
+            "bootstrap", "existing-project", "--parent", str(parent)
+        )
+
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("already exists", errors)
+        self.assertEqual(marker.read_text(), "preserve")
+        self.assertFalse((target / ".astra").exists())
+
+    def test_bootstrap_refuses_a_target_swapped_to_a_symlink_after_creation(self) -> None:
+        parent = self.root / "parent"
+        parent.mkdir()
+        target = parent / "swapped"
+        outside = self.root / "outside"
+        outside.mkdir()
+        real_mkdir = Path.mkdir
+
+        def swapped_mkdir(path: Path, *args: object, **kwargs: object) -> None:
+            real_mkdir(path, *args, **kwargs)
+            if path == target:
+                path.rmdir()
+                path.symlink_to(outside, target_is_directory=True)
+
+        with patch.object(Path, "mkdir", swapped_mkdir):
+            code, output, errors = self.invoke("bootstrap", "swapped", "--parent", str(parent))
+
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("symlink", errors)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_concurrent_bootstrap_has_one_winner_and_preserves_one_adoption(self) -> None:
+        from astra_session.lifecycle import bootstrap_project
+
+        parent = self.root / "parent"
+        parent.mkdir()
+        start = threading.Barrier(2)
+        results: list[dict] = []
+        errors: list[Exception] = []
+
+        def bootstrap() -> None:
+            start.wait()
+            try:
+                results.append(bootstrap_project("shared", parent))
+            except ValueError as exc:
+                errors.append(exc)
+
+        first = threading.Thread(target=bootstrap)
+        second = threading.Thread(target=bootstrap)
+        first.start()
+        second.start()
+        first.join()
+        second.join()
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("already exists", str(errors[0]))
+        target = parent / "shared"
+        self.assertTrue((target / ".astra/project.json").is_file())
+        self.assertEqual(results[0]["project"], str(target))
+
+    def test_context_json_inventories_exact_read_only_sources(self) -> None:
+        configured = self.root / "context-project"
+        configured.mkdir()
+        local_context = configured / "decision.md"
+        local_context.write_text("Use the dated conversion report as the baseline.\n")
+        local_owners = configured / "owners.json"
+        local_owners.write_text(
+            json.dumps({"schema": "astra-owners-v1", "context": ["decision.md"]})
+        )
+        manifest = initialize(configured, owners=local_owners)
+
+        code, output, errors = self.invoke("context", str(configured), "--json")
+
+        self.assertEqual(code, 0, errors)
+        inventory = json.loads(output)
+        self.assertEqual(inventory["project"], str(configured))
+        self.assertEqual(inventory["method_revision"], 1)
+        self.assertEqual(inventory["declared_context_status"], "declared")
+        by_path = {source["path"]: source for source in inventory["sources"]}
+        source = by_path[str(local_context)]
+        self.assertEqual(source["role"], "declared context")
+        self.assertEqual(source["availability"], "available")
+        self.assertEqual(
+            source["digest"], hashlib.sha256(local_context.read_bytes()).hexdigest()
+        )
+        self.assertEqual(source["modified_at"], local_context.stat().st_mtime_ns)
+        self.assertTrue(source["declared_context"])
+        self.assertEqual(inventory["manifest"]["project_id"], manifest["project_id"])
+
+    def test_context_inventory_lists_root_cards_with_roles_and_unavailable_rows(self) -> None:
+        (self.project / "CLAUDE.md").unlink()
+
+        code, output, errors = self.invoke("context", str(self.project), "--json")
+
+        self.assertEqual(code, 0, errors)
+        by_path = {source["path"]: source for source in json.loads(output)["sources"]}
+        self.assertEqual(
+            by_path.get(str(self.project / "AGENTS.md"), {}).get("role"), "project entry card"
+        )
+        self.assertEqual(
+            by_path.get(str(self.project / "CLAUDE.md"), {}).get("role"),
+            "Claude provider discovery",
+        )
+        self.assertEqual(
+            by_path.get(str(self.project / "GEMINI.md"), {}).get("role"),
+            "Gemini provider discovery",
+        )
+        self.assertEqual(
+            by_path.get(str(self.project / "CLAUDE.md"), {}).get("availability"), "unavailable"
+        )
+        self.assertIn(str(self.project / ".astra/project.json"), by_path)
+        self.assertIn(str(self.project / ".astra/METHOD.md"), by_path)
+
+    def test_context_source_refuses_a_symlink_without_hashing_its_target(self) -> None:
+        from astra_session.lifecycle import _source
+
+        target = self.root / "target.md"
+        target.write_text("target bytes must not become inventory evidence\n")
+        source_path = self.root / "linked.md"
+        source_path.symlink_to(target)
+
+        source = _source(source_path, "declared context", declared_context=True)
+
+        self.assertEqual(source["availability"], "refused")
+        self.assertIsNone(source["digest"])
+        self.assertIsNone(source["modified_at"])
+        self.assertTrue(source["declared_context"])
+
+    def test_store_retries_a_session_id_collision_without_replacing_existing_bytes(
+        self,
+    ) -> None:
+        fixed = type("FixedUuid", (), {"hex": "a" * 32})()
+        replacement = type("ReplacementUuid", (), {"hex": "b" * 32})()
+        with patch("astra_session.store.uuid.uuid4", side_effect=[fixed, fixed, replacement]):
+            existing = Store(self.state).create(self.project, "first")
+            path = Store(self.state).directory(existing["id"]) / "session.json"
+            before = path.read_bytes()
+            created = Store(self.state).create(self.project, "second")
+
+        self.assertNotEqual(created["id"], existing["id"])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(Store(self.state).read(created["id"])["purpose"], "second")
+
+
+if __name__ == "__main__":
+    unittest.main()

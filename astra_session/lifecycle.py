@@ -1,0 +1,115 @@
+"""Shared project lifecycle and read-only context inventory services."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .project import ENTRY_FILES, MANIFEST, initialize, load_project, project_context, safe_path
+
+if TYPE_CHECKING:
+    from .store import Store
+
+
+def new_project_session(store: Store, project: Path, purpose: str = "") -> dict:
+    """Create a fresh project-bound session without the purpose reuse path."""
+    project = project.expanduser().resolve(strict=True)
+    load_project(project)
+    if len(purpose) > 4_000:
+        raise ValueError("Session purpose is too long")
+    return store.create(project, purpose, project_bound=True)
+
+
+def bootstrap_destination(name: str, parent: Path | None = None) -> Path:
+    """Calculate one safe, exact destination without creating it."""
+    if not isinstance(name, str) or not name or name in {".", ".."} or Path(name).name != name:
+        raise ValueError("Project name must be one directory name")
+    root = (parent.expanduser() if parent is not None else Path.home() / "Projects").resolve()
+    return root / name
+
+
+def bootstrap_project(name: str, parent: Path | None = None) -> dict:
+    """Exclusively create, revalidate, and adopt one empty project directory."""
+    destination = bootstrap_destination(name, parent)
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    try:
+        destination.mkdir(mode=0o755)
+    except FileExistsError as exc:
+        raise ValueError(f"Bootstrap destination already exists: {destination}") from exc
+    if destination.is_symlink():
+        raise ValueError(f"Bootstrap destination became a symlink: {destination}")
+    resolved = destination.resolve(strict=True)
+    if resolved != destination or not destination.is_dir():
+        raise ValueError(f"Bootstrap destination is not the created directory: {destination}")
+    manifest = initialize(destination)
+    return {"project": str(destination), "manifest": manifest}
+
+
+def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
+    """Describe one locally readable source without changing it."""
+    if path.is_symlink():
+        return {
+            "path": str(path),
+            "role": role,
+            "availability": "refused",
+            "digest": None,
+            "modified_at": None,
+            "declared_context": declared_context,
+        }
+    if not path.is_file():
+        return {
+            "path": str(path),
+            "role": role,
+            "availability": "unavailable",
+            "digest": None,
+            "modified_at": None,
+            "declared_context": declared_context,
+        }
+    data = path.read_bytes()
+    return {
+        "path": str(path),
+        "role": role,
+        "availability": "available",
+        "digest": hashlib.sha256(data).hexdigest(),
+        "modified_at": path.stat().st_mtime_ns,
+        "declared_context": declared_context,
+    }
+
+
+def context_inventory(project: Path) -> dict:
+    """Return exact prepared context sources; never claim model acknowledgment."""
+    project = project.expanduser().resolve(strict=True)
+    manifest = load_project(project)
+    current = project_context(project)
+    declared = manifest.get("context", [])
+    entry_roles = {
+        "AGENTS.md": "project entry card",
+        "CLAUDE.md": "Claude provider discovery",
+        "GEMINI.md": "Gemini provider discovery",
+    }
+    sources = [
+        *[_source(project / name, entry_roles[name]) for name in ENTRY_FILES],
+        _source(safe_path(project, MANIFEST), "project manifest"),
+        _source(safe_path(project, manifest["method_file"]), "project method"),
+        _source(safe_path(project, manifest["guide_file"]), "project guide"),
+        *[
+            _source(safe_path(project, relative), "declared context", declared_context=True)
+            for relative in declared
+        ],
+    ]
+    return {
+        "project": str(project),
+        "project_id": manifest["project_id"],
+        "manifest": manifest,
+        "method_revision": current["method_revision"],
+        "method_digest": current["method_digest"],
+        "declared_context_status": "declared" if declared else "not declared",
+        "prepared_status": "prepared",
+        "observed_status": "not observed",
+        "sources": sources,
+        "limits": (
+            "Prepared sources are local inputs; they do not prove a provider received, "
+            "acknowledged, or followed them."
+        ),
+    }
