@@ -74,12 +74,10 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             app = AstraTui(store, project)
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.press("n")
-                self.assertEqual(app.view, "create")
-                self.assertEqual(app.selected_projects, [project])
-                await pilot.press("enter")
                 self.assertEqual(app.view, "home")
                 self.assertNotEqual(app.session_id, old["id"])
                 self.assertEqual(store.for_launch(app.session_id)["project"], str(project))
+                self.guide_mock.assert_not_called()
 
     async def test_multi_chooser_keeps_distinct_child_contexts(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

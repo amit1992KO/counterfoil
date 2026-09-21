@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from .lifecycle import new_project_session
 from .project import load_project
 from .store import Store, atomic_json, now
 
@@ -33,11 +34,7 @@ class SessionChoice:
 
 def new_single_session(store: Store, project: Path, purpose: str = "") -> dict:
     """Create a fresh ID; never take the purpose-matched reuse path."""
-    project = project.expanduser().resolve(strict=True)
-    load_project(project)
-    if len(purpose) > MAX_PURPOSE:
-        raise ValueError("Session purpose is too long")
-    return store.create(project, purpose, project_bound=True)
+    return new_project_session(store, project, purpose)
 
 
 def _coordination_path(store: Store, coordination_id: str) -> Path:

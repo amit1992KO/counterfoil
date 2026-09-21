@@ -8,11 +8,17 @@ The 0.5.0 TUI is a small front door to exact saved sessions and a prompt-first w
 
 Bare `astra` opens the picker on an interactive terminal with Textual installed. If the current directory belongs to an adopted project, that project's sessions appear first. **Tab** toggles between this project and all saved projects; `/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted exact session. The lower detail line shows its full ID and path. Rows are ordered by recorded creation time; Astra does not claim a session is currently live or recently used.
 
-A valid coordination session appears once in the picker. Its child IDs remain separate internally and can be launched only within their exact project context. Opening a session does not start a model or change the work selected for the next launch.
+A valid coordination session appears once in the picker. Its child IDs remain separate internally and can be launched only within their exact project context. Resuming a saved session starts the bounded guide described below; opening a native provider requires an explicit action. Entry does not change the work selected for the next launch.
 
 ### Start fresh
 
-Press **n** for one project. Inside an adopted project, the exact path is preselected; an optional purpose and **Enter** create a *new* session ID, even if an older session has the same purpose. Outside a project, choose a known adopted path or press **a** to enter one.
+Press **n** on the launcher to immediately create and activate a fresh session for its bonded project. On home, **Ctrl+N** or `/new` creates a fresh session for the currently active project. Each action creates a distinct ID, even when an older session has the same purpose. Literal `n` remains ordinary text in inputs. Outside a bonded project, **n** retains the project chooser: choose a known adopted path or press **a** to enter one, then submit an optional purpose.
+
+Fresh entry prepares the current project context without calling the AI guide or opening a native provider. Home reports the exact fresh session ID and `context prepared · no provider started`. Ask a question or explicitly choose a provider when ready. A fresh single session started from a coordination child belongs to that active project; the existing coordination session remains available in the picker.
+
+Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
+
+If adoption succeeds but session creation fails, the form names the created project and the session error. The adopted directory is retained for recovery.
 
 Press **m** for a coordination session:
 
@@ -24,7 +30,7 @@ Use **Space** or **Enter** to choose two or more exact adopted paths; **a** adds
 
 ![Prompt-first home with a source-cited offline demo answer](images/tui/03-ai-workbench.svg)
 
-The top lines name the active project, saved session, method revision, and exact work reference for the *next* native launch. The guide reads a bounded view of this child only: session identity, up to 12 listed work summaries, selected work, and a recent assessment with bounded source versions. It runs in the background after entry. If it is unavailable, the prompt and explicit actions stay usable.
+The top lines name the active project, saved session, method revision, and exact work reference for the *next* native launch. The guide reads a bounded view of this child only: session identity, up to 12 listed work summaries, selected work, and a recent assessment with bounded source versions. It runs in the background when resuming an existing session or switching an existing coordination child; fresh entry waits for an explicit question. If it is unavailable, the prompt and explicit actions stay usable.
 
 The visible brief names its source IDs, one suggested next action, and an unresolved limit. The full answer is available through `/` → **Full AI answer**. A guide answer is a proposal; it never selects work, saves a check, records a review, switches project, or launches a provider. The host validates the guide's cited source IDs before showing its answer.
 
@@ -40,6 +46,8 @@ At 60 and 80 columns, the interface remains one column. The prompt, assignment, 
 
 | Action | Effect |
 |---|---|
+| New session | Create a distinct session for the active project with current context and no provider startup. |
+| Project context | Read local source inventory, filter by path/role/availability, and inspect exact metadata. |
 | Choose work | Inspect rows and explicitly set the next-launch assignment. |
 | Check selected work | Save a structural assessment of the exact selected work and admitted source versions. |
 | Review assessment | Record a verdict, reviewer, and rationale against the latest current assessment digest. |
@@ -58,13 +66,21 @@ In a coordination session, `/` → **Switch project** changes the active child e
 
 The work list, selected assignment, method pin, assessment, and next guide context are read again for that child. There is no ambient cross-project search or silent transfer of facts.
 
+## Inspect prepared context
+
+Use `/context` or **Project context** in the action palette. The source list uses the shared context inventory service and shows project entry cards, method/guide/manifest sources, and declared context. Search matches source paths, roles, and availability. **Tab** moves between search and list; **Enter** opens the selected detail. At 60×20 and 80×24, detail replaces the list; at 100 columns or wider they appear side by side. **Esc** returns to sources, then home.
+
+Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
+
 ## Keys and fallback
 
 | View | Keys |
 |---|---|
-| Sessions | `Enter` resume · `n` single · `m` multi · `/` filter · `Tab` scope · `?` help · `q` quit |
+| Sessions | `Enter` resume · `n` fresh · `b` bootstrap · `m` multi · `/` filter · `Tab` scope · `?` help · `q` quit |
 | New session | `Space`/`Enter` choose path · `a` add path · `Tab` purpose · `Enter` create · `Esc` cancel |
-| Work | Type question · `/` actions · `Tab` work · `Ctrl+P` providers · `?` help · `Esc` sessions |
+| Work | Type question · `/` actions · `Ctrl+N` fresh · `Tab` work · `Ctrl+P` providers · `?` help · `Esc` sessions |
+| Bootstrap | `Tab` next field · `Enter` on name creates · `Esc` cancel |
+| Context | `Tab` search/list · `Enter` detail · `↑`/`↓`/`PgDn` scroll · `r` refresh · `/` search · `Esc` back |
 | Focused view | `↑`/`↓` inspect · `Enter` choose · `/` actions · `Esc` return |
 
 `astra --plain` opens the line-oriented shell. Bare `astra` also uses that path if Textual is missing or input/output are not interactive terminals. `astra tui` requires the full-screen interface and reports when it cannot start.

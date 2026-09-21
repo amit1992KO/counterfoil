@@ -13,7 +13,7 @@ from textwrap import shorten
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
 from textual.widgets import Input, OptionList, Select
 from textual.widgets import Static as TextualStatic
@@ -23,13 +23,13 @@ from . import assessment
 from .guide import GuideAnswer, ask_guide
 from .handoff import preview_handoff
 from .launch import launch
+from .lifecycle import bootstrap_project, context_inventory, new_project_session
 from .project import load_project
 from .review_cli import selected_sources
 from .store import Store
 from .tui_state import (
     SessionChoice,
     create_multi_session,
-    new_single_session,
     read_multi_session,
     session_choices,
     switch_multi_project,
@@ -44,6 +44,8 @@ class Static(TextualStatic):
 
 
 COMMANDS = (
+    ("new", "New session", "Prepare a fresh session for this project; no provider starts"),
+    ("context", "Project context", "Inspect prepared source paths, availability and versions"),
     ("work", "Choose work", "Inspect work; Enter explicitly selects it for the next launch"),
     ("check", "Check selected work", "Save a structural assessment of admitted sources"),
     ("review", "Review assessment", "Record a verdict against the current exact digest"),
@@ -66,7 +68,7 @@ class AstraTui(App[None]):
     CSS = """
     Screen { background: #101a22; color: #e6edf2; }
     .hidden { display: none; }
-    #launcher, #create, #home, #focus-view, #review-view {
+    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context {
         height: 1fr; padding: 1 2;
     }
     .title { height: auto; text-style: bold; color: #e6edf2; }
@@ -94,11 +96,19 @@ class AstraTui(App[None]):
     #home-hint { margin-top: 1; }
     #focus-filter { margin-bottom: 1; }
     #review-view Input, #review-view Select { margin-top: 1; }
+    #bootstrap Input { margin-top: 1; margin-bottom: 1; }
+    #context-body { height: 1fr; }
+    #context-sources, #context-scroll { width: 1fr; height: 1fr; }
+    #context-scroll { padding: 0 1; }
+    #context-filter { margin-bottom: 1; }
+    #context-detail { height: auto; }
+    #context-receipt { color: #d6ad64; }
     """
 
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True, show=False),
         Binding("ctrl+p", "providers", "Providers", priority=True, show=False),
+        Binding("ctrl+n", "new_session", "New session", priority=True, show=False),
         Binding("tab", "tab", "Next", priority=True, show=False),
     ]
 
@@ -123,6 +133,9 @@ class AstraTui(App[None]):
         self.guide_session_id: str | None = None
         self.review_target: tuple[str, str] | None = None
         self._focus_options: list[tuple[str, str, str]] = []
+        self.context: dict | None = None
+        self.context_selected: int | None = None
+        self.context_detail_open = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id="launcher"):
@@ -133,9 +146,11 @@ class AstraTui(App[None]):
             yield OptionList(id="session-list")
             yield Static(id="launcher-detail", classes="detail")
             yield Static(
-                "Enter resume   n new   m multi   Tab scope   / find   ? help   q quit",
+                "Enter resume   n new   b bootstrap   m multi\n"
+                "Tab scope   / find   ? help   q quit",
                 classes="hint",
             )
+            yield Static(id="launcher-notice", classes="notice")
         with Vertical(id="create", classes="hidden"):
             yield Static(id="create-title", classes="title")
             yield Static(
@@ -166,7 +181,7 @@ class AstraTui(App[None]):
             yield Static(id="home-unknown", classes="detail")
             yield Input(placeholder="Ask Astra ›", id="ask")
             yield Static(
-                "/ actions   Tab work   Ctrl+P provider   Esc sessions   ? help",
+                "/ actions   Ctrl+N new   Ctrl+P provider\nTab work   Esc sessions   ? help",
                 id="home-hint",
                 classes="hint",
             )
@@ -198,6 +213,28 @@ class AstraTui(App[None]):
                 "Tab next field   Enter on rationale saves   Esc cancel", classes="hint"
             )
             yield Static(id="review-notice", classes="notice")
+        with Vertical(id="bootstrap", classes="hidden"):
+            yield Static("astra  Bootstrap project", classes="title")
+            yield Static("Create and adopt one new project directory.", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield Static("Parent directory", classes="scope")
+            yield Input(id="bootstrap-parent")
+            yield Static("Project name", classes="scope")
+            yield Input(placeholder="One new directory name", id="bootstrap-name")
+            yield Static("Tab next field   Enter on name creates   Esc cancel", classes="hint")
+            yield Static(id="bootstrap-notice", classes="notice")
+        with Vertical(id="context", classes="hidden"):
+            yield Static("astra  Project context", classes="title")
+            yield Static(id="context-scope", classes="scope")
+            yield Static("─" * 48, classes="line")
+            with Horizontal(id="context-body"):
+                with Vertical(id="context-sources"):
+                    yield Input(placeholder="Find a source or role", id="context-filter")
+                    yield OptionList(id="context-list")
+                with VerticalScroll(id="context-scroll", can_focus=True):
+                    yield Static(id="context-detail")
+            yield Static(id="context-receipt", classes="notice")
+            yield Static(id="context-hint", classes="hint")
 
     def on_mount(self) -> None:
         self._refresh_launcher()
@@ -209,8 +246,31 @@ class AstraTui(App[None]):
 
     def _set_layout(self) -> None:
         compact = self.size.width < 80 or self.size.height < 24
-        for widget_id in ("launcher", "create", "home", "focus-view", "review-view"):
+        for widget_id in (
+            "launcher",
+            "create",
+            "home",
+            "focus-view",
+            "review-view",
+            "bootstrap",
+            "context",
+        ):
             self.query_one(f"#{widget_id}").styles.padding = (0, 1) if compact else (1, 2)
+        self._set_context_layout()
+
+    def _set_context_layout(self) -> None:
+        narrow = self.size.width < 100
+        self.query_one("#context-sources").set_class(
+            narrow and self.context_detail_open, "hidden"
+        )
+        self.query_one("#context-scroll").set_class(
+            narrow and not self.context_detail_open, "hidden"
+        )
+        self.query_one("#context-hint", Static).update(
+            "↑↓ / PgDn scroll   r refresh   Esc sources"
+            if self.context_detail_open
+            else "Enter inspect   Tab list   / search   r refresh   Esc back"
+        )
 
     def _show(self, view: str) -> None:
         self.view = view
@@ -220,16 +280,18 @@ class AstraTui(App[None]):
             ("home", "home"),
             ("focus", "focus-view"),
             ("review", "review-view"),
+            ("bootstrap", "bootstrap"),
+            ("context", "context"),
         ):
             widget = self.query_one(f"#{widget_id}")
             widget.set_class(name != view, "hidden")
 
     def _notice(self, message: str) -> None:
         target = (
-            "#review-notice"
-            if self.view == "review"
-            else "#create-notice"
-            if self.view == "create"
+            f"#{self.view}-notice"
+            if self.view in {"review", "create", "bootstrap", "launcher"}
+            else "#context-receipt"
+            if self.view == "context"
             else "#home-notice"
         )
         self.query_one(target, Static).update(message)
@@ -377,7 +439,7 @@ class AstraTui(App[None]):
             if self.form_kind == "single":
                 if len(self.selected_projects) != 1:
                     raise ValueError("Choose one adopted project")
-                session = new_single_session(self.store, self.selected_projects[0], purpose)
+                session = new_project_session(self.store, self.selected_projects[0], purpose)
                 self.coordination_id = None
                 self.session_id = session["id"]
             elif self.form_kind == "multi":
@@ -386,7 +448,7 @@ class AstraTui(App[None]):
                 self.session_id = coordination["active_session_id"]
             else:
                 raise ValueError("Choose a session type")
-            self._open_home()
+            self._open_home(fresh=True)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._notice(f"Cannot create session: {exc}")
 
@@ -406,7 +468,55 @@ class AstraTui(App[None]):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.query_one("#launcher-detail", Static).update(f"Cannot open session: {exc}")
 
-    def _open_home(self) -> None:
+    def action_new_session(self) -> None:
+        if self.view not in {"launcher", "home"}:
+            return
+        try:
+            project = (
+                Path(self.store.for_launch(self.session_id)["project"])
+                if self.view == "home" and self.session_id
+                else self.entry_project
+            )
+            if project is None:
+                self._show_create("single")
+                return
+            session = new_project_session(self.store, project)
+            self.session_id = session["id"]
+            self.coordination_id = None
+            self._open_home(fresh=True)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._notice(f"Cannot create session: {exc}")
+
+    def _show_bootstrap(self) -> None:
+        self.query_one("#bootstrap-parent", Input).value = str(Path.home() / "Projects")
+        self.query_one("#bootstrap-name", Input).value = ""
+        self.query_one("#bootstrap-notice", Static).update("")
+        self._show("bootstrap")
+        self.query_one("#bootstrap-name", Input).focus()
+
+    def _bootstrap(self) -> None:
+        project: Path | None = None
+        try:
+            name = self.query_one("#bootstrap-name", Input).value.strip()
+            parent = self.query_one("#bootstrap-parent", Input).value.strip()
+            if not parent:
+                raise ValueError("Enter a parent directory")
+            result = bootstrap_project(name, Path(parent))
+            project = Path(result["project"])
+            session = new_project_session(self.store, project)
+            self.entry_project = project
+            self.only_current = True
+            self.session_id = session["id"]
+            self.coordination_id = None
+            self._open_home(fresh=True)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._notice(
+                f"Project created at {project}; cannot open fresh session: {exc}"
+                if project is not None
+                else f"Cannot bootstrap project: {exc}"
+            )
+
+    def _open_home(self, *, fresh: bool = False) -> None:
         if self.session_id is None:
             return
         self.store.for_launch(self.session_id)
@@ -414,6 +524,22 @@ class AstraTui(App[None]):
         self.query_one("#home-notice", Static).update("")
         self.guide_answer = None
         self.guide_session_id = None
+        self.review_target = None
+        self.query_one("#ask", Input).value = ""
+        if fresh:
+            self.query_one("#home-ai", Static).update("Astra  Project context is prepared.")
+            self.query_one("#home-next", Static).update(
+                "Next   /context to inspect · Ctrl+P to choose a provider"
+            )
+            self.query_one("#home-unknown", Static).update(
+                "Limits   Prepared locally; not supplied to a provider"
+            )
+            self._refresh_home()
+            self._notice(
+                f"Fresh session {self.session_id} · context prepared · no provider started"
+            )
+            self.query_one("#ask", Input).focus()
+            return
         self.query_one("#home-ai", Static).update(
             "Astra  Reading this session's bounded local context…"
         )
@@ -470,6 +596,101 @@ class AstraTui(App[None]):
             self.query_one("#focus-filter", Input).focus()
         else:
             self.query_one("#focus-list", OptionList).focus()
+
+    def action_context(self) -> None:
+        if self.session_id is None:
+            return
+        self.context_detail_open = False
+        self.context_selected = None
+        self.query_one("#context-filter", Input).value = ""
+        self._show("context")
+        self._refresh_context()
+        self._set_context_layout()
+        self.query_one("#context-filter", Input).focus()
+
+    def _refresh_context(self) -> None:
+        if self.session_id is None:
+            return
+        try:
+            session = self.store.for_launch(self.session_id)
+            self.context = context_inventory(Path(session["project"]))
+            self.query_one("#context-scope", Static).update(
+                f"{Path(self.context['project']).name} · {self.session_id}\n"
+                f"Method r{self.context['method_revision']} · "
+                f"Context {self.context['declared_context_status']}"
+            )
+            self.query_one("#context-receipt", Static).update(
+                "Prepared locally · provider receipt and compliance unverified"
+            )
+            self._render_context_sources()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.context = None
+            self.context_selected = None
+            self.query_one("#context-list", OptionList).clear_options()
+            self.query_one("#context-detail", Static).update("No current inventory available.")
+            self._notice(f"Context unavailable: {exc}")
+
+    def _render_context_sources(self) -> None:
+        if self.context is None:
+            return
+        query = self.query_one("#context-filter", Input).value.casefold().strip()
+        listing = self.query_one("#context-list", OptionList)
+        listing.clear_options()
+        matching = []
+        for index, source in enumerate(self.context["sources"]):
+            if (
+                query
+                not in (
+                    f"{source['path']} {source['role']} {source['availability']}"
+                ).casefold()
+            ):
+                continue
+            matching.append(index)
+            path = Path(source["path"]).relative_to(self.context["project"])
+            listing.add_option(
+                Option(Text(f"{path}  · {source['availability']}"), id=str(index))
+            )
+        if matching:
+            selected = (
+                self.context_selected if self.context_selected in matching else matching[0]
+            )
+            listing.highlighted = matching.index(selected)
+            self._show_context_source(selected)
+        else:
+            self.context_selected = None
+            self.query_one("#context-detail", Static).update("No matching sources.")
+
+    def _show_context_source(self, index: int) -> None:
+        if self.context is None or not 0 <= index < len(self.context["sources"]):
+            return
+        self.context_selected = index
+        source = self.context["sources"][index]
+        modified = source["modified_at"]
+        self.query_one("#context-detail", Static).update(
+            f"Path: {source['path']}\n\n"
+            f"Role: {source['role']}\n"
+            f"Availability: {source['availability']}\n"
+            f"Declared: {'yes' if source['declared_context'] else 'no'}\n\n"
+            f"Digest (SHA-256): {source['digest'] or 'unavailable'}\n\n"
+            f"mtime (Unix ns): {modified if modified is not None else 'unavailable'}\n\n"
+            f"Method revision: {self.context['method_revision']}\n"
+            f"Method digest: {self.context['method_digest']}\n\n"
+            f"{self.context['limits']}"
+        )
+
+    def _inspect_context_source(self) -> None:
+        listing = self.query_one("#context-list", OptionList)
+        if listing.highlighted is None:
+            return
+        key = listing.get_option_at_index(listing.highlighted).id
+        if key is None:
+            return
+        self._show_context_source(int(key))
+        self.context_detail_open = True
+        self._set_context_layout()
+        scroll = self.query_one("#context-scroll", VerticalScroll)
+        scroll.scroll_home(animate=False)
+        scroll.focus()
 
     def _render_focus_options(self) -> None:
         kind = self.focus_kind
@@ -545,8 +766,8 @@ class AstraTui(App[None]):
             exact = f"{session['project']}\n{self.session_id}" if session else "No session open"
             scope.update(exact)
             detail.update(
-                "Sessions: Enter resume · n new · m multi · Tab scope · / find\n"
-                "Home: type a question · / actions · Tab work · Ctrl+P provider\n"
+                "Sessions: Enter resume · n new · b bootstrap · m multi\n"
+                "Home: / actions · Ctrl+N new · /context · Ctrl+P provider\n"
                 "Work: highlight inspects; Enter assigns the next launch\n"
                 "Esc returns one level. AI suggestions never run actions."
             )
@@ -606,7 +827,9 @@ class AstraTui(App[None]):
         key = event.key
         if self.view == "launcher":
             if key == "n":
-                self._show_create("single")
+                self.action_new_session()
+            elif key == "b":
+                self._show_bootstrap()
             elif key == "m":
                 self._show_create("multi")
             elif key == "q":
@@ -626,6 +849,15 @@ class AstraTui(App[None]):
                 index = self.query_one("#create-projects", OptionList).highlighted
                 if index is not None:
                     self._toggle_project(index)
+            else:
+                return
+        elif self.view == "context":
+            if key == "r":
+                self._refresh_context()
+            elif key == "/":
+                self.context_detail_open = False
+                self._set_context_layout()
+                self.query_one("#context-filter", Input).focus()
             else:
                 return
         elif self.view == "focus":
@@ -652,6 +884,8 @@ class AstraTui(App[None]):
                 self.query_one("#create-purpose", Input).focus()
         elif event.option_list.id == "focus-list":
             self._choose_focus(key)
+        elif event.option_list.id == "context-list":
+            self._inspect_context_source()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         key = event.option.id
@@ -665,10 +899,14 @@ class AstraTui(App[None]):
                 self.query_one("#focus-detail", Static).update(item[2])
                 if self.focus_kind == "work":
                     self.focus_work_ref = item[0]
+        elif event.option_list.id == "context-list" and key is not None:
+            self._show_context_source(int(key))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "launcher-filter" and self.view == "launcher":
             self._render_launcher_choices()
+        elif event.input.id == "context-filter" and self.view == "context":
+            self._render_context_sources()
         elif event.input.id == "ask" and self.view == "home" and event.value in {"/", "?"}:
             event.input.value = ""
             self._open_focus("commands" if event.value == "/" else "help")
@@ -690,10 +928,22 @@ class AstraTui(App[None]):
             self._accept_project_path()
         elif event.input.id == "create-purpose":
             self._create()
+        elif event.input.id == "bootstrap-parent":
+            self.query_one("#bootstrap-name", Input).focus()
+        elif event.input.id == "bootstrap-name":
+            self._bootstrap()
+        elif event.input.id == "context-filter":
+            self._inspect_context_source()
         elif event.input.id == "ask":
             question = event.value.strip()
             event.input.value = ""
-            if question:
+            if question.startswith("/"):
+                command = question[1:].strip().lower()
+                if command in {item[0] for item in COMMANDS}:
+                    self._choose_focus_command(command)
+                else:
+                    self._open_focus("commands")
+            elif question:
                 self._answer(question)
         elif event.input.id == "focus-filter":
             if self._focus_options:
@@ -704,6 +954,8 @@ class AstraTui(App[None]):
     def _choose_focus(self, key: str) -> None:
         if self.focus_kind == "commands":
             actions = {
+                "new": self.action_new_session,
+                "context": self.action_context,
                 "work": lambda: self._open_focus("work"),
                 "check": self.action_check_work,
                 "review": self.action_review,
@@ -806,6 +1058,16 @@ class AstraTui(App[None]):
                 self.query_one("#session-list", OptionList).focus()
         elif self.view == "home":
             self._open_focus("work")
+        elif self.view == "context":
+            if self.context_detail_open:
+                self.query_one("#context-scroll").focus()
+            else:
+                target = (
+                    "#context-list"
+                    if self.focused.id == "context-filter"
+                    else "#context-filter"
+                )
+                self.query_one(target).focus()
         elif self.view == "focus":
             if self.focus_kind == "commands":
                 target = "#focus-list" if self.focused.id == "focus-filter" else "#focus-filter"
@@ -828,7 +1090,15 @@ class AstraTui(App[None]):
             else:
                 self._show("home")
                 self.query_one("#ask", Input).focus()
-        elif self.view in {"create", "home"}:
+        elif self.view == "context":
+            if self.context_detail_open:
+                self.context_detail_open = False
+                self._set_context_layout()
+                self.query_one("#context-list", OptionList).focus()
+            else:
+                self._show("home")
+                self.query_one("#ask", Input).focus()
+        elif self.view in {"create", "home", "bootstrap"}:
             self.action_launcher()
         elif self.view == "review":
             self.review_target = None
