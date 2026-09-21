@@ -5,6 +5,11 @@
   "executable_found": false,
   "support": "unsupported",
   "verified": false,
+  "instruction_configuration_discovery": {
+    "probe": "unavailable",
+    "support": "unsupported",
+    "verified": false
+  },
   "cross_runtime_context_isolation": {
     "probe": "not-run",
     "verified": false

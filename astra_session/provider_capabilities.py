@@ -13,6 +13,7 @@ CapabilityDecision = Literal["delegate", "build", "fallback"]
 _OBSERVED_AT = "2026-09-22"
 _CODEX_DOCS = "https://developers.openai.com/codex/app-server"
 _CODEX_SUBAGENT_DOCS = "https://developers.openai.com/codex/subagents"
+_CODEX_INSTRUCTION_DOCS = "https://developers.openai.com/codex/agent-configuration/agents-md"
 _CLAUDE_DOCS = "https://docs.anthropic.com/en/docs/claude-code/cli-reference"
 _CLAUDE_CHECKPOINT_DOCS = "https://code.claude.com/docs/en/checkpointing"
 _GEMINI_DOCS = "https://geminicli.com/docs/"
@@ -23,6 +24,11 @@ _DESIGN_PROOF = (
 _CODEX_PROBE = "session_tests/fixtures/providers/codex-0.155.1.json"
 _CLAUDE_PROBE = "session_tests/fixtures/providers/claude-2.1.257.json"
 _GEMINI_PROBE = "session_tests/fixtures/providers/gemini-unavailable.json"
+_ASTRA_OWNERSHIP_PROBE = (
+    "python3 -m unittest "
+    "session_tests.test_provider_capabilities.ProviderCapabilitiesTests."
+    "test_only_declared_astra_fields_can_be_built -v"
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,7 @@ class ProviderCapabilities:
     subagents: CapabilityBoundary
     compaction_checkpoints: CapabilityBoundary
     headless_transport: CapabilityBoundary
+    instruction_configuration_discovery: CapabilityBoundary
     cross_runtime_context_isolation: CapabilityBoundary
     project_replica_runtime_identity: CapabilityBoundary
     scoped_projection: CapabilityBoundary
@@ -92,7 +99,7 @@ def _astra(transport: str) -> CapabilityBoundary:
         owner="astra",
         decision="build",
         transport=transport,
-        proof=CapabilityProof(_DESIGN_PROOF, None, _OBSERVED_AT),
+        proof=CapabilityProof(_DESIGN_PROOF, _ASTRA_OWNERSHIP_PROBE, _OBSERVED_AT),
         verified=True,
     )
 
@@ -142,6 +149,11 @@ def _codex() -> ProviderCapabilities:
         subagents=_native("app-server", _CODEX_SUBAGENT_DOCS, _CODEX_PROBE),
         compaction_checkpoints=app_server(),
         headless_transport=app_server(),
+        instruction_configuration_discovery=_unsupported(
+            owner="provider",
+            official_source=_CODEX_INSTRUCTION_DOCS,
+            local_probe=_CODEX_PROBE,
+        ),
         cross_runtime_context_isolation=_unsupported(
             owner="provider",
             official_source=_CODEX_DOCS,
@@ -172,6 +184,11 @@ def _claude() -> ProviderCapabilities:
             _CLAUDE_PROBE,
         ),
         headless_transport=_native("claude-print", _CLAUDE_DOCS, _CLAUDE_PROBE),
+        instruction_configuration_discovery=_native(
+            "claude-cli-discovery",
+            _CLAUDE_DOCS,
+            _CLAUDE_PROBE,
+        ),
         cross_runtime_context_isolation=_unsupported(
             owner="provider",
             official_source=_CLAUDE_DOCS,
@@ -206,6 +223,7 @@ def _unsupported_manifest(
             "subagents",
             "compaction_checkpoints",
             "headless_transport",
+            "instruction_configuration_discovery",
             "cross_runtime_context_isolation",
         )
     }

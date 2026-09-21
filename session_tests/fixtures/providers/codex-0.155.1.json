@@ -38,6 +38,11 @@
       "SubAgentActivityThreadItem"
     ]
   },
+  "instruction_configuration_discovery": {
+    "probe": "not-run",
+    "support": "unsupported",
+    "verified": false
+  },
   "cross_runtime_context_isolation": {
     "probe": "not-run",
     "verified": false

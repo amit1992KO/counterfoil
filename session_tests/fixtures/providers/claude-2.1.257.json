@@ -14,9 +14,21 @@
     "--permission-mode",
     "--resume",
     "--session-id",
+    "--setting-sources",
     "--tools",
+    "CLAUDE.md auto-discovery",
     "auth"
   ],
+  "instruction_configuration_discovery": {
+    "help_witnesses": [
+      "--setting-sources",
+      "CLAUDE.md auto-discovery"
+    ],
+    "probe": "claude --help",
+    "support": "native",
+    "transport": "claude-cli-discovery",
+    "verified": true
+  },
   "cross_runtime_context_isolation": {
     "probe": "not-run",
     "verified": false

@@ -4,6 +4,9 @@ This document is the deletion gate for provider integration work. Astra adapts
 provider-native behavior; it does not implement a second provider session, history,
 event stream, approval engine, authentication flow, tool runner, subagent manager,
 compactor, or checkpoint system.
+Provider-specific configuration and instruction discovery is also an explicit boundary;
+Astra does not infer it from a binary name or recreate it when the installed adapter
+surface is unproven.
 
 `capabilities_for(provider, version)` returns a frozen, declarative manifest. A
 `native` capability is provider-owned and has decision `delegate`. An `astra`
@@ -24,7 +27,7 @@ model, login flow, authentication-state query, or provider configuration change.
 | Provider | Version evidence | Installed-surface evidence | Result |
 |---|---|---|---|
 | Codex | `codex --version` -> `codex-cli 0.155.1` | `codex app-server --help`; `codex app-server generate-json-schema --out <temporary-directory>` | app-server stdio and JSON Schema available |
-| Claude Code | `claude --version` -> `2.1.257 (Claude Code)` | `claude --help` | native CLI flags and commands available |
+| Claude Code | `claude --version` -> `2.1.257 (Claude Code)` | `claude --help` | native CLI flags and commands available, including `--setting-sources` and `CLAUDE.md auto-discovery` |
 | Gemini CLI | `command -v gemini` -> no path | No version/help/schema probe was possible | unsupported and unverified locally |
 | Other adapters | `command -v opencode` and `command -v aider` -> no path | No probe was attempted after absence was established | unsupported and unverified locally |
 
@@ -43,6 +46,7 @@ Authoritative documentation checked on 2026-09-22:
 
 - [Codex App Server](https://developers.openai.com/codex/app-server)
 - [Codex subagents](https://developers.openai.com/codex/subagents)
+- [Codex AGENTS.md discovery](https://developers.openai.com/codex/agent-configuration/agents-md)
 - [Claude Code CLI reference](https://docs.anthropic.com/en/docs/claude-code/cli-reference)
 - [Claude Code checkpointing](https://code.claude.com/docs/en/checkpointing)
 - [Gemini CLI documentation](https://geminicli.com/docs/)
@@ -57,11 +61,12 @@ Proof abbreviations in the matrix are exact references:
 
 - `C-app`: Codex App Server official page + `codex-0.155.1.json`.
 - `C-sub`: Codex subagents official page + `codex-0.155.1.json`.
+- `C-instructions`: Codex AGENTS.md discovery page + `codex-0.155.1.json`.
 - `A-cli`: Claude Code CLI reference + `claude-2.1.257.json`.
 - `A-checkpoint`: Claude checkpointing page + `claude-2.1.257.json`.
 - `G-doc`: Gemini CLI documentation + `gemini-unavailable.json`.
-- `Design/test`: the accepted design's Provider-native ownership section +
-  `session_tests.test_provider_capabilities`.
+- `Design/test`: the accepted design's Provider-native ownership section + the exact
+  local probe `python3 -m unittest session_tests.test_provider_capabilities.ProviderCapabilitiesTests.test_only_declared_astra_fields_can_be_built -v`.
 
 | Provider/version | Capability | Status; owner; decision | Transport | Official source + local probe |
 |---|---|---|---|---|
@@ -75,6 +80,7 @@ Proof abbreviations in the matrix are exact references:
 | Codex 0.155.1 | Subagents | native; provider; delegate | app-server | C-sub: `CollabAgentToolCallThreadItem`, `SubAgentActivityThreadItem` |
 | Codex 0.155.1 | Compaction and checkpoints | native; provider; delegate | app-server | C-app: `thread/compact/start`, `thread/revert`, `thread/rollback` |
 | Codex 0.155.1 | Headless transport | native; provider; delegate | app-server | C-app: app-server `stdio://` help surface |
+| Codex 0.155.1 | Instruction/configuration discovery | unsupported; provider; fallback | none | C-instructions: officially documented, but no installed app-server discovery witness was captured |
 | Codex 0.155.1 | Cross-runtime private-context isolation | unsupported; provider; fallback | none | C-app: no isolation proof in docs or fixture |
 | Claude 2.1.257 | Session identity | native; provider; delegate | claude-cli | A-cli: `--session-id` |
 | Claude 2.1.257 | Continuation | native; provider; delegate | claude-cli | A-cli: `--resume`, `--continue` |
@@ -86,6 +92,7 @@ Proof abbreviations in the matrix are exact references:
 | Claude 2.1.257 | Subagents and background agents | native; provider; delegate | claude-cli | A-cli: `--agents`, `--background` |
 | Claude 2.1.257 | Compaction and checkpoints | native; provider; delegate | claude-session | A-checkpoint: `--autocompact`, native checkpoint/history docs |
 | Claude 2.1.257 | Headless transport | native; provider; delegate | claude-print | A-cli: `--print`, stream JSON |
+| Claude 2.1.257 | Instruction/configuration discovery | native; provider; delegate | claude-cli-discovery | A-cli: `--setting-sources`, `CLAUDE.md auto-discovery` |
 | Claude 2.1.257 | Cross-runtime private-context isolation | unsupported; provider; fallback | none | A-cli: no isolation proof in docs or fixture |
 | Gemini uninstalled | Session identity | unsupported; provider; fallback | none | G-doc: advertised; executable absent |
 | Gemini uninstalled | Continuation | unsupported; provider; fallback | none | G-doc: session/history advertised; executable absent |
@@ -97,6 +104,7 @@ Proof abbreviations in the matrix are exact references:
 | Gemini uninstalled | Subagents | unsupported; provider; fallback | none | G-doc: subagents advertised; executable absent |
 | Gemini uninstalled | Compaction and checkpoints | unsupported; provider; fallback | none | G-doc: checkpointing and rewind advertised; executable absent |
 | Gemini uninstalled | Headless transport | unsupported; provider; fallback | none | G-doc: headless and ACP advertised; executable absent |
+| Gemini uninstalled | Instruction/configuration discovery | unsupported; provider; fallback | none | G-doc: `GEMINI.md` advertised; executable absent |
 | Gemini uninstalled | Cross-runtime private-context isolation | unsupported; provider; fallback | none | G-doc: no local isolation proof |
 | Any provider | Project/replica/runtime identity | astra; Astra; build | astra-runtime-registry | Design/test |
 | Any provider | Scoped projection | astra; Astra; build | astra-launch-projection | Design/test |
@@ -108,6 +116,11 @@ Proof abbreviations in the matrix are exact references:
 Provider versions not listed in the exact manifest and unknown providers receive an
 unsupported provider surface. The Astra-owned rows remain available because their
 ownership does not transfer when a provider changes.
+
+`session_tests.test_provider_capabilities.ProviderCapabilitiesTests.test_every_baseline_decision_has_appropriate_evidence`
+enforces non-empty official and local proof for every baseline build, delegate, and
+fallback row, as well as the status, owner, transport, and verification invariants for
+each decision.
 
 ## Deletion gate
 
