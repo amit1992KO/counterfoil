@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -40,23 +41,36 @@ def estimate_tokens(utf8_bytes: int) -> TokenEstimate:
     return TokenEstimate((utf8_bytes + 3) // 4)
 
 
-def source_transport(
-    path: Path,
-    manifest: dict,
-    *,
-    role: str,
-    declared_context: bool = False,
-) -> str:
-    """Classify an inventory source from its explicit Astra-owned semantics."""
-    if declared_context or role == "declared context":
-        return "embedded"
-    if role in {"project entry card", "Claude provider discovery", "Gemini provider discovery"}:
+def source_transport(path: Path, manifest: dict) -> str:
+    """Classify one source from an unmodified project manifest and its real path."""
+    root = _manifest_root(path, manifest)
+    if root is None:
+        return "not-available"
+    relative = path.expanduser().relative_to(root).as_posix()
+    if relative in {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}:
         return "provider-discovery"
-    if role in {"project manifest", "project method"}:
+    if relative in {".astra/project.json", str(manifest.get("method_file", ""))}:
         return "represented"
-    if role == "project guide":
+    if relative == str(manifest.get("guide_file", "")):
+        return "embedded"
+    if relative in {str(item) for item in manifest.get("context", [])}:
         return "embedded"
     return "not-available"
+
+
+def _manifest_root(path: Path, manifest: dict) -> Path | None:
+    """Find the source's real project root without extending the manifest contract."""
+    for candidate in path.expanduser().parents:
+        manifest_path = candidate / ".astra/project.json"
+        if manifest_path.is_symlink():
+            continue
+        try:
+            observed = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if observed == manifest:
+            return candidate
+    return None
 
 
 def _identity(value: Mapping[str, object]) -> dict:
@@ -96,7 +110,6 @@ def measure_launch_context(
     ):
         raise ValueError("Session and inventory identity must match exactly")
     manifest = dict(inventory["manifest"])
-    manifest["project"] = session_identity["project"]
     sources = []
     warnings = [
         "Astra measures only its rendered prompt; "
@@ -104,12 +117,7 @@ def measure_launch_context(
     ]
     for source in inventory.get("sources", []):
         row = dict(source)
-        row["transport"] = source_transport(
-            Path(row["path"]),
-            manifest,
-            role=str(row.get("role", "")),
-            declared_context=bool(row.get("declared_context")),
-        )
+        row["transport"] = source_transport(Path(row["path"]), manifest)
         sources.append(row)
         if row.get("availability") in {"refused", "unavailable"}:
             warnings.append(

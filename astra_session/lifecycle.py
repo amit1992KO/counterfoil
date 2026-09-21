@@ -135,8 +135,6 @@ def context_inventory(project: Path) -> dict:
             "transport": source_transport(
                 Path(source["path"]),
                 manifest,
-                role=source["role"],
-                declared_context=source["declared_context"],
             ),
         }
         for source in sources
