@@ -186,6 +186,27 @@ class SetupPreviewTests(SetupTestCase):
         self.assertTrue(targets["CLAUDE.md"]["after"].encode().startswith(b"before\n"))
         self.assertTrue(targets["CLAUDE.md"]["after"].encode().endswith(b"\nafter\n"))
 
+    def test_preview_normalizes_multiline_managed_bodies_to_a_crlf_target(self) -> None:
+        agents = self.project / "AGENTS.md"
+        agents.write_bytes(
+            b"before\r\n"
+            + SETUP_START.encode()
+            + b"\r\nold\r\n"
+            + SETUP_END.encode()
+            + b"\r\nafter\r\n"
+        )
+        proposal = self.proposal()
+        proposal["cards"]["AGENTS.md"] = "first line\nsecond line\nthird line"
+
+        plan = preview_setup(self.project, proposal)
+
+        after = next(
+            item["after"].encode() for item in plan["targets"] if item["path"] == "AGENTS.md"
+        )
+        self.assertTrue(after.startswith(b"before\r\n"))
+        self.assertTrue(after.endswith(b"\r\nafter\r\n"))
+        self.assertNotIn(b"\n", after.replace(b"\r\n", b""))
+
     def test_preview_reports_noop_hashes_source_pins_and_canonical_digest(self) -> None:
         first = preview_setup(self.project, self.proposal())
         proposal = self.proposal()

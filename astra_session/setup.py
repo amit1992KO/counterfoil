@@ -241,7 +241,9 @@ def _line_ending(data: bytes) -> bytes:
 
 
 def _managed_bytes(body: str, ending: bytes) -> bytes:
-    return ending.join((SETUP_START.encode(), body.encode("utf-8"), SETUP_END.encode()))
+    logical_body = body.replace("\r\n", "\n").replace("\r", "\n")
+    normalized_body = logical_body.encode("utf-8").replace(b"\n", ending)
+    return ending.join((SETUP_START.encode(), normalized_body, SETUP_END.encode()))
 
 
 def _preview_target(
