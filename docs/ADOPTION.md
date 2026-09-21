@@ -73,6 +73,23 @@ See the [interface](../astra_session/INTERFACE.md) for exact admission and recei
 
 ## Preserve project boundaries
 
+After adoption, `astra new PROJECT` creates an exact session. Inspect its preparation with
+`astra context PROJECT --budget --session SESSION --json` or `/context` in the TUI.
+For optional local setup, use `/setup` (**Ctrl+S**) and choose provider **Off**, **Claude** or
+**Codex**. Opening setup starts nothing and writes nothing. Headless model output is a strict
+proposal; review the target diffs, limits and digest before the separate **a** confirmation.
+
+The only setup targets are managed blocks in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and
+optional `.astra/SETUP.md`. Existing text outside those blocks and adoption bridges remain
+authoritative. Owner mappings are recommendations only; setup cannot migrate the manifest,
+install providers/skills, copy credentials, change home settings or deliver externally.
+Provider availability and whole-repository coverage remain unknown unless separately observed.
+
+Apply rechecks all pins and journals the transaction. While `.astra/state/.setup-apply.json`
+exists, project loading fails closed. The TUI retains a private plan copy and exact CLI recovery
+command. Recovery requires the same digest and only restores matching journaled bytes;
+unknown external edits are retained for reconciliation. See [setup recovery](TUI.md#project-local-setup).
+
 Adoption creates a stable identity, method files and managed native entry blocks while
 preserving existing instruction text. Method 2.1.0 is the new-adoption default, independently
 pinned separately from the application release. Existing manifests remain readable; profile labels do not

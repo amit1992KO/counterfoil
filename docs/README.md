@@ -1,7 +1,7 @@
 # Astra documentation
 
 Start with the [illustrated overview and installation](../README.md). The current
-application is 0.6.0; project method versions and schema labels are pinned separately.
+application is 0.7.0; project method versions and schema labels are pinned separately.
 Choose the guide that matches the work:
 
 | Document | Purpose |

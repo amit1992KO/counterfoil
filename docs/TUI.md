@@ -1,11 +1,11 @@
 # Astra in the terminal
 
-The 0.6.0 TUI is a small front door to exact saved sessions, provider-free fresh entry,
+The 0.7.0 TUI is a small front door to exact saved sessions, provider-free fresh entry,
 prepared-context inspection, and a prompt-first work view. It uses [Lazygit](https://github.com/jesseduffield/lazygit)'s keyboard context, [K9s](https://k9scli.io/)'s drill-down, [OpenCode](https://opencode.ai/docs/tui/)'s prompt and command pattern, and [Gum](https://github.com/charmbracelet/gum)'s focused choices. Astra's own contract is project identity, next-launch assignment, cited evidence, and explicit operator action.
 
 ## Open a session
 
-![Synthetic 0.6.0 bonded launcher at 112 by 28 cells, showing new and bootstrap keys](images/tui/08-bonded-launcher.svg)
+![Synthetic 0.7.0 bonded launcher at 112 by 28 cells, showing new and bootstrap keys](images/tui/08-bonded-launcher.svg)
 
 Bare `astra` opens the picker on an interactive terminal with Textual installed. If the current directory belongs to an adopted project, that project's sessions appear first. **Tab** toggles between this project and all saved projects; `/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted exact session. The lower detail line shows its full ID and path. Rows are ordered by recorded creation time; Astra does not claim a session is currently live or recently used.
 
@@ -17,7 +17,7 @@ Press **n** on the launcher to immediately create and activate a fresh session f
 
 Fresh entry prepares the current project context without calling the AI guide or opening a native provider. Home reports the exact fresh session ID and `context prepared · no provider started`. Ask a question or explicitly choose a provider when ready. A fresh single session started from a coordination child belongs to that active project; the existing coordination session remains available in the picker.
 
-![Synthetic 0.6.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
+![Synthetic 0.7.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
 
 Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
 
@@ -25,7 +25,7 @@ If adoption succeeds but session creation fails, the form names the created proj
 If a database error interrupts adoption, the form names the retained target and shows an exact
 `astra init PATH` recovery command to use after resolving the database error.
 
-![Synthetic 0.6.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
+![Synthetic 0.7.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
 
 Press **m** for a coordination session:
 
@@ -70,7 +70,60 @@ Use `/context` or **Project context** in the action palette. The source list use
 Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
 A project context change during collection refuses the inventory; refresh to collect it again.
 
-![Synthetic 0.6.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
+![Synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
+
+## Inspect the Astra budget
+
+The first context row, **Budget and capability evidence**, shows exact UTF-8 prompt bytes,
+the `ceil-utf8-bytes-divided-by-4` heuristic, allocation status and the unknown model window.
+Search `budget` to reach it. The two-line ledger keeps the Astra measurement separate from
+provider-owned context; the provider chooser repeats it. Source details also show byte size
+and `embedded`, `represented`, `provider-discovery` or `not-available` transport. Source sizes
+overlap and cannot be added to recover prompt size. Availability, selected/required/declared,
+loaded/called and applied/validated are separate evidence states; missing evidence is unknown,
+not zero or proof that an installed skill was used.
+
+![Synthetic 0.7.0 context budget detail](images/tui/12-context-budget.svg)
+
+## Project-local setup
+
+Open `/setup` or **Ctrl+S** from home. On a bonded launcher, **s** opens setup for the
+highlighted exact single-project session without asking the guide; create a session with **n**
+first if none exists. Literal `s` stays text inside inputs. Setup requires an adopted project;
+bootstrap leads to fresh home, where **Ctrl+S** is available.
+
+Opening the screen performs no provider call or write. Choose **Off**, **Claude**, or **Codex**
+and press **Enter** to generate a proposal. Off uses the deterministic shared service. Native
+headless generation runs in a background worker; **Esc** can return while it runs. Late results
+are bound to the requesting session and cannot replace another session's plan.
+
+The plan list contains a summary and each proposed target: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`
+and optional `.astra/SETUP.md`. **Enter** drills into scrollable exact diffs, hashes, full plan
+digest, project/provider identity, budget, omissions, conflicts, limits and owner recommendations.
+At 60×20 and 80×24, detail replaces the list; wider screens show both. Arrow/page keys scroll;
+**Esc** returns one level. **g** returns to provider selection for another explicit generation.
+
+Press **a** to open a separate confirmation field. Enter the displayed 12-character digest
+prefix (or full digest), then **Enter** to apply that exact plan. Wrong text writes nothing;
+**Esc** cancels confirmation. Astra first saves the complete plan privately under
+`STATE_ROOT/setup-plans/DIGEST.json`, then calls the same journaled apply service as the CLI.
+Navigation waits for apply to finish. Applying never launches a provider.
+
+On apply failure the plan remains available; summary details contain an exact shell-quoted
+`astra setup apply PROJECT --plan FILE --expected-plan-digest DIGEST` recovery/retry command.
+Resolve the reported condition first. Changed source or target pins require a new preview;
+do not edit the old plan or discard a pending journal. The shared recovery service preserves
+unknown external bytes and refuses to overwrite them. A saved recovery copy can be used after
+the TUI exits. Preview-only plans remain in memory until an apply confirmation. If saving the
+private recovery copy fails, apply does not begin and the plan remains in memory; resolve the
+storage error and confirm again before closing the app. Recovery storage rejects symlinks.
+
+![Synthetic provider-off setup diff; no provider or apply action](images/tui/13-headless-setup.svg)
+
+Setup only writes managed local blocks after confirmation. It does not change owner mappings,
+install tools or skills, authenticate, modify home configuration or perform external actions.
+Review model-proposed instructions for suitability as well as the exact diff: strict JSON and
+hash checks validate structure and freshness, not the wisdom of the proposed text.
 
 ## Keys and fallback
 
@@ -81,6 +134,7 @@ A project context change during collection refuses the inventory; refresh to col
 | Work | Type question · `/` actions · `Ctrl+N` fresh · `Tab` work · `Ctrl+P` providers · `?` help · `Esc` sessions |
 | Bootstrap | `Tab` next field · `Enter` on name creates · `Esc` cancel |
 | Context | `Tab` search/list · `Enter` detail · `↑`/`↓`/`PgDn` scroll · `r` refresh · `/` search · `Esc` back |
+| Setup | `Enter` generate/inspect · `a` digest confirmation · `g` choose provider · `Esc` back |
 | Focused view | `↑`/`↓` inspect · `Enter` choose · `/` actions · `Esc` return |
 
 `astra --plain` opens the line-oriented shell. Bare `astra` also uses that path if Textual is missing or input/output are not interactive terminals. `astra tui` requires the full-screen interface and reports when it cannot start.
@@ -89,10 +143,10 @@ For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The de
 
 ## Screenshot provenance
 
-The four current 0.6.0 SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, and bootstrap-form views. It does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
+The six current 0.7.0 SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, budget, setup-diff, and bootstrap-form views. It does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
 
 ```sh
 PYTHONPATH=. python3 examples/tui-screenshots/capture.py
 ```
 
-The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document 0.6.0 fast entry or the context viewer. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.
+The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document 0.7.0 fast entry or the context viewer. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.

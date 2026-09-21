@@ -1,4 +1,4 @@
-"""Capture Astra 0.6.0 Textual flows using only temporary synthetic projects."""
+"""Capture Astra 0.7.0 Textual flows using only temporary synthetic projects."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ CURRENT_CAPTURES = (
     "09-fresh-session-home.svg",
     "10-project-context.svg",
     "11-bootstrap-project.svg",
+    "12-context-budget.svg",
+    "13-headless-setup.svg",
 )
 
 
@@ -70,6 +72,18 @@ async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
             await pilot.pause()
             app.save_screenshot("10-project-context.svg", str(output))
 
+            app.query_one("#context-filter").value = "budget"
+            await pilot.pause()
+            await pilot.press("enter")
+            app.save_screenshot("12-context-budget.svg", str(output))
+
+            await pilot.press("escape", "escape", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            await pilot.pause()
+            app.save_screenshot("13-headless-setup.svg", str(output))
+
             app.action_launcher()
             app._show_bootstrap()
             app.query_one("#bootstrap-parent").value = "/tmp/astra-demo-projects"
@@ -114,8 +128,8 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=112)
     parser.add_argument("--height", type=int, default=28)
     args = parser.parse_args()
-    if args.width < 60 or args.height < 24:
-        parser.error("Capture needs at least 60 columns and 24 rows")
+    if args.width < 60 or args.height < 20:
+        parser.error("Capture needs at least 60 columns and 20 rows")
     asyncio.run(capture(args.output, (args.width, args.height)))
     for name in CURRENT_CAPTURES:
         print(args.output / name)

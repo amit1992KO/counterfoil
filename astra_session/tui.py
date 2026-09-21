@@ -7,6 +7,9 @@ store, assessment, review, handoff, and native launch functions as the CLI.
 from __future__ import annotations
 
 import asyncio
+import difflib
+import hashlib
+import json
 import shlex
 import sqlite3
 from pathlib import Path
@@ -22,18 +25,21 @@ from textual.widgets import Static as TextualStatic
 from textual.widgets.option_list import Option
 
 from . import assessment
+from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
 from .guide import GuideAnswer, ask_guide
 from .handoff import preview_handoff
-from .launch import launch
+from .launch import launch, prompt_for
 from .lifecycle import (
     bootstrap_destination,
     bootstrap_project,
     context_inventory,
     new_project_session,
 )
+from .method_upgrade import _sync_directory
 from .project import load_project
 from .review_cli import selected_sources
-from .store import Store
+from .setup import _target_bytes, apply_setup, propose_setup
+from .store import Store, atomic_json
 from .tui_state import (
     SessionChoice,
     create_multi_session,
@@ -53,6 +59,7 @@ class Static(TextualStatic):
 COMMANDS = (
     ("new", "New session", "Prepare a fresh session for this project; no provider starts"),
     ("context", "Project context", "Inspect prepared source paths, availability and versions"),
+    ("setup", "Project setup", "Preview local managed blocks; apply confirms an exact digest"),
     ("work", "Choose work", "Inspect work; Enter explicitly selects it for the next launch"),
     ("check", "Check selected work", "Save a structural assessment of admitted sources"),
     ("review", "Review assessment", "Record a verdict against the current exact digest"),
@@ -73,9 +80,9 @@ class AstraTui(App[None]):
     TITLE = "Astra"
 
     CSS = """
-    Screen { background: #101a22; color: #e6edf2; }
+    Screen { background: #0b1419; color: #b8c5cc; }
     .hidden { display: none; }
-    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context {
+    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context, #setup {
         height: 1fr; padding: 1 2;
     }
     .title { height: auto; text-style: bold; color: #e6edf2; }
@@ -84,10 +91,10 @@ class AstraTui(App[None]):
     .hint { height: auto; color: #9daebb; }
     .detail { height: auto; color: #9daebb; }
     .notice { height: auto; color: #d6ad64; }
-    OptionList { height: 1fr; background: #101a22; border: none; }
+    OptionList { height: 1fr; background: #0b1419; border: none; }
     OptionList:focus { border: none; }
     OptionList > .option-list--option-highlighted {
-        background: #173340; color: #e6edf2;
+        background: #172630; color: #79c0d8;
     }
     Input { height: 1; padding: 0 1; background: #172630; border: none; color: #e6edf2; }
     Input:focus { border: none; background: #1d3440; }
@@ -110,12 +117,19 @@ class AstraTui(App[None]):
     #context-filter { margin-bottom: 1; }
     #context-detail { height: auto; }
     #context-receipt { color: #d6ad64; }
+    #context-ledger, #setup-ledger { height: auto; color: #b8c5cc; }
+    #setup-body { height: 1fr; }
+    #setup-list, #setup-scroll { width: 1fr; height: 1fr; }
+    #setup-scroll { padding: 0 1; }
+    #setup-detail { height: auto; }
+    #setup-notice { color: #e6b566; max-height: 2; }
     """
 
     BINDINGS = [
         Binding("escape", "back", "Back", priority=True, show=False),
         Binding("ctrl+p", "providers", "Providers", priority=True, show=False),
         Binding("ctrl+n", "new_session", "New session", priority=True, show=False),
+        Binding("ctrl+s", "setup", "Setup", priority=True, show=False),
         Binding("tab", "tab", "Next", priority=True, show=False),
     ]
 
@@ -143,6 +157,19 @@ class AstraTui(App[None]):
         self.context: dict | None = None
         self.context_selected: int | None = None
         self.context_detail_open = False
+        self.context_budget: dict | None = None
+        self.setup_plan: dict | None = None
+        self.setup_plan_path: Path | None = None
+        self.setup_session_id: str | None = None
+        self.setup_return = "home"
+        self.setup_provider = "off"
+        self.setup_budget: dict | None = None
+        self.setup_detail_open = False
+        self.setup_busy = False
+        self.setup_applying = False
+        self.setup_error = ""
+        self.setup_diff: dict[str, str] = {}
+        self.setup_choosing = True
 
     def compose(self) -> ComposeResult:
         with Vertical(id="launcher"):
@@ -153,7 +180,7 @@ class AstraTui(App[None]):
             yield OptionList(id="session-list")
             yield Static(id="launcher-detail", classes="detail")
             yield Static(
-                "Enter resume   n new   b bootstrap   m multi\n"
+                "Enter resume   n new   b bootstrap   m multi   s setup\n"
                 "Tab scope   / find   ? help   q quit",
                 classes="hint",
             )
@@ -188,7 +215,8 @@ class AstraTui(App[None]):
             yield Static(id="home-unknown", classes="detail")
             yield Input(placeholder="Ask Astra ›", id="ask")
             yield Static(
-                "/ actions   Ctrl+N new   Ctrl+P provider\nTab work   Esc sessions   ? help",
+                "/ actions   Ctrl+N new   Ctrl+P provider\n"
+                "Ctrl+S setup   Tab work   Esc sessions   ? help",
                 id="home-hint",
                 classes="hint",
             )
@@ -233,6 +261,7 @@ class AstraTui(App[None]):
         with Vertical(id="context", classes="hidden"):
             yield Static("astra  Project context", classes="title")
             yield Static(id="context-scope", classes="scope")
+            yield Static(id="context-ledger")
             yield Static("─" * 48, classes="line")
             with Horizontal(id="context-body"):
                 with Vertical(id="context-sources"):
@@ -242,6 +271,17 @@ class AstraTui(App[None]):
                     yield Static(id="context-detail")
             yield Static(id="context-receipt", classes="notice")
             yield Static(id="context-hint", classes="hint")
+        with Vertical(id="setup", classes="hidden"):
+            yield Static("astra  Project setup", classes="title")
+            yield Static(id="setup-scope", classes="scope")
+            yield Static(id="setup-ledger")
+            with Horizontal(id="setup-body"):
+                yield OptionList(id="setup-list")
+                with VerticalScroll(id="setup-scroll", can_focus=True):
+                    yield Static(id="setup-detail")
+            yield Input(id="setup-confirm", classes="hidden")
+            yield Static(id="setup-notice", classes="notice")
+            yield Static(id="setup-hint", classes="hint")
 
     def on_mount(self) -> None:
         self._refresh_launcher()
@@ -261,9 +301,11 @@ class AstraTui(App[None]):
             "review-view",
             "bootstrap",
             "context",
+            "setup",
         ):
             self.query_one(f"#{widget_id}").styles.padding = (0, 1) if compact else (1, 2)
         self._set_context_layout()
+        self._set_setup_layout()
 
     def _set_context_layout(self) -> None:
         narrow = self.size.width < 100
@@ -289,6 +331,7 @@ class AstraTui(App[None]):
             ("review", "review-view"),
             ("bootstrap", "bootstrap"),
             ("context", "context"),
+            ("setup", "setup"),
         ):
             widget = self.query_one(f"#{widget_id}")
             widget.set_class(name != view, "hidden")
@@ -612,6 +655,329 @@ class AstraTui(App[None]):
         else:
             self.query_one("#focus-list", OptionList).focus()
 
+    def _current_budget(self) -> dict:
+        if self.session_id is None:
+            raise ValueError("Choose an exact session first")
+        session = self.store.for_launch(self.session_id)
+        return measure_launch_context(
+            session,
+            prompt_for(session, PREFLIGHT_ATTACHMENT_ID),
+            context_inventory(Path(session["project"])),
+        )
+
+    @staticmethod
+    def _budget_ledger(budget: dict) -> str:
+        prompt = budget["prompt"]
+        return (
+            f"Astra prompt: {prompt['utf8_bytes']} bytes / "
+            f"{prompt['token_estimate']['value']} heuristic tokens\n"
+            "Provider context: unknown · tools, skills, history…"
+        )
+
+    @staticmethod
+    def _budget_detail(budget: dict) -> str:
+        prompt = budget["prompt"]
+        capabilities = budget["capability_lifecycle"]
+        return (
+            f"Exact Astra prompt: {prompt['utf8_bytes']} UTF-8 bytes\n"
+            f"Heuristic tokens: {prompt['token_estimate']['value']}\n"
+            f"Method: {prompt['token_estimate']['method']}\n\n"
+            f"Input allocation: {prompt.get('allocation_tokens', 'unknown')}\n"
+            f"Allocation status: {prompt['allocation_status']}\n"
+            "Model window: unknown\n\nCapability evidence counts\n"
+            + "\n".join(
+                f"{key}: {len(value) if isinstance(value, list) else value}"
+                for key, value in capabilities.items()
+            )
+            + "\n\nProvider context not measured\n"
+            + "\n".join(budget["excluded_surfaces"])
+            + "\n\nWarnings\n"
+            + "\n".join(budget["warnings"])
+            + "\n\nSource sizes overlap; they are not an additive prompt total. "
+            "An estimate does not prove fit, attention or compliance."
+        )
+
+    def action_setup(self) -> None:
+        if self.view not in {"home", "launcher"}:
+            return
+        origin = self.view
+        try:
+            if origin == "launcher":
+                listing = self.query_one("#session-list", OptionList)
+                if self.entry_project is None or listing.highlighted is None:
+                    raise ValueError("Open or create an exact project session first")
+                selected = listing.get_option_at_index(listing.highlighted).id
+                choice = next(item for item in self.visible_choices if item.id == selected)
+                if (
+                    choice.kind != "single-project"
+                    or Path(choice.project) != self.entry_project
+                ):
+                    raise ValueError("Open an exact project session first")
+                self.session_id = choice.id
+                self.coordination_id = None
+            budget = self._current_budget()
+            if self.setup_session_id != self.session_id:
+                self.setup_plan = None
+                self.setup_plan_path = None
+                self.setup_error = ""
+            self.setup_return = origin
+            self.setup_session_id = self.session_id
+            self.setup_budget = budget
+            self.query_one("#setup-scope", Static).update(
+                f"{Path(budget['session']['project']).name} · session {self.session_id[-6:]}"
+            )
+            self.query_one("#setup-ledger", Static).update(self._budget_ledger(budget))
+            self.query_one("#setup-confirm").add_class("hidden")
+            self._show("setup")
+            if self.setup_plan:
+                self._render_setup_plan()
+            else:
+                self._setup_provider_choices()
+        except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:
+            self._notice(f"Setup unavailable: {exc}")
+
+    def _set_setup_layout(self) -> None:
+        narrow = self.size.width < 100
+        self.query_one("#setup-list").set_class(narrow and self.setup_detail_open, "hidden")
+        self.query_one("#setup-scroll").set_class(
+            narrow and not self.setup_detail_open, "hidden"
+        )
+        self.query_one("#setup-hint", Static).update(
+            "Applying reviewed plan…"
+            if self.setup_applying
+            else "Generating…   Esc return"
+            if self.setup_busy
+            else "Enter generate proposal   Esc back"
+            if self.setup_choosing
+            else "Enter inspect   a apply   g generate   Esc back\n↑↓ / PgDn scroll details"
+        )
+
+    def _setup_provider_choices(self) -> None:
+        self.setup_choosing = True
+        self.setup_detail_open = False
+        listing = self.query_one("#setup-list", OptionList)
+        listing.clear_options()
+        for provider, label in (
+            ("off", "Off · deterministic local preview"),
+            ("claude", "Claude · headless proposal"),
+            ("codex", "Codex · headless proposal"),
+        ):
+            listing.add_option(Option(label, id=provider))
+        listing.highlighted = 0
+        self.query_one("#setup-detail", Static).update(
+            "Choose a proposal provider.\n\n"
+            "Opening setup writes nothing and starts no provider. "
+            "Enter generates a proposal; apply is a separate digest confirmation.\n\n"
+            "Targets: AGENTS.md, CLAUDE.md, GEMINI.md, .astra/SETUP.md.\n\n"
+            "Claude/Codex use bounded read-only headless execution. Gemini and custom "
+            "adapters are unsupported. No installation, credentials or owner changes."
+        )
+        self.query_one("#setup-notice", Static).update("Choose provider · no project writes")
+        self._set_setup_layout()
+        listing.focus()
+
+    def _generate_setup(self, provider: str) -> None:
+        if self.setup_busy or self.setup_session_id is None or self.setup_budget is None:
+            return
+        self.setup_busy = True
+        self.query_one("#setup-confirm").add_class("hidden")
+        self.query_one("#setup-notice", Static).update(f"Generating {provider} proposal…")
+        self._set_setup_layout()
+        self.run_worker(
+            self._generate_setup_async(
+                self.setup_session_id, Path(self.setup_budget["session"]["project"]), provider
+            ),
+            group="setup",
+            exit_on_error=False,
+        )
+
+    async def _generate_setup_async(
+        self, session_id: str, project: Path, provider: str
+    ) -> None:
+        try:
+            result = await asyncio.to_thread(
+                propose_setup, self.store, project, provider, session_id
+            )
+            if session_id != self.session_id or session_id != self.setup_session_id:
+                return
+            self.setup_plan = result["plan"]
+            self.setup_budget = result["budget"]
+            self.setup_provider = provider
+            self.query_one("#setup-scope", Static).update(
+                f"{project.name} · provider {provider} · proposal only"
+            )
+            self.setup_plan_path = None
+            self.setup_error = ""
+            self.setup_diff = {}
+            for row in self.setup_plan["targets"]:
+                # Display only verified before bytes; service pins remain authoritative.
+                before = _target_bytes(project, row["path"])
+                digest = hashlib.sha256(before).hexdigest() if before is not None else None
+                if digest != row.get("before_sha256"):
+                    self.setup_diff[row["path"]] = (
+                        "Before bytes changed; regenerate the preview."
+                    )
+                elif "after" in row:
+                    self.setup_diff[row["path"]] = (
+                        "".join(
+                            difflib.unified_diff(
+                                (before or b"").decode().splitlines(keepends=True),
+                                row["after"].splitlines(keepends=True),
+                                fromfile=row["path"] + " (before)",
+                                tofile=row["path"] + " (after)",
+                            )
+                        )
+                        or "No changes."
+                    )
+            self._render_setup_plan()
+            self.query_one("#setup-notice", Static).update(
+                "Preview only · a confirms apply separately"
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if session_id == self.session_id and session_id == self.setup_session_id:
+                self.setup_error = f"Proposal refused: {exc}"
+                if self.setup_plan:
+                    self._render_setup_plan()
+                self.query_one("#setup-notice", Static).update(self.setup_error)
+                self.query_one("#setup-detail", Static).update(self.setup_error)
+        finally:
+            self.setup_busy = False
+            self._set_setup_layout()
+
+    def _render_setup_plan(self) -> None:
+        if not self.setup_plan:
+            return
+        self.setup_choosing = False
+        self.setup_detail_open = False
+        listing = self.query_one("#setup-list", OptionList)
+        listing.clear_options()
+        listing.add_option(Option("Plan · budget, owners and limits", id="summary"))
+        for row in self.setup_plan["targets"]:
+            listing.add_option(Option(Text(f"{row['path']} · {row['action']}"), id=row["path"]))
+        listing.highlighted = 0
+        self._show_setup_detail("summary")
+        self._set_setup_layout()
+        if self.view == "setup":
+            listing.focus()
+
+    def _show_setup_detail(self, key: str, *, inspect: bool = False) -> None:
+        plan = self.setup_plan
+        if plan is None:
+            return
+        if key == "summary":
+            detail = (
+                f"Project: {plan['project']}\nProvider: {self.setup_provider}\n"
+                f"Ready: {plan['ready']}\nPlan digest: {plan['plan_digest']}\n\n"
+                f"Omissions: {json.dumps(plan['omissions'], ensure_ascii=False)}\n"
+                f"Conflicts: {json.dumps(plan['conflicts'], ensure_ascii=False)}\n"
+                "Owner recommendations (proposal only): "
+                f"{json.dumps(plan['owner_recommendations'], ensure_ascii=False)}\n\n"
+                "Limits\n"
+                + "\n".join(plan["limits"])
+                + "\n\n"
+                + self._budget_detail(self.setup_budget)
+            )
+            if self.setup_error:
+                detail = self.setup_error + "\n\n" + detail
+            if self.setup_plan_path:
+                detail = (
+                    "Recovery / retry with the same plan:\n"
+                    + self._setup_recovery_command()
+                    + "\n\n"
+                    + detail
+                )
+        else:
+            row = next(item for item in plan["targets"] if item["path"] == key)
+            detail = (
+                f"{key} · {row['action']}\nBefore SHA-256: {row.get('before_sha256')}\n"
+                f"After SHA-256: {row.get('after_sha256')}\n\n"
+                + self.setup_diff.get(key, "No diff available; inspect conflicts in the plan.")
+            )
+        self.query_one("#setup-detail", Static).update(detail)
+        if inspect:
+            self.setup_detail_open = True
+            self._set_setup_layout()
+            scroll = self.query_one("#setup-scroll", VerticalScroll)
+            scroll.scroll_home(animate=False)
+            scroll.focus()
+
+    def _confirm_setup(self) -> None:
+        if self.setup_busy or not self.setup_plan or not self.setup_plan["ready"]:
+            return
+        field = self.query_one("#setup-confirm", Input)
+        field.value = ""
+        field.placeholder = f"Type digest {self.setup_plan['plan_digest'][:12]} then Enter"
+        field.remove_class("hidden")
+        self.query_one("#setup-notice", Static).update("Confirm exact plan · Esc cancels")
+        field.focus()
+
+    def _setup_recovery_command(self) -> str:
+        return (
+            f"astra setup apply {shlex.quote(self.setup_plan['project'])} "
+            f"--plan {shlex.quote(str(self.setup_plan_path))} "
+            f"--expected-plan-digest {self.setup_plan['plan_digest']}"
+        )
+
+    def _apply_setup_confirmed(self, value: str) -> None:
+        if (
+            self.setup_busy
+            or not self.setup_plan
+            or self.query_one("#setup-confirm").has_class("hidden")
+        ):
+            return
+        digest = self.setup_plan["plan_digest"]
+        if value.strip() not in {digest, digest[:12]}:
+            self.query_one("#setup-notice", Static).update(
+                "Plan digest mismatch; no files changed"
+            )
+            return
+        self.setup_busy = True
+        self.setup_applying = True
+        self.query_one("#setup-confirm").add_class("hidden")
+        self.query_one("#setup-notice", Static).update("Applying reviewed plan…")
+        self.run_worker(
+            self._apply_setup_async(self.setup_plan), group="setup", exit_on_error=False
+        )
+
+    async def _apply_setup_async(self, plan: dict) -> None:
+        try:
+            self.setup_plan_path = None
+            self.setup_plan_path = await asyncio.to_thread(self._save_setup_plan, plan)
+            await asyncio.to_thread(
+                apply_setup, Path(plan["project"]), plan, plan["plan_digest"]
+            )
+            self.setup_error = ""
+            self.query_one("#setup-notice", Static).update(
+                "Applied reviewed local setup · no provider started"
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.setup_error = f"Apply refused: {exc}"
+            self.query_one("#setup-notice", Static).update(
+                "Apply refused · plan retained; recovery in details"
+            )
+            self._show_setup_detail("summary", inspect=True)
+        finally:
+            self.setup_busy = False
+            self.setup_applying = False
+            self._set_setup_layout()
+
+    def _save_setup_plan(self, plan: dict) -> Path:
+        project = Path(plan["project"])
+        root = self.store.root
+        folder = root / "setup-plans"
+        path = folder / f"{plan['plan_digest']}.json"
+        if (
+            root.resolve() != root
+            or folder.is_symlink()
+            or folder.resolve().is_relative_to(project)
+            or path.is_symlink()
+        ):
+            raise ValueError("Recovery copy must stay in private state outside the project")
+        atomic_json(path, plan)
+        _sync_directory(folder)
+        _sync_directory(root)
+        return path
+
     def action_context(self) -> None:
         if self.session_id is None:
             return
@@ -629,6 +995,12 @@ class AstraTui(App[None]):
         try:
             session = self.store.for_launch(self.session_id)
             self.context = context_inventory(Path(session["project"]))
+            self.context_budget = measure_launch_context(
+                session, prompt_for(session, PREFLIGHT_ATTACHMENT_ID), self.context
+            )
+            self.query_one("#context-ledger", Static).update(
+                self._budget_ledger(self.context_budget)
+            )
             self.query_one("#context-scope", Static).update(
                 f"{Path(self.context['project']).name} · {self.session_id}\n"
                 f"Method r{self.context['method_revision']} · "
@@ -640,6 +1012,10 @@ class AstraTui(App[None]):
             self._render_context_sources()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.context = None
+            self.context_budget = None
+            self.query_one("#context-ledger", Static).update(
+                "Astra prompt: unavailable\nProvider context: unknown"
+            )
             self.context_selected = None
             self.query_one("#context-list", OptionList).clear_options()
             self.query_one("#context-detail", Static).update("No current inventory available.")
@@ -652,6 +1028,9 @@ class AstraTui(App[None]):
         listing = self.query_one("#context-list", OptionList)
         listing.clear_options()
         matching = []
+        if not query or query in "budget capabilities allocation tokens unknown":
+            matching.append(-1)
+            listing.add_option(Option("Budget and capability evidence", id="-1"))
         for index, source in enumerate(self.context["sources"]):
             if (
                 query
@@ -676,6 +1055,12 @@ class AstraTui(App[None]):
             self.query_one("#context-detail", Static).update("No matching sources.")
 
     def _show_context_source(self, index: int) -> None:
+        if index == -1 and self.context_budget:
+            self.context_selected = -1
+            self.query_one("#context-detail", Static).update(
+                self._budget_detail(self.context_budget)
+            )
+            return
         if self.context is None or not 0 <= index < len(self.context["sources"]):
             return
         self.context_selected = index
@@ -685,6 +1070,7 @@ class AstraTui(App[None]):
             f"Path: {source['path']}\n\n"
             f"Role: {source['role']}\n"
             f"Availability: {source['availability']}\n"
+            f"Size: {source['size_bytes']} bytes · Transport: {source['transport']}\n"
             f"Declared: {'yes' if source['declared_context'] else 'no'}\n\n"
             f"Digest (SHA-256): {source['digest'] or 'unavailable'}\n\n"
             f"mtime (Unix ns): {modified if modified is not None else 'unavailable'}\n\n"
@@ -728,7 +1114,10 @@ class AstraTui(App[None]):
                 ("claude", "Claude", "Open the native Claude CLI for this exact session"),
                 ("codex", "Codex", "Open the native Codex CLI for this exact session"),
             ]
-            scope.update("Astra pauses while the native CLI owns this terminal")
+            try:
+                scope.update(self._budget_ledger(self._current_budget()))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                scope.update(f"Astra prompt unavailable: {exc}\nProvider context: unknown")
             hint.update("Enter launch   Esc return")
         elif kind == "work":
             selected = (
@@ -847,6 +1236,8 @@ class AstraTui(App[None]):
                 self._show_bootstrap()
             elif key == "m":
                 self._show_create("multi")
+            elif key == "s":
+                self.action_setup()
             elif key == "q":
                 self.exit()
             elif key == "/":
@@ -875,6 +1266,13 @@ class AstraTui(App[None]):
                 self.query_one("#context-filter", Input).focus()
             else:
                 return
+        elif self.view == "setup":
+            if key == "a":
+                self._confirm_setup()
+            elif key == "g" and not self.setup_busy:
+                self._setup_provider_choices()
+            else:
+                return
         elif self.view == "focus":
             if key == "/":
                 self._open_focus("commands")
@@ -901,6 +1299,11 @@ class AstraTui(App[None]):
             self._choose_focus(key)
         elif event.option_list.id == "context-list":
             self._inspect_context_source()
+        elif event.option_list.id == "setup-list":
+            if self.setup_choosing:
+                self._generate_setup(key)
+            else:
+                self._show_setup_detail(key, inspect=True)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         key = event.option.id
@@ -916,6 +1319,10 @@ class AstraTui(App[None]):
                     self.focus_work_ref = item[0]
         elif event.option_list.id == "context-list" and key is not None:
             self._show_context_source(int(key))
+        elif (
+            event.option_list.id == "setup-list" and key is not None and not self.setup_choosing
+        ):
+            self._show_setup_detail(key)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "launcher-filter" and self.view == "launcher":
@@ -949,6 +1356,8 @@ class AstraTui(App[None]):
             self._bootstrap()
         elif event.input.id == "context-filter":
             self._inspect_context_source()
+        elif event.input.id == "setup-confirm":
+            self._apply_setup_confirmed(event.value)
         elif event.input.id == "ask":
             question = event.value.strip()
             event.input.value = ""
@@ -971,6 +1380,7 @@ class AstraTui(App[None]):
             actions = {
                 "new": self.action_new_session,
                 "context": self.action_context,
+                "setup": self.action_setup,
                 "work": lambda: self._open_focus("work"),
                 "check": self.action_check_work,
                 "review": self.action_review,
@@ -1105,6 +1515,22 @@ class AstraTui(App[None]):
             else:
                 self._show("home")
                 self.query_one("#ask", Input).focus()
+        elif self.view == "setup":
+            if self.setup_applying:
+                return
+            confirmation = self.query_one("#setup-confirm", Input)
+            if not confirmation.has_class("hidden"):
+                confirmation.add_class("hidden")
+                self.query_one("#setup-list").focus()
+            elif self.setup_detail_open:
+                self.setup_detail_open = False
+                self._set_setup_layout()
+                self.query_one("#setup-list").focus()
+            else:
+                self._show(self.setup_return)
+                self.query_one(
+                    "#session-list" if self.setup_return == "launcher" else "#ask"
+                ).focus()
         elif self.view == "context":
             if self.context_detail_open:
                 self.context_detail_open = False

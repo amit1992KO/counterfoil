@@ -6,6 +6,7 @@ import json
 import shlex
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,9 +14,12 @@ from unittest.mock import patch
 from textual.containers import VerticalScroll
 from textual.widgets import Input, OptionList
 
+from astra_session.context_budget import PREFLIGHT_ATTACHMENT_ID
+from astra_session.launch import prompt_for
 from astra_session.lifecycle import new_project_session
 from astra_session.primitives import PrimitiveStore
 from astra_session.project import initialize, revise_method
+from astra_session.setup import SETUP_START
 from astra_session.store import Store
 from astra_session.tui import AstraTui
 
@@ -37,6 +41,223 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             guard = patch(f"astra_session.tui.{boundary}", side_effect=AssertionError(boundary))
             guard.start()
             self.addCleanup(guard.stop)
+
+    async def test_budget_exposes_exact_prompt_and_unknown_surfaces_at_all_sizes(self) -> None:
+        # Catches missing budget presentation or falsely measured provider surfaces.
+        for size in ((60, 20), (80, 24), (120, 32)):
+            app = AstraTui(self.store, self.project)
+            async with app.run_test(size=size) as pilot:
+                await pilot.press("n", "ctrl+p")
+                self.assertIn("heuristic", str(app.query_one("#focus-scope").render()))
+                await pilot.press("escape")
+                app.query_one("#ask", Input).value = "/context"
+                await pilot.press("enter")
+                exact = len(
+                    prompt_for(
+                        self.store.for_launch(app.session_id), PREFLIGHT_ATTACHMENT_ID
+                    ).encode()
+                )
+                ledger = str(app.query_one("#context-ledger").render())
+                self.assertIn(f"{exact} bytes", ledger)
+                self.assertIn("heuristic", ledger)
+                field = app.query_one("#context-filter", Input)
+                field.value = "budget"
+                await pilot.pause()
+                await pilot.press("enter")
+                detail = str(app.query_one("#context-detail").render())
+                for expected in (
+                    "not-evaluated",
+                    "Model window: unknown",
+                    "available: unknown",
+                    "loaded: unknown",
+                    "skill catalogs and bodies",
+                    "tool schemas/results",
+                    "ceil-utf8-bytes-divided-by-4",
+                ):
+                    self.assertIn(expected, detail)
+                self.assertLessEqual(app.query_one("#context-hint").region.bottom, size[1])
+                await pilot.press("escape")
+                field.value = "AGENTS.md"
+                field.focus()
+                await pilot.pause()
+                await pilot.press("enter")
+                self.assertIn(
+                    "provider-discovery", str(app.query_one("#context-detail").render())
+                )
+                self.assertIn("bytes", str(app.query_one("#context-detail").render()))
+
+    async def test_setup_preview_is_read_only_scrollable_and_apply_requires_digest(
+        self,
+    ) -> None:
+        # Catches screen-opening writes, accidental apply, or lost compact-screen actions.
+        for size in ((60, 20), (80, 24), (120, 32)):
+            before = {
+                p.relative_to(self.project): p.read_bytes()
+                for p in self.project.rglob("*")
+                if p.is_file()
+            }
+            app = AstraTui(self.store, self.project)
+            with patch(
+                "astra_session.setup.run_setup_provider",
+                side_effect=AssertionError("provider started"),
+            ):
+                async with app.run_test(size=size) as pilot:
+                    await pilot.press("n")
+                    app.query_one("#ask", Input).value = "/setup"
+                    await pilot.press("enter")
+                    self.assertEqual(app.view, "setup")
+                    self.assertIsNone(app.setup_plan)
+                    await pilot.press("enter")  # provider off
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    self.assertEqual(len(app.setup_plan["targets"]), 4)
+                    after = {
+                        p.relative_to(self.project): p.read_bytes()
+                        for p in self.project.rglob("*")
+                        if p.is_file()
+                    }
+                    self.assertEqual(before, after)
+                    await pilot.press("enter")  # summary drilldown
+                    detail = str(app.query_one("#setup-detail").render())
+                    for expected in (
+                        "off",
+                        "Omissions",
+                        "Owner recommendations",
+                        app.setup_plan["plan_digest"],
+                    ):
+                        self.assertIn(expected, detail)
+                    scroll = app.query_one("#setup-scroll", VerticalScroll)
+                    scroll.scroll_end(animate=False)
+                    await pilot.pause()
+                    self.assertGreater(scroll.scroll_y, 0)
+                    self.assertLessEqual(app.query_one("#setup-hint").region.bottom, size[1])
+                    await pilot.press("a")
+                    field = app.query_one("#setup-confirm", Input)
+                    field.value = "wrong"
+                    await pilot.press("enter")
+                    self.assertNotIn(SETUP_START, (self.project / "AGENTS.md").read_text())
+                    self.assertIn("digest", str(app.query_one("#setup-notice").render()))
+                    field.value = app.setup_plan["plan_digest"][:12]
+                    await pilot.press("enter")
+                    await app.workers.wait_for_complete()
+                    self.assertIn(SETUP_START, (self.project / "AGENTS.md").read_text())
+                    self.assertIn("Applied", str(app.query_one("#setup-notice").render()))
+            # Restore only this synthetic fixture for the next size.
+            for p in self.project.rglob("*"):
+                if p.is_file() and p.relative_to(self.project) not in before:
+                    p.unlink()
+            for relative, content in before.items():
+                (self.project / relative).write_bytes(content)
+
+    async def test_setup_headless_work_is_async_and_late_result_stays_with_its_session(
+        self,
+    ) -> None:
+        # Only the external provider is delayed; shared snapshot and validation stay real.
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(project, provider, prompt, **kwargs):
+            entered.set()
+            release.wait(5)
+            raise ValueError("synthetic provider refusal")
+
+        app = AstraTui(self.store, self.project)
+        with patch("astra_session.setup.run_setup_provider", side_effect=delayed):
+            async with app.run_test(size=(60, 20)) as pilot:
+                await pilot.press("n", "ctrl+s")
+                self.assertEqual(app.view, "setup")
+                await pilot.press("down", "enter")
+                await pilot.pause()
+                self.assertTrue(entered.is_set())
+                await pilot.press("escape")
+                self.assertEqual(app.view, "home")
+                await pilot.press("ctrl+n")
+                release.set()
+                await app.workers.wait_for_complete()
+                self.assertEqual(app.view, "home")
+                self.assertIsNone(app.setup_plan)
+
+    async def test_setup_apply_failure_retains_plan_and_exact_cli_recovery(self) -> None:
+        # Catches recovery depending on project loading or losing the reviewed plan.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s")
+            self.assertEqual(app.view, "setup")
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            plan = app.setup_plan
+            (self.project / "AGENTS.md").write_text("external edit\n")
+            await pilot.press("a")
+            app.query_one("#setup-confirm", Input).value = plan["plan_digest"][:12]
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            self.assertEqual(app.setup_plan, plan)
+            self.assertEqual((self.project / "AGENTS.md").read_text(), "external edit\n")
+            self.assertEqual(json.loads(app.setup_plan_path.read_text()), plan)
+            detail = str(app.query_one("#setup-detail").render())
+            self.assertIn(f"astra setup apply {shlex.quote(str(self.project))}", detail)
+            self.assertIn(f"--plan {shlex.quote(str(app.setup_plan_path))}", detail)
+            self.assertIn(f"--expected-plan-digest {plan['plan_digest']}", detail)
+
+    async def test_setup_target_diff_and_pending_apply_block_navigation(self) -> None:
+        # Catches applying the wrong session or hiding a transaction in progress.
+        entered, release = threading.Event(), threading.Event()
+        from astra_session.setup import apply_setup
+
+        def delayed_apply(*args):
+            entered.set()
+            release.wait(5)
+            return apply_setup(*args)
+
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            detail = str(app.query_one("#setup-detail").render())
+            self.assertIn("--- AGENTS.md (before)", detail)
+            self.assertIn("+++ AGENTS.md (after)", detail)
+            self.assertIn("+<!-- ASTRA LOCAL SETUP START -->", detail)
+            await pilot.press("a")
+            app.query_one("#setup-confirm", Input).value = app.setup_plan["plan_digest"][:12]
+            with patch("astra_session.tui.apply_setup", side_effect=delayed_apply):
+                await pilot.press("enter")
+                await pilot.pause()
+                self.assertTrue(entered.is_set())
+                await pilot.press("escape", "escape", "ctrl+n")
+                self.assertEqual(app.view, "setup")
+                release.set()
+                await app.workers.wait_for_complete()
+
+    async def test_setup_recovery_copy_refuses_symlink_into_project_before_apply(self) -> None:
+        # Catches private recovery storage escaping into an unapproved project path.
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("n", "ctrl+s", "enter")
+            await app.workers.wait_for_complete()
+            plan = app.setup_plan
+            (self.store.root / "setup-plans").symlink_to(self.project, target_is_directory=True)
+            await pilot.press("a")
+            app.query_one("#setup-confirm", Input).value = plan["plan_digest"][:12]
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            self.assertFalse((self.project / f"{plan['plan_digest']}.json").exists())
+            self.assertNotIn(SETUP_START, (self.project / "AGENTS.md").read_text())
+            self.assertIsNone(app.setup_plan_path)
+            self.assertEqual(app.setup_plan, plan)
+
+    async def test_bonded_launcher_setup_uses_selected_session_and_preserves_typing(
+        self,
+    ) -> None:
+        session = new_project_session(self.store, self.project)
+        app = AstraTui(self.store, self.project)
+        async with app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("s")
+            self.assertEqual(app.view, "setup")
+            self.assertEqual(app.session_id, session["id"])
+            self.assertIsNone(app.setup_plan)
+            await pilot.press("escape", "n", "s")
+            self.assertEqual(app.query_one("#ask", Input).value, "s")
 
     async def test_fast_shortcuts_create_distinct_current_context_without_provider(
         self,

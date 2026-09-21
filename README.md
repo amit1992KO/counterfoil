@@ -2,7 +2,7 @@
 
 **A quiet terminal home for AI work across projects.** Pick up an exact session, see what local evidence supports, ask what matters, and continue in Claude or Codex without losing the project's identity.
 
-![Synthetic 0.6.0 launcher with a bonded project and visible new/bootstrap keys](docs/images/tui/08-bonded-launcher.svg)
+![Synthetic 0.7.0 launcher with a bonded project and visible new/bootstrap keys](docs/images/tui/08-bonded-launcher.svg)
 
 Bare `astra` opens this picker in an interactive terminal. **Enter** resumes the highlighted
 session; **n** starts a fresh session for a bonded current project; **b** opens the new-project
@@ -15,7 +15,7 @@ you open a row.
 astra  →  Enter a session  →  Ask Astra or Ctrl+P to continue in a native CLI
 ```
 
-![Synthetic 0.6.0 fresh session home with a prepared-context, no-provider receipt](docs/images/tui/09-fresh-session-home.svg)
+![Synthetic 0.7.0 fresh session home with a prepared-context, no-provider receipt](docs/images/tui/09-fresh-session-home.svg)
 
 The work view keeps three things in sight: **which project and session are active**, **which work is assigned to the next native launch**, and **what Astra can currently say from bounded local sources**. The guide gives a short answer with source IDs, a proposed next move, and an explicit limit. Its suggestion never performs an action.
 
@@ -28,11 +28,27 @@ project context but does not start the guide or a provider; the receipt says
 versions of those prepared inputs before selecting an AI provider. Prepared inputs are not proof
 that a provider received, acknowledged, or followed them.
 
-![Synthetic 0.6.0 project-context viewer, showing a local source inventory](docs/images/tui/10-project-context.svg)
+![Synthetic 0.7.0 project-context viewer, showing a local source inventory](docs/images/tui/10-project-context.svg)
 
 Native Claude and Codex launches start in YOLO mode by default. Pass an explicit native
 permission option after `--` to override it; the [session guide](docs/ASTRA-SESSION.md)
 lists the exact flags. The short AI orientation in the work view remains read-only.
+
+`/context` also shows the exact Astra prompt bytes and a clearly labeled token heuristic
+(`ceil(UTF-8 bytes / 4)`). The provider chooser repeats that estimate. Provider system text,
+tools, skills, conversation history, later reads and output reserve remain unknown; without an
+operator allocation, Astra does not report a percentage or claim that context fits.
+
+![Synthetic 0.7.0 exact Astra budget and unknown capability evidence](docs/images/tui/12-context-budget.svg)
+
+Use `/setup` or **Ctrl+S** on home; **s** on a bonded launcher uses the highlighted exact
+single-project session. Opening setup starts no provider and writes nothing. Choose **Off**
+for a deterministic local preview, or explicitly generate a bounded Claude/Codex headless
+proposal. Review the four managed target diffs and limits, then press **a** and type the displayed
+12-character plan digest prefix to apply. The shared service rechecks the exact plan before
+writing. Owner recommendations remain proposals. See [setup and recovery](docs/TUI.md#project-local-setup).
+
+![Synthetic 0.7.0 provider-off setup diff; no apply was performed](docs/images/tui/13-headless-setup.svg)
 
 ## Start once, then keep using it
 
@@ -82,7 +98,7 @@ ID was allocated. The report gives exact UTF-8 prompt bytes and only the heurist
 `ceil(bytes / 4)` token estimate; it does not claim tokenizer precision, a model context window,
 or that a provider will receive or follow the prompt.
 
-![Synthetic 0.6.0 bootstrap form; it is not a real project creation](docs/images/tui/11-bootstrap-project.svg)
+![Synthetic 0.7.0 bootstrap form; it is not a real project creation](docs/images/tui/11-bootstrap-project.svg)
 
 ### More than one project, without mixed context
 
@@ -126,6 +142,6 @@ The automatic guide uses a short-lived, tool-disabled Claude call, then an ephem
 
 The six WS00–WS05 responsibilities are concurrent lenses, not mandatory stages or six agents. Astra can check local structure and source freshness. It cannot infer source truth, unseen model compliance, or external delivery from a terminal capture. See the [operating design](docs/MODEL-OPERATING-DESIGN.md) and [verification record](docs/VERIFICATION.md).
 
-**Screenshots:** the four 0.6.0 SVGs above are generated from a temporary synthetic project and private state; they do not call a guide or provider. They are local UI evidence only, not Orca, provider, compliance, or delivery proof. Reproduce them with `PYTHONPATH=. python3 examples/tui-screenshots/capture.py`. The retained `01`–`07` SVGs are clearly historical 0.5.0 examples in the [TUI walkthrough](docs/TUI.md).
+**Screenshots:** the six 0.7.0 SVGs above are generated from a temporary synthetic project and private state; they do not call a guide or provider. They are local UI evidence only, not Orca, provider, compliance, or delivery proof. Reproduce them with `PYTHONPATH=. python3 examples/tui-screenshots/capture.py`. The retained `01`–`07` SVGs are clearly historical 0.5.0 examples in the [TUI walkthrough](docs/TUI.md).
 
 More: [TUI walkthrough](docs/TUI.md) · [session and CLI guide](docs/ASTRA-SESSION.md) · [documentation index](docs/README.md) · [offline examples](examples/README.md). The original WS00–WS05 materials in `sources/` are preserved unchanged.

@@ -1,4 +1,4 @@
-# Application interface — Astra 0.6.0
+# Application interface — Astra 0.7.0
 
 Application release, independently pinned method versions and stable wire schemas are
 separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.
@@ -45,7 +45,8 @@ exact `astra init PATH` recovery command while leaving the form usable.
 `lifecycle.context_inventory(project)` is read-only and returns
 `{project,project_id,manifest,method_revision,method_digest,declared_context_status,
 prepared_status:"prepared",observed_status:"not observed",sources,limits}`. A source row is
-`{path,role,declared_context,availability,digest,modified_at}`. `availability` is `available`,
+`{path,role,declared_context,availability,digest,modified_at,size_bytes,transport}`.
+`availability` is `available`,
 `unavailable`, or `refused`; source reads use one no-follow file descriptor and refuse a changed,
 symlinked, or non-regular source. After collection, the manifest and context digest are rechecked;
 a change refuses the inventory with a refresh error. Its prepared inputs do not prove that a
@@ -61,6 +62,38 @@ provider call and reports local preparation only. Input focus suppresses the lit
 For project-bound sessions POST `/api/revision` saves a draft and returns `{draft:true,revision,method,apply_command}`. The UI must not present it as active policy. Local `astra method apply` checks project identity, expected revision and context digest. GET `/api/state` returns current project method/history plus `method_source`, `project_id`, `method_digest`, and pending-draft indication. Historical unbound sessions retain the original session-only behavior documented above.
 
 Generic primitive rows are projected into the existing six-workstream result; SQLite sources carry record IDs/revisions, not fictitious text line numbers. `primitive_owners` identifies external file owners. Gemini/custom log schemas remain unsupported; their project records and launch receipts can still be inspected.
+
+## Budget and setup presentation
+
+`context_budget.measure_launch_context(session, prompt, inventory, *,
+allocated_input_tokens=None, capability_lifecycle=None)` returns `astra-context-budget-v1`.
+`prompt.utf8_bytes` measures the supplied UTF-8 string; `token_estimate` reports
+`ceil-utf8-bytes-divided-by-4`, `exact:false`. Absent allocation gives `not-evaluated`;
+an explicit positive allocation gives only `within-estimate` or `exceeds-estimate`.
+No model window is inferred. Excluded provider surfaces and unknown capability lifecycle
+states remain explicit. TUI context and provider summaries consume this report.
+
+`setup.propose_setup(store, project, provider, session_id)` returns a validated proposal,
+receipt, exact plan and budget using captured source bytes. `preview_setup(project, proposal)`
+produces the hash-pinned plan without writes. `apply_setup(project, plan, expected_plan_digest)`
+owns locking, stale-pin checks, managed-byte preservation and journaled recovery. The strict
+`astra-project-setup-plan-v1` allows only three entry cards plus optional `.astra/SETUP.md`;
+owner recommendations never change the manifest.
+
+The TUI `/setup` action calls these shared services through `asyncio.to_thread` in Textual
+workers. Opening the view does not call a provider, create a session or write a plan.
+`off` previews locally; `claude` and `codex` invoke the separate bounded read-only runner.
+Apply requires the exact displayed 12-character digest prefix or full digest in a separate
+field; the service receives the full digest. Before apply, `atomic_json` saves a mode-0600
+copy under the private store's `setup-plans/DIGEST.json`, refusing symlinks and project-local
+destinations and syncing its directories before apply. A storage failure prevents project
+apply and retains the in-memory plan. An application failure retains the saved copy and plan
+and shows an exact CLI retry command. An in-progress apply holds the screen until completion.
+Provider generation remains navigable, and late results cannot cross session identities.
+
+These reports are measurements and proposals, not project work records, skill-load evidence
+or semantic acceptance. The service contract and recovery limits are in
+[the session guide](../docs/ASTRA-SESSION.md#project-local-setup-service).
 
 ## Evidence assessment service
 

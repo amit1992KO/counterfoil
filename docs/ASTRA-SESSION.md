@@ -1,4 +1,4 @@
-# Astra 0.6.0 — one command, a method owned by each project
+# Astra 0.7.0 — one command, a method owned by each project
 
 For a visual tour of the current terminal screens, begin with the
 [illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
@@ -30,7 +30,7 @@ Session creation in the TUI requires an adopted project; use
 
 ## Fast local entry and prepared context
 
-The 0.6.0 lifecycle commands separate new local state from provider activity:
+The 0.7.0 lifecycle commands separate new local state from provider activity:
 
 ```sh
 astra new PROJECT --purpose 'optional local note'
@@ -73,6 +73,23 @@ surfaces remain unknown to Astra. Native launch snapshots retain the complete `c
 report and `context_budget_digest`; their launch receipts retain the same digest and
 `context_budget_status`. These fields prove what Astra prepared, not provider attention,
 acknowledgment, or compliance.
+
+`/context` presents this report as a searchable budget row alongside the prepared sources;
+the native provider picker repeats the exact-byte/heuristic ledger. TUI allocation and model
+window remain unknown; use the CLI's explicit `--input-budget-tokens` when an operator has
+chosen an allocation. No heuristic status blocks a native launch.
+
+Large declared context can consume most of an input allocation before task evidence arrives.
+In the worst case, provider-owned instructions, skill bodies, tools, history, later reads and
+output reserve exhaust a model's usable window despite an Astra-only `within-estimate` result.
+This can cause truncation, compaction or missing deciding evidence; the report cannot measure
+those native behaviors. Narrow context through its owning configuration and review required
+evidence explicitly; do not silently omit required evidence to make an estimate fit.
+
+Capability lifecycle is evidence-based: availability is unknown without host evidence;
+selected, required and declared are assertions; loaded/called require provider observations;
+applied/validated require outcome evidence. A named or installed skill proves none of the
+later states. The TUI displays counts only when supplied evidence supports them.
 
 Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
 launch receipt recorded those bytes/instructions as passed to a native provider. Observed means
@@ -467,6 +484,22 @@ no handoff file; packing remains an explicit terminal command with a new output 
 require local application; running workers retain their launch snapshots.
 
 ## Project-local setup service
+
+The TUI exposes the same service through `/setup` or **Ctrl+S** on home and **s** for the
+highlighted exact session in a bonded launcher. Opening setup reads only. **Enter** chooses
+an explicit provider-off or headless generation; a Textual worker runs the service off the
+UI thread. Plan summary and target diffs are scrollable and render untrusted text literally.
+Press **a**, type the displayed 12-character digest prefix (or full digest), then **Enter**
+for the distinct apply action. The shared service receives the full exact digest.
+
+On that confirmation the TUI saves a private `STATE_ROOT/setup-plans/DIGEST.json` recovery
+copy before any project write. Failures retain the plan and show the exact CLI apply command
+in summary details. Resolve the underlying condition before retrying; changed source/target
+pins require a fresh preview. No native launch or project-load call is needed for the retained
+plan's recovery. Exiting the app before apply discards its in-memory plan. If private plan
+storage fails, project apply does not begin; correct the storage error and confirm again while
+the plan is still in memory. Recovery storage refuses symlinks and paths into the project,
+and syncs the private copy and its directories before project writes.
 
 `astra setup propose PROJECT --provider off|claude|codex --session SESSION --json`
 returns a proposal, exact plan, budget report and receipt without writing project files.

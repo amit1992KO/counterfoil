@@ -25,6 +25,22 @@ choice for the demonstration. The original architecture remains independent of i
 
 ## Important operational boundaries
 
+The separate session application now measures exact Astra launch-prompt UTF-8 bytes with
+a labeled `ceil(bytes / 4)` token heuristic. This does not add budgeting to the reference
+kernel's resume capsule or measure a native model's full context. Provider system instructions,
+tool schemas/results, skill catalogs/bodies, history, later reads and output reserve remain
+unknown. Even an Astra-only `within-estimate` result can coincide with provider truncation or
+loss of required evidence. No model-window value, attention, compliance or task-completeness
+claim follows from the estimate.
+
+Session setup adds bounded local proposals and an explicit digest-bound journaled write of
+managed project blocks. Its headless runner relies on tested native read-only/plan flags on a
+trusted host; strict proposal validation does not make model prose semantically safe or prove
+that a provider obeyed instructions. It supplies no global installation, credentials, connector
+configuration, whole-repository retrieval, background agent or external-delivery authority.
+Skill availability, selection, loads/calls and application/validation remain distinct evidence
+states; inspecting a catalog or setup card does not observe them.
+
 - **Trusted local host.** The process and database are writable by their owner. The public
   model-proposal API rejects authorization records, but Python callers can access private
   methods or the database. There is no authenticated operator boundary or credential isolation.

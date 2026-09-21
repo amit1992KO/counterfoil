@@ -16,7 +16,8 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `protocol/`: portable host/agent operating instructions and domain template.
 - `astra_harness/`: Python standard-library reference kernel, CLI, adapter interfaces, and deterministic demonstration.
 - `astra_session/`: independently installable local session shell, native Claude/Codex launcher, external revision store, read-only observer and authenticated loopback inspector UI; see `docs/ASTRA-SESSION.md`.
-- `astra_session/tui.py`, `tui_state.py`, `guide.py`: optional terminal launcher, context-first fresh entry and bootstrap through shared lifecycle services, exact single/multi-project coordination, and bounded source-cited local AI orientation on resume; interaction checks in `session_tests/test_tui*.py` and `test_guide.py`. `session_tests/test_tui_fast_entry.py` covers provider-free fresh entry, bootstrap, and literal searchable context details with compact-screen fit.
+- `astra_session/tui.py`, `tui_state.py`, `guide.py`: optional terminal launcher, context-first fresh entry and bootstrap, exact single/multi-project coordination, and bounded source-cited local AI orientation on resume. Context budgets and asynchronous setup delegate to shared services; setup requires a separate digest confirmation and retains a private recovery plan. `session_tests/test_tui_fast_entry.py` covers provider-free entry, literal budget/source details, setup preview/apply/recovery and compact-screen fit.
+- `astra_session/context_budget.py`: exact Astra prompt bytes, labeled token heuristics, source transport and explicit unknown provider/capability surfaces; measured by the same renderer used for native launch snapshots.
 - `astra_session/app.py`, `web/review.js`: authenticated work inspection and explicit shared-engine check/review/handoff previews; browser work inspection never changes launch assignment. `session_tests/test_review_api.py` verifies scope, stale reviews and inspector-only version transitions.
 - `astra_session/owner_config.py`: explicit bounded owner, observation and context declarations; structural enumeration independent of profile labels or folder names.
 - `astra_session/project.py`, `project_cli.py`: current-project discovery, idempotent adoption, existing-owner mappings, project method revisions and terminal entry.
@@ -32,7 +33,7 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `examples/`: fictional domain contracts and an editable record example.
 - `examples/owner-declarations/prepare_example.py`: executable neutral nested-owner configuration, CLI listing and observer verification.
 - `examples/review-pilot/prepare_demo.py`: creates a fresh temporary synthetic review project and private session; prints the inspector command without starting a server or model.
-- `examples/tui-screenshots/capture.py`: reproduces the README/TUI SVG screenshots from temporary synthetic projects with an offline labelled demo guide answer.
+- `examples/tui-screenshots/capture.py`: reproduces current README/TUI SVGs `08`–`13` from temporary synthetic projects, including provider-off setup diffs; no guide, provider or apply action is run.
 - `outputs/`: ignored local demonstration and verification evidence. Historical case material is preserved in the external archive and is not active configuration or instructions.
 
 Python uses type annotations, frozen dataclasses, and Ruff. Run

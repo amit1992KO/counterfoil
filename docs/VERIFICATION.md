@@ -1,6 +1,30 @@
 # Verification
 
-## Current 0.6.0 fast-entry and documentation checks — 2026-09-21
+## Current 0.7.0 context-budget and setup checks — 2026-09-21
+
+Task 4 first observed five failing Textual interaction tests for absent setup routes and budget
+presentation. Follow-up regressions observed navigation away during apply and a private plan
+directory symlink escape before their fixes. The final local checkout passes Ruff formatting
+and linting across 62 Python files, **60 reference-kernel tests** and **289 session/application
+tests**. The latter includes exact prompt byte/heuristic and transport checks, proposal schema,
+captured source pins, fixed native runner boundaries, stale/concurrent/crash recovery and the
+13 fast-entry/TUI tests. Native runner tests use fixture executables; this is not live model proof.
+
+TUI checks exercise `/context` and provider summaries, explicit unknown capability/window state,
+opening `/setup` without writes/provider calls, provider-off preview, scrollable diffs,
+asynchronous generation, session-bound late results, separate digest confirmation, private
+recovery-copy admission, retained exact CLI recovery commands and held navigation during apply.
+The interaction cases cover 60×20, 80×24 and wide layouts.
+
+The six current `08`–`13` SVGs are deterministic temporary-project captures. New
+`12-context-budget.svg` and `13-headless-setup.svg` were rendered to PNG and visually inspected
+at 112×28 and 60×20 cells: ledger, unknown states, list/detail layout, exact diff and action
+hints remain readable; longer hashes/details scroll. Independent runs reproduced both new
+SVGs byte-for-byte. Provider is `off`; screenshots call no guide, native model or apply action.
+This is synthetic Textual evidence, not an installed release, Orca terminal, provider compliance,
+whole-context telemetry, semantic setup approval or external delivery result.
+
+## Historical 0.6.0 fast-entry and documentation checks — 2026-09-21
 
 The local 0.6.0 checkout passed `ruff format --check .` (58 files) and `ruff check .`.
 The reference-kernel suite passed **60 tests** and the session/application suite passed
