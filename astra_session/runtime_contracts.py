@@ -7,7 +7,7 @@ import binascii
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
@@ -16,6 +16,27 @@ from typing import Any, Self
 from .primitives import IDENTIFIER
 
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+class _FrozenJsonMapping(Mapping[str, Any]):
+    """Internal marker for canonical payloads whose tuples represent JSON arrays."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, value: dict[str, Any]) -> None:
+        object.__setattr__(self, "_data", MappingProxyType(value))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError("frozen JSON mappings cannot be mutated")
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
 
 
 class RecordScope(StrEnum):
@@ -113,7 +134,7 @@ def _canonical_json_object(value: object, label: str) -> dict[str, Any]:
         copied = _snapshot_json_value(
             value,
             active=set(),
-            allow_frozen_sequences=isinstance(value, MappingProxyType),
+            allow_frozen_sequences=isinstance(value, _FrozenJsonMapping),
         )
         encoded = json.dumps(
             copied,
@@ -181,7 +202,7 @@ def _snapshot_json_value(
 
 def _freeze_json(value: Any) -> Any:
     if isinstance(value, dict):
-        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})
+        return _FrozenJsonMapping({key: _freeze_json(item) for key, item in value.items()})
     if isinstance(value, list):
         return tuple(_freeze_json(item) for item in value)
     return value

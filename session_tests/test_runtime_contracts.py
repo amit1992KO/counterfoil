@@ -3,6 +3,7 @@ import json
 import unittest
 from collections import UserDict
 from dataclasses import FrozenInstanceError, replace
+from types import MappingProxyType
 
 import astra_session
 from astra_session.runtime_contracts import (
@@ -250,6 +251,41 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertEqual(processing.state, MessageState.PROCESSING)
         with self.assertRaises(TypeError):
             processing.payload["late"] = True  # type: ignore[index]
+
+    def test_external_mapping_proxy_cannot_bypass_json_validation(self) -> None:
+        payload = MappingProxyType({"items": ("not", "a", "json", "array")})
+
+        with self.assertRaises(ValueError):
+            MessageEnvelope.new(
+                message_id="msg-1",
+                retry_key="retry-1",
+                source=self.source,
+                target=self.target,
+                kind=MessageKind.EVENT,
+                payload=payload,
+            )
+
+    def test_shared_acyclic_json_substructures_remain_valid(self) -> None:
+        shared = {"record_id": "knowledge-1", "revisions": [1, 2]}
+        value = MessageEnvelope.new(
+            message_id="msg-1",
+            retry_key="retry-1",
+            source=self.source,
+            target=self.target,
+            kind=MessageKind.EVENT,
+            payload={"first": shared, "second": shared},
+        )
+        shared["record_id"] = "changed"
+
+        expected = {
+            "first": {"record_id": "knowledge-1", "revisions": [1, 2]},
+            "second": {"record_id": "knowledge-1", "revisions": [1, 2]},
+        }
+        self.assertEqual(value.as_dict()["payload"], expected)
+        self.assertEqual(
+            replace(value, state=MessageState.PROCESSING).as_dict()["payload"],
+            expected,
+        )
 
     def test_message_rejects_cyclic_payloads_as_invalid_json(self) -> None:
         cyclic_dict: dict[str, object] = {}
