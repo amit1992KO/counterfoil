@@ -40,30 +40,21 @@ def estimate_tokens(utf8_bytes: int) -> TokenEstimate:
     return TokenEstimate((utf8_bytes + 3) // 4)
 
 
-def source_transport(path: Path, manifest: dict) -> str:
-    """Classify a known project surface without inferring provider behavior."""
-    project = manifest.get("project")
-    if project is not None:
-        try:
-            normalized = path.expanduser().relative_to(Path(project).expanduser()).as_posix()
-        except ValueError:
-            return "not-available"
-    else:
-        normalized = path.as_posix()
-    if normalized in {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}:
-        return "provider-discovery"
-    if normalized in {
-        ".astra/project.json",
-        str(manifest.get("method_file", "")),
-    } or normalized.endswith("/.astra/project.json"):
-        return "represented"
-    if normalized == str(manifest.get("guide_file", "")) or normalized.endswith(
-        "/" + str(manifest.get("guide_file", ""))
-    ):
+def source_transport(
+    path: Path,
+    manifest: dict,
+    *,
+    role: str,
+    declared_context: bool = False,
+) -> str:
+    """Classify an inventory source from its explicit Astra-owned semantics."""
+    if declared_context or role == "declared context":
         return "embedded"
-    if normalized in {str(item) for item in manifest.get("context", [])} or any(
-        normalized.endswith("/" + str(item)) for item in manifest.get("context", [])
-    ):
+    if role in {"project entry card", "Claude provider discovery", "Gemini provider discovery"}:
+        return "provider-discovery"
+    if role in {"project manifest", "project method"}:
+        return "represented"
+    if role == "project guide":
         return "embedded"
     return "not-available"
 
@@ -113,7 +104,12 @@ def measure_launch_context(
     ]
     for source in inventory.get("sources", []):
         row = dict(source)
-        row["transport"] = source_transport(Path(row["path"]), manifest)
+        row["transport"] = source_transport(
+            Path(row["path"]),
+            manifest,
+            role=str(row.get("role", "")),
+            declared_context=bool(row.get("declared_context")),
+        )
         sources.append(row)
         if row.get("availability") in {"refused", "unavailable"}:
             warnings.append(

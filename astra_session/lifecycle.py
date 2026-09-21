@@ -129,9 +129,16 @@ def context_inventory(project: Path) -> dict:
         or project_context(project)["method_digest"] != current["method_digest"]
     ):
         raise ValueError("Project context changed during inventory; refresh and retry")
-    manifest_with_project = {**manifest, "project": str(project)}
     sources = [
-        {**source, "transport": source_transport(Path(source["path"]), manifest_with_project)}
+        {
+            **source,
+            "transport": source_transport(
+                Path(source["path"]),
+                manifest,
+                role=source["role"],
+                declared_context=source["declared_context"],
+            ),
+        }
         for source in sources
     ]
     return {

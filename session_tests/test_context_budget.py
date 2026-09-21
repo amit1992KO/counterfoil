@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,13 +13,13 @@ from astra_session.context_budget import (
     measure_launch_context,
     source_transport,
 )
+from astra_session.project import initialize, load_project
 
 
 class ContextBudgetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.project = Path("/workspace/project")
         self.manifest = {
-            "project": str(self.project),
             "project_id": "project-123",
             "method_file": ".astra/method.json",
             "guide_file": ".astra/METHOD.md",
@@ -86,31 +88,64 @@ class ContextBudgetTests(unittest.TestCase):
 
     def test_source_transport_distinguishes_all_context_surfaces(self) -> None:
         self.assertEqual(
-            source_transport(self.project / "AGENTS.md", self.manifest), "provider-discovery"
+            source_transport(
+                self.project / "AGENTS.md", self.manifest, role="project entry card"
+            ),
+            "provider-discovery",
         )
         self.assertEqual(
-            source_transport(self.project / ".astra/project.json", self.manifest), "represented"
+            source_transport(
+                self.project / ".astra/project.json", self.manifest, role="project manifest"
+            ),
+            "represented",
         )
         self.assertEqual(
-            source_transport(self.project / ".astra/METHOD.md", self.manifest), "embedded"
+            source_transport(
+                self.project / ".astra/METHOD.md", self.manifest, role="project guide"
+            ),
+            "embedded",
         )
         self.assertEqual(
-            source_transport(self.project / "evidence.md", self.manifest), "embedded"
+            source_transport(
+                self.project / "evidence.md",
+                self.manifest,
+                role="declared context",
+                declared_context=True,
+            ),
+            "embedded",
         )
         self.assertEqual(
-            source_transport(self.project / "other.md", self.manifest), "not-available"
+            source_transport(self.project / "other.md", self.manifest, role="unrelated"),
+            "not-available",
         )
 
-    def test_nested_provider_card_names_are_embedded_declared_context(self) -> None:
-        manifest = {
-            **self.manifest,
-            "project": str(self.project),
-            "context": ["nested/AGENTS.md"],
-        }
+    def test_source_transport_uses_real_manifest_and_explicit_source_semantics(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "project"
+            project.mkdir()
+            (project / "nested").mkdir()
+            (project / "nested/AGENTS.md").write_text("Nested declared context\n")
+            owners = Path(temporary) / "owners.json"
+            owners.write_text(
+                json.dumps({"schema": "astra-owners-v1", "context": ["nested/AGENTS.md"]})
+            )
+            initialize(project, owners=owners)
+            manifest = load_project(project)
 
-        self.assertEqual(
-            source_transport(self.project / "nested/AGENTS.md", manifest), "embedded"
-        )
+            self.assertNotIn("project", manifest)
+            self.assertEqual(
+                source_transport(project / "AGENTS.md", manifest, role="project entry card"),
+                "provider-discovery",
+            )
+            self.assertEqual(
+                source_transport(
+                    project / "nested/AGENTS.md",
+                    manifest,
+                    role="declared context",
+                    declared_context=True,
+                ),
+                "embedded",
+            )
 
     def test_measurement_reports_only_astra_owned_prompt_and_unknown_surfaces(self) -> None:
         report = measure_launch_context(self.session, "שלום 😀", self.inventory)
@@ -133,7 +168,7 @@ class ContextBudgetTests(unittest.TestCase):
         self.assertNotIn("allocation_tokens", report["prompt"])
         self.assertEqual(
             [source["transport"] for source in report["sources"]],
-            ["provider-discovery", "represented", "embedded", "not-available"],
+            ["provider-discovery", "represented", "embedded", "embedded"],
         )
         self.assertEqual(
             report["excluded_surfaces"],
