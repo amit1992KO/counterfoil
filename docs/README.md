@@ -1,12 +1,12 @@
 # Astra documentation
 
 Start with the [illustrated overview and installation](../README.md). The current
-application is 0.5.1; project method versions and schema labels are pinned separately.
+application is 0.6.0; project method versions and schema labels are pinned separately.
 Choose the guide that matches the work:
 
 | Document | Purpose |
 |---|---|
-| [TUI walkthrough](TUI.md) | Keyboard-first session picker, cited AI orientation, focused actions, and actual Textual captures |
+| [TUI walkthrough](TUI.md) | Keyboard-first session picker, provider-free fresh entry, prepared-context inspection, focused actions, and historical Textual captures |
 | [Adoption](ADOPTION.md) | Explicit owners, supported formats and project boundaries |
 | [Session guide](ASTRA-SESSION.md) | Terminal, providers, observer, checks, review, handoff and method commands |
 | [Runnable examples](../examples/README.md) | Temporary offline projects and reference-kernel exercises |
@@ -27,9 +27,10 @@ Choose the guide that matches the work:
 ## Current terminal flow
 
 Bare interactive `astra` opens the TUI when Textual is installed. The [TUI walkthrough](TUI.md)
-explains exact session selection, scoped AI guidance, evidence and review controls, and
-multi-project switching. `astra --plain` retains the line-oriented entry. The detailed
-[session guide](ASTRA-SESSION.md) remains the command reference for provider attachment,
+explains exact session selection, provider-free fresh entry, scoped AI guidance,
+prepared-context inspection, evidence/review controls, and multi-project switching.
+`astra --plain` retains the line-oriented entry. The detailed [session guide](ASTRA-SESSION.md)
+is the command reference for `new`, `bootstrap`, `context --json`, provider attachment,
 observation, method revisions, handoff packing, and compatibility behavior.
 
 ## Historical 0.3.1 behavior

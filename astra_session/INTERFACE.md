@@ -1,4 +1,4 @@
-# Application interface — Astra 0.3.1
+# Application interface — Astra 0.6.0
 
 Application release, independently pinned method versions and stable wire schemas are
 separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.
@@ -22,9 +22,38 @@ Frontend must use textContent / safe DOM for untrusted values, no unsafe markdow
 
 ## Project-owned entry
 
-`project.py` owns discovery and project-local initialization. `.astra/project.json` maps primitive owners; `primitives.py` supplies only fallback SQLite records. `project_cli.py` routes default cwd entry, explicit init, providers, records, graph and method apply. `providers.py` supplies native Claude/Codex/Gemini and explicit custom argv adapters.
+`project.py` owns discovery and project-local initialization. `.astra/project.json` maps primitive owners; `primitives.py` supplies only fallback SQLite records. `project_cli.py` routes default cwd entry, explicit init, fast lifecycle commands, providers, records, graph and method apply. `providers.py` supplies native Claude/Codex/Gemini and explicit custom argv adapters.
 
 `Store.create(..., project_bound=True)` pins a session to the project identity; `Store.for_launch` refreshes current project context. `Store.project_session` reuses only a matching canonical checkout and identity. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance.
+
+`lifecycle.new_project_session(store, project, purpose="")` requires an adopted canonical
+project and calls `Store.create(..., project_bound=True)` directly, so it always allocates a
+fresh session ID instead of using the purpose-reuse path. Store creation anchors directory
+operations below no-follow descriptors, creates each ID exclusively, and retries an ID collision
+without replacing existing bytes.
+
+`lifecycle.bootstrap_project(name, parent=None)` creates exactly one new empty child of `parent`
+(default `~/Projects`), refuses an existing destination (including a symlink), rechecks that the
+created directory is its own resolved identity, then adopts it with that expected identity. It
+returns `{project,manifest}` and starts neither a session nor a provider. The terminal bootstrap
+flow separately calls `new_project_session`; if that second operation fails, it retains and names
+the successfully adopted project. This is a trusted-local-host safety boundary, not filesystem
+isolation against a hostile same-UID writer after the in-lock identity check.
+
+`lifecycle.context_inventory(project)` is read-only and returns
+`{project,project_id,manifest,method_revision,method_digest,declared_context_status,
+prepared_status:"prepared",observed_status:"not observed",sources,limits}`. A source row is
+`{path,role,declared_context,availability,digest,modified_at}`. `availability` is `available`,
+`unavailable`, or `refused`; source reads use one no-follow file descriptor and refuse a changed,
+symlinked, or non-regular source. Its prepared inputs do not prove that a provider received,
+acknowledged, or complied with them. `astra new [PROJECT] [--purpose TEXT]`,
+`astra bootstrap NAME [--parent PATH]`, and `astra context PROJECT --json` expose these services;
+the existing no-argument `astra context` remains the project-context JSON route.
+
+The Textual launcher uses the same services. On a bonded launcher, `n` creates and activates a
+fresh session; home `Ctrl+N` and `/new` use the active project; `b` opens bootstrap; `/context`
+opens the searchable inventory. Fresh/bootstrap session entry opens home without a guide or
+provider call and reports local preparation only. Input focus suppresses the literal `n` shortcut.
 
 For project-bound sessions POST `/api/revision` saves a draft and returns `{draft:true,revision,method,apply_command}`. The UI must not present it as active policy. Local `astra method apply` checks project identity, expected revision and context digest. GET `/api/state` returns current project method/history plus `method_source`, `project_id`, `method_digest`, and pending-draft indication. Historical unbound sessions retain the original session-only behavior documented above.
 
@@ -386,7 +415,7 @@ worker termination, launch mutation or session erasure is involved. Use the new 
 returned by `astra inspect` after replacement; old browser tabs cannot reconnect themselves.
 
 
-## Explicit owner declarations (application 0.3.1)
+## Historical explicit owner declarations (application 0.3.1)
 
 `astra init [PROJECT] --owners FILE` accepts a UTF-8 JSON object, capped at
 64,000 bytes. `FILE` may be outside the project; every declared content path is

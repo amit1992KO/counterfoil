@@ -1,10 +1,11 @@
 # Astra in the terminal
 
-The 0.5.0 TUI is a small front door to exact saved sessions and a prompt-first work view. It uses [Lazygit](https://github.com/jesseduffield/lazygit)'s keyboard context, [K9s](https://k9scli.io/)'s drill-down, [OpenCode](https://opencode.ai/docs/tui/)'s prompt and command pattern, and [Gum](https://github.com/charmbracelet/gum)'s focused choices. Astra's own contract is project identity, next-launch assignment, cited evidence, and explicit operator action.
+The 0.6.0 TUI is a small front door to exact saved sessions, provider-free fresh entry,
+prepared-context inspection, and a prompt-first work view. It uses [Lazygit](https://github.com/jesseduffield/lazygit)'s keyboard context, [K9s](https://k9scli.io/)'s drill-down, [OpenCode](https://opencode.ai/docs/tui/)'s prompt and command pattern, and [Gum](https://github.com/charmbracelet/gum)'s focused choices. Astra's own contract is project identity, next-launch assignment, cited evidence, and explicit operator action.
 
 ## Open a session
 
-![The running session picker at 96 by 24 cells](images/tui/01-session-picker.svg)
+![Synthetic 0.6.0 bonded launcher at 112 by 28 cells, showing new and bootstrap keys](images/tui/08-bonded-launcher.svg)
 
 Bare `astra` opens the picker on an interactive terminal with Textual installed. If the current directory belongs to an adopted project, that project's sessions appear first. **Tab** toggles between this project and all saved projects; `/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted exact session. The lower detail line shows its full ID and path. Rows are ordered by recorded creation time; Astra does not claim a session is currently live or recently used.
 
@@ -16,27 +17,25 @@ Press **n** on the launcher to immediately create and activate a fresh session f
 
 Fresh entry prepares the current project context without calling the AI guide or opening a native provider. Home reports the exact fresh session ID and `context prepared · no provider started`. Ask a question or explicitly choose a provider when ready. A fresh single session started from a coordination child belongs to that active project; the existing coordination session remains available in the picker.
 
+![Synthetic 0.6.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
+
 Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
 
 If adoption succeeds but session creation fails, the form names the created project and the session error. The adopted directory is retained for recovery.
 
-Press **m** for a coordination session:
+![Synthetic 0.6.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
 
-![Focused chooser for exact project identities, with one project currently selected](images/tui/02-new-multi.svg)
+Press **m** for a coordination session:
 
 Use **Space** or **Enter** to choose two or more exact adopted paths; **a** adds a path absent from saved sessions. **Tab** moves to the optional purpose and **Enter** creates. Astra validates each project's identity before creating children and refuses duplicates. The current project, when selected, is the first active child. Coordination stores references and an active child ID; it does not merge methods, work, assessments, or permissions.
 
 ## Work in one active project
-
-![Prompt-first home with a source-cited offline demo answer](images/tui/03-ai-workbench.svg)
 
 The top lines name the active project, saved session, method revision, and exact work reference for the *next* native launch. The guide reads a bounded view of this child only: session identity, up to 12 listed work summaries, selected work, and a recent assessment with bounded source versions. It runs in the background when resuming an existing session or switching an existing coordination child; fresh entry waits for an explicit question. If it is unavailable, the prompt and explicit actions stay usable.
 
 The visible brief names its source IDs, one suggested next action, and an unresolved limit. The full answer is available through `/` → **Full AI answer**. A guide answer is a proposal; it never selects work, saves a check, records a review, switches project, or launches a provider. The host validates the guide's cited source IDs before showing its answer.
 
 Type a question directly into **Ask Astra**. `/` opens a searchable action picker. **Tab** opens work; moving the highlight inspects a row, while **Enter** explicitly assigns that exact work reference to the next launch. **Ctrl+P** opens the two-choice native provider picker. Native Claude or Codex temporarily owns the terminal; Astra restores its view on exit. `astra codex` and `astra claude` remain direct bypasses from the shell.
-
-![The same work view at 60 by 20 cells, with prompt and scope still visible](images/tui/07-narrow-workbench.svg)
 
 At 60 and 80 columns, the interface remains one column. The prompt, assignment, source IDs, limits, and command hint remain visible. A long path or record can be inspected in the focused help or detail view; display shortening never changes the saved identity. The [80-column capture](images/tui/06-compact-workbench.svg) is included for Orca and terminal-pane comparison.
 
@@ -56,13 +55,9 @@ At 60 and 80 columns, the interface remains one column. The prompt, assignment, 
 | Switch project | In a coordination session, choose one exact child and refresh its context. |
 | Claude / Codex | Suspend Astra for the native CLI, then return. |
 
-![Focused evidence view, opened only when requested](images/tui/05-assessment.svg)
-
 The evidence view distinguishes a current or stale structural check from a human review. It lists the latest findings and says what the local check cannot establish. A stale check blocks review until an explicit new check; a saved review remains bound to an exact digest. `astra inspect SESSION_ID` provides deeper local chronology. None of these records proves source truth, unseen provider behavior, or external delivery.
 
 In a coordination session, `/` → **Switch project** changes the active child explicitly:
-
-![Northstar active in a two-project coordination session](images/tui/04-multi-project.svg)
 
 The work list, selected assignment, method pin, assessment, and next guide context are read again for that child. There is no ambient cross-project search or silent transfer of facts.
 
@@ -71,6 +66,8 @@ The work list, selected assignment, method pin, assessment, and next guide conte
 Use `/context` or **Project context** in the action palette. The source list uses the shared context inventory service and shows project entry cards, method/guide/manifest sources, and declared context. Search matches source paths, roles, and availability. **Tab** moves between search and list; **Enter** opens the selected detail. At 60×20 and 80×24, detail replaces the list; at 100 columns or wider they appear side by side. **Esc** returns to sources, then home.
 
 Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
+
+![Synthetic 0.6.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
 
 ## Keys and fallback
 
@@ -89,10 +86,10 @@ For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The de
 
 ## Screenshot provenance
 
-All seven SVGs are Textual captures of the running 0.5.0 interface. [The capture script](../examples/tui-screenshots/capture.py) creates temporary `atlas` and `northstar` projects and private state, writes one synthetic work record and local assessment, then injects an **offline demo** guide answer. No user project, real provider account, live Orca session, or external connector is used. Regenerate from the repository root:
+The four current 0.6.0 SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, and bootstrap-form views. It does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
 
 ```sh
 PYTHONPATH=. python3 examples/tui-screenshots/capture.py
 ```
 
-The images demonstrate UI behavior and fit, not AI quality, external delivery, or a real-case acceptance result. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.
+The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document 0.6.0 fast entry or the context viewer. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.

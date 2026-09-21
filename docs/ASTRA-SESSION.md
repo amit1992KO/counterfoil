@@ -1,4 +1,4 @@
-# Astra — one command, a method owned by each project
+# Astra 0.6.0 — one command, a method owned by each project
 
 For a visual tour of the current terminal screens, begin with the
 [illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
@@ -12,10 +12,11 @@ astra
 On an interactive terminal with Textual installed, Astra first opens a session chooser.
 Resume an exact saved session, or create a fresh single-project or multi-project session.
 Each member of a multi-project session has its own project identity, method, selected work,
-evidence, and review history. Switching the active project is explicit. The AI guide gives
-an automatic orientation using bounded facts from that active project only; its source IDs
-and unknowns are shown. Its proposed actions never execute automatically. Native Claude or
-Codex launch suspends the TUI and restores it after exit.
+evidence, and review history. Switching the active project is explicit. Resuming an existing
+session can request an automatic guide orientation using bounded facts from that active project
+only; its source IDs and unknowns are shown. A fresh or bootstrap-created session does not call
+the guide until the operator asks a question. Guide proposals never execute automatically.
+Native Claude or Codex launch suspends the TUI and restores it after exit.
 
 The TUI is an optional dependency: install it into the Python environment used to install
 Astra with `python3 -m pip install 'textual>=8,<9'`, or install this package with its `tui`
@@ -26,6 +27,50 @@ read-only Codex when Claude is unavailable. Set `ASTRA_TUI_GUIDE=claude` or `cod
 choose one, or `ASTRA_TUI_GUIDE=off` to keep the deterministic TUI without AI answers.
 Session creation in the TUI requires an adopted project; use
 `astra init /exact/project/path` first if needed.
+
+## Fast local entry and prepared context
+
+The 0.6.0 lifecycle commands separate new local state from provider activity:
+
+```sh
+astra new PROJECT --purpose 'optional local note'
+astra bootstrap NAME
+astra bootstrap NAME --parent /exact/parent
+astra context PROJECT --json
+```
+
+`astra new [PROJECT]` requires an existing adopted project (default `.`) and always creates a
+distinct project-bound session. It does not take the purpose-matched reuse route and does not
+open a guide or provider. `astra bootstrap NAME` ensures its parent exists, then exclusively
+creates and adopts one new directory under `~/Projects` by default; `--parent` chooses an
+explicit parent. It creates no session or provider. Enter the result with `astra new` or `astra`.
+
+`astra context PROJECT --json` is a read-only inventory of the project inputs Astra has prepared
+for a later local/provider path: root `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` cards; the
+manifest, method, guide, and declared context files. Each source reports its absolute path,
+role, declared-context status, availability, SHA-256 digest, and nanosecond modification time.
+Missing entry cards remain `unavailable`; symlinks, non-regular files, and a file changed while
+being read are `refused` without a digest. Plain `astra context` keeps its established
+project-context JSON output.
+
+Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
+launch receipt recorded those bytes/instructions as passed to a native provider. Observed means
+an explicit local capture/log recorded a provider event. None of prepared, supplied, or observed
+proves provider acknowledgment or compliance. A fresh session's `context prepared · no provider
+started` receipt is therefore intentionally narrower than a launch receipt.
+
+The launcher mirrors these local paths: on a bonded project **n** creates and opens a fresh
+session; on home **Ctrl+N** and `/new` use the active project; **b** opens the bootstrap form;
+and `/context` opens the prepared-source inventory. Literal `n` remains input text. The bootstrap
+form creates/adopts first and then creates its fresh session. If the second step fails, it reports
+the retained adopted project and session error so the operator can recover with `astra new PATH`.
+
+Bootstrap refuses a destination that already exists, including a file, directory, or symlink, and
+checks the created directory identity again before adoption. Session creation uses exclusive
+directory creation and retries a generated ID collision without replacing existing session bytes.
+These defenses make accidental and cooperating-local conflicts fail closed; Astra still assumes a
+trusted local host and does not isolate a hostile same-UID writer, especially after an adoption
+identity check has completed.
 
 In the plain shell Astra detects the current project, creates missing local primitives, and
 opens that project's session. At the prompt type `claude`, `codex` or `gemini`. To launch immediately:
@@ -59,6 +104,11 @@ entry has an empty purpose, so it does not resume a prior named inquiry by accid
 Use `astra resume SESSION_ID` when continuing that inquiry explicitly. Project-wide work
 records remain owned by the checkout and must be corrected at their owner if they were
 recorded under the wrong project.
+
+The existing `astra open`, `astra resume`, `astra --plain`, direct provider, and provider-attach
+paths retain their behavior. `open` can create/reuse its established purpose-matched session;
+use `new` when a distinct ID is required. `resume SESSION_ID` returns to that exact saved
+session, while `--plain` retains the line-oriented shell and its explicit provider prompts.
 
 To create or attach a tmux terminal, use `astra open . --terminal tmux --web`. Inside an
 existing tmux or ordinary terminal, `astra` is sufficient. Ctrl-B then D detaches tmux
