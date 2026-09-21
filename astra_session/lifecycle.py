@@ -71,6 +71,21 @@ def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
         if not stat.S_ISREG(metadata.st_mode):
             return {**base, "availability": "refused", "digest": None, "modified_at": None}
         data = b"".join(iter(lambda: os.read(fd, 65_536), b""))
+        after = os.fstat(fd)
+        if (
+            after.st_dev,
+            after.st_ino,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ) != (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        ):
+            return {**base, "availability": "refused", "digest": None, "modified_at": None}
     finally:
         os.close(fd)
     return {

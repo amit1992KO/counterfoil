@@ -237,30 +237,40 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertIsNone(source["modified_at"])
         self.assertTrue(source["declared_context"])
 
-    def test_context_source_keeps_one_descriptor_when_path_is_swapped_during_read(self) -> None:
-        from astra_session.lifecycle import _source
+    def test_context_source_refuses_a_descriptor_changed_during_read(self) -> None:
+        import astra_session.lifecycle as lifecycle
 
         source_path = self.root / "source.md"
         source_path.write_text("original evidence\n")
-        target = self.root / "external.md"
-        target.write_text("external evidence\n")
-        expected_digest = hashlib.sha256(source_path.read_bytes()).hexdigest()
-        expected_mtime = source_path.stat().st_mtime_ns
-        real_read_bytes = Path.read_bytes
+        real_open = lifecycle.os.open
+        real_read = lifecycle.os.read
+        source_fds: set[int] = set()
+        swapped = False
 
-        def swap_then_read(path: Path) -> bytes:
-            if path == source_path:
-                path.unlink()
-                path.symlink_to(target)
-            return real_read_bytes(path)
+        def track_open(path: str | Path, *args: object, **kwargs: object) -> int:
+            fd = real_open(path, *args, **kwargs)
+            if Path(path) == source_path:
+                source_fds.add(fd)
+            return fd
 
-        with patch.object(Path, "read_bytes", swap_then_read):
-            source = _source(source_path, "declared context", declared_context=True)
+        def swap_after_read(fd: int, size: int) -> bytes:
+            nonlocal swapped
+            data = real_read(fd, size)
+            if fd in source_fds and not swapped:
+                source_path.write_text("replacement bytes are different\n")
+                swapped = True
+            return data
 
-        self.assertEqual(source["availability"], "available")
-        self.assertEqual(source["digest"], expected_digest)
-        self.assertEqual(source["modified_at"], expected_mtime)
-        self.assertTrue(source_path.is_file())
+        with (
+            patch.object(lifecycle.os, "open", side_effect=track_open),
+            patch.object(lifecycle.os, "read", side_effect=swap_after_read),
+        ):
+            source = lifecycle._source(source_path, "declared context", declared_context=True)
+
+        self.assertTrue(swapped)
+        self.assertEqual(source["availability"], "refused")
+        self.assertIsNone(source["digest"])
+        self.assertIsNone(source["modified_at"])
 
     def test_store_retries_a_session_id_collision_without_replacing_existing_bytes(
         self,
