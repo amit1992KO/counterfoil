@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import re
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+from uuid import UUID
 
 from astra_session.project import initialize
 from astra_session.store import Store
@@ -29,7 +33,27 @@ async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
         root = Path(temporary).resolve()
         atlas = root / "atlas"
         atlas.mkdir()
-        initialize(atlas)
+        with (
+            patch(
+                "astra_session.project.now",
+                return_value="2026-09-21T12:00:00+00:00",
+            ),
+            patch(
+                "astra_session.project.uuid.uuid4",
+                return_value=UUID("00000000-0000-4000-8000-000000000001"),
+            ),
+        ):
+            initialize(atlas)
+        fixed_mtime = 1_789_992_000_000_000_000
+        for source in (
+            atlas / "AGENTS.md",
+            atlas / "CLAUDE.md",
+            atlas / "GEMINI.md",
+            atlas / ".astra/project.json",
+            atlas / ".astra/method.json",
+            atlas / ".astra/METHOD.md",
+        ):
+            os.utime(source, ns=(fixed_mtime, fixed_mtime))
         store = Store(root / "private-state")
         new_single_session(store, atlas, "Existing synthetic session")
 
@@ -57,6 +81,26 @@ async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
     for name in CURRENT_CAPTURES:
         screenshot = output / name
         clean = "\n".join(line.rstrip() for line in screenshot.read_text().splitlines())
+        stable_prefix = f"terminal-astra-{screenshot.stem}"
+        clean = re.sub(r"terminal-\d+", stable_prefix, clean)
+        clean = re.sub(r"\d{8}-[0-9a-f]{10}", "20260921-0123456789", clean)
+        clean = re.sub(
+            r">[0-9a-f]{6}&#160;·&#160;method",
+            ">456789&#160;·&#160;method",
+            clean,
+        )
+        clean = re.sub(r"(&#160;·&#160;)[0-9a-f]{6}(</text>)", r"\g<1>456789\g<2>", clean)
+        clean = re.sub(r"/private/tmp/as-[^/]+", "/private/tmp/as-demo", clean)
+        clean = re.sub(
+            r"created&#160;\d{4}-\d{2}-\d{2}T[0-9:.]+\+00:00",
+            "created&#160;2026-09-21T12:00:00+00:00",
+            clean,
+        )
+        clean = re.sub(
+            r"mtime&#160;\(Unix&#160;ns\):&#160;\d+",
+            "mtime&#160;(Unix&#160;ns):&#160;1789992000000000000",
+            clean,
+        )
         screenshot.write_text(clean + "\n")
 
 
