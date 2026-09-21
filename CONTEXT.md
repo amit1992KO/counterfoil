@@ -45,7 +45,10 @@ _Avoid_: Runtime, persistent agent
 
 **Provider conversation**:
 A native provider continuity channel that may carry a sequence of separately
-attributed invocations. It does not own project, entity, runtime, or agent identity.
+attributed invocations. The provider owns its native history, streaming, approvals,
+authentication, tools, subagents, compaction, checkpoints, and permission controls;
+Astra owns project/runtime attribution and does not recreate those capabilities. It
+does not own project, entity, runtime, or agent identity.
 
 **Message**:
 A durable, typed envelope from one runtime to another carrying an event, query,

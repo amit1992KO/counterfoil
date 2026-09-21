@@ -26,3 +26,7 @@ Parent edits are attributed commands applied by the child runtime, while child o
 user edits outside their authority remain requests handled by the target runtime.
 Structural parentage is acyclic, but ordinary entity relationships may be reciprocal.
 Provider workers and spontaneous subagents remain invocations rather than runtimes.
+Provider-native session, streaming, approval, authentication, tool, subagent,
+compaction, and checkpoint capabilities remain provider-owned. Astra adapts those
+surfaces and adds runtime identity, scoped projection, messaging, attribution, and
+receipts instead of building parallel provider machinery.

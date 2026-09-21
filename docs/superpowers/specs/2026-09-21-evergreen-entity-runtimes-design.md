@@ -296,6 +296,27 @@ skill nor proves an agent can satisfy it. Provider credentials, native tool gran
 and provider-owned skill context never transfer through structural parentage or
 messages.
 
+## Provider-native ownership
+
+Astra does not recreate capabilities already owned by a provider. Native sessions and
+history, streaming, approvals, authentication, tools, subagents, compaction,
+checkpoints, permission controls, and provider-specific instruction discovery remain
+inside the provider when its installed, versioned interface supplies them.
+
+Each adapter maintains a versioned capability record backed by both the installed
+surface and current authoritative provider documentation. A native capability is
+delegated through that surface. Astra adds only the project, replica, runtime,
+projection, message, invocation-attribution, and receipt boundaries the provider does
+not own. It may normalize a minimal event view for the TUI, but it does not implement a
+second provider history, approval engine, authentication flow, tool runner, subagent
+manager, compactor, or checkpoint system.
+
+If the installed provider lacks a required capability, Astra exposes a truthful
+fallback or marks the workflow unsupported. Absence is not permission to build an
+imitation. Same-runtime continuation uses an exact native session identity when
+supported. Cross-runtime continuation still requires independently verified private
+context isolation; native continuation alone is insufficient proof.
+
 ## Context selection, retrieval, and injection
 
 The entity runtime builds each launch projection from:
@@ -485,6 +506,10 @@ exact revisions. Structural parentage never grants external-system authority.
   distinguishable.
 - Declared, available, loaded, called, applied, and outcome-observed skills remain
   separate evidence states.
+- Every provider integration has a versioned capability matrix. Native session,
+  history, streaming, approval, authentication, tool, subagent, compaction and
+  checkpoint behavior is delegated rather than duplicated; unsupported capability is
+  reported explicitly.
 
 ### Experience
 
