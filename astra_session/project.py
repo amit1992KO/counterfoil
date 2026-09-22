@@ -14,10 +14,14 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .owner_config import DATABASE, read_config, read_context, validate_config
 from .primitives import FIELDS, PrimitiveStore
 from .store import DEFAULT_METHOD, RevisionConflict, atomic_json, now
+
+if TYPE_CHECKING:
+    from .runtime_registry import RuntimeRegistry
 
 MANIFEST = ".astra/project.json"
 METHOD_VERSION = "2.1.0"
@@ -716,6 +720,35 @@ def revise_method(
 def primitive_store(project: Path) -> PrimitiveStore:
     manifest = load_project(project)
     return PrimitiveStore(safe_path(project, manifest["database"]), manifest["project_id"])
+
+
+def load_runtime_registry(project: Path) -> RuntimeRegistry:
+    """Open the exact replica-bound v2 registry after its explicit cutover."""
+    from .replica import load_replica
+    from .runtime_registry import RuntimeRegistry
+    from .runtime_store import RuntimeStore
+
+    selected = project.expanduser().resolve(strict=True)
+    manifest = load_project(selected)
+    contract = manifest.get("runtime_contract")
+    if not isinstance(contract, dict):
+        raise ValueError("Project has no migrated runtime contract")
+    replica = load_replica(selected, expected_project_id=manifest["project_id"])
+    if contract["replica_id"] != replica.replica_id:
+        raise ValueError("Runtime contract belongs to a different checkout replica")
+    expected_runtime_id = f"runtime:{replica.replica_id}"
+    if contract["runtime_id"] != expected_runtime_id:
+        raise ValueError("Runtime contract project identity is not canonical")
+    store = RuntimeStore(
+        safe_path(selected, contract["database"]),
+        manifest["project_id"],
+        replica.replica_id,
+    )
+    registry = RuntimeRegistry(store)
+    root = registry.project_runtime()
+    if root.address.runtime_id != expected_runtime_id:
+        raise ValueError("Runtime database project identity is not canonical")
+    return registry
 
 
 def _same_configuration(project: Path, manifest: dict, supplied: dict | None) -> None:
