@@ -1,5 +1,16 @@
 # What the executable reference proves
 
+## Evergreen runtime boundary
+
+The runtime-v2 surface keeps project and entity runtimes logically independent while using one
+replica-local physical store. Dormant runtimes are lazy and do not imply a provider process.
+Page, cursor, projection-byte and message bounds are per operation and transport; they are not
+limits on total project knowledge. Parent/child messages retain owner authority, and an edit
+request is not an edit grant. Terminal-first handoffs prove only Astra's local reservation,
+projection identity and terminal-launch acceptance; provider-native sessions, history, events,
+approvals, auth, tools, subagents, compaction, checkpoints and permissions remain outside Astra.
+The full operator contract is [Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md).
+
 The reference is deliberately a local substrate for evaluating the operational
 contract. The complete design has a broader boundary.
 
@@ -18,7 +29,7 @@ still relies on authored semantic judgments and does not run a provider or sched
 | WS02 | Warrant required for non-exploratory use, permitted uses, explicit bounds, causal-trace fields, inconclusive reporting | Evidence independence, warrant validity, actual causal identification, useful inquiry |
 | WS03 | Separate observation/world-time fields, required basis for known world time, explicit comparison and age checks | Authentic world-time grounding, real measurement comparability, progression classification |
 | WS04 | Restart reconstruction, stale dependency agenda, frontier entries, freshness agenda, referenced historical/current versions | Live refresh, context budgets, retrieval, frontier prioritization, autonomous scheduling |
-| WS05 | Candidate/promotion distinction, validation fields, declared transfer conditions, withdrawn/stale learning blocks | Valid generalization, real transfer fit, second-order domain evolution, reuse outcome analysis |
+| WS05 (legacy v1) | Candidate/promotion distinction, validation fields, declared transfer conditions, withdrawn/stale learning blocks | Valid generalization, real transfer fit, second-order domain evolution, reuse outcome analysis |
 
 The store is SQLite; the core uses Python's standard library. This is an implementation
 choice for the demonstration. The original architecture remains independent of it.

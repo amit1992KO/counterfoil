@@ -1,5 +1,6 @@
 {
   "contract_version": "0.1",
+  "runtime_compatibility": "astra-runtime-v2-classified-primitives",
   "domain_id": "replace-with-domain-id",
   "revision": 1,
   "status": "template-requires-domain-assessment",
@@ -23,6 +24,6 @@
   },
   "freshness_policies_by_use": {},
   "capabilities_required_by_use": {},
-  "learning": {"permitted_authorities": [], "transfer_conditions": [], "drift_signals": []},
+  "learning": {"permitted_authorities": [], "transfer_conditions": [], "drift_signals": [], "note": "Classify experience, knowledge, corrections and outcomes; do not add a generic promotion lifecycle."},
   "adequacy_review": {"reviewer": null, "evidence": [], "limits": [], "reviewed_at": null}
 }

@@ -6,6 +6,10 @@ Choose the guide that matches the work:
 
 | Document | Purpose |
 |---|---|
+| [Astra bounded-context glossary](../CONTEXT.md) | Project, Evergreen entity, runtime, messaging, agent and launch-projection language |
+| [Evergreen entity runtime design](superpowers/specs/2026-09-21-evergreen-entity-runtimes-design.md) | Approved parent-child runtime, messaging, authority, retrieval and migration contract for PRD-424 |
+| [Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md) | Current CLI/TUI entry, paging, projections, messaging, recovery and provider boundary |
+| [Architecture decisions](adr/) | Accepted repo-scoped decisions and their trade-offs |
 | [TUI walkthrough](TUI.md) | Keyboard-first session picker, provider-free fresh entry, prepared-context inspection, focused actions, and historical Textual captures |
 | [Adoption](ADOPTION.md) | Explicit owners, supported formats and project boundaries |
 | [Session guide](ASTRA-SESSION.md) | Terminal, providers, observer, checks, review, handoff and method commands |

@@ -145,3 +145,5 @@ The six WS00–WS05 responsibilities are concurrent lenses, not mandatory stages
 **Screenshots:** the six 0.7.0 SVGs above are generated from a temporary synthetic project and private state; they do not call a guide or provider. They are local UI evidence only, not Orca, provider, compliance, or delivery proof. Reproduce them with `PYTHONPATH=. python3 examples/tui-screenshots/capture.py`. The retained `01`–`07` SVGs are clearly historical 0.5.0 examples in the [TUI walkthrough](docs/TUI.md).
 
 More: [TUI walkthrough](docs/TUI.md) · [session and CLI guide](docs/ASTRA-SESSION.md) · [documentation index](docs/README.md) · [offline examples](examples/README.md). The original WS00–WS05 materials in `sources/` are preserved unchanged.
+
+For the current independent-runtime contract, see [Evergreen runtime operations](docs/EVERGREEN-RUNTIME-OPERATIONS.md).

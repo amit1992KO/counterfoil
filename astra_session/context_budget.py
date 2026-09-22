@@ -24,6 +24,7 @@ _CAPABILITY_STATES = (
     "loaded",
     "called",
     "applied",
+    "outcome-observed",
     "validated",
 )
 

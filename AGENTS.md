@@ -6,8 +6,10 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 
 ## Architecture
 
+- `CONTEXT.md`: canonical glossary for project, Evergreen entity, independent runtime, messaging, record scope and launch-projection terms.
 - `sources/`: original architecture, user request, and SHA-256 manifest.
 - `docs/`: operational contract, adoption guide, acceptance cases, and implementation limits.
+- `docs/adr/`: accepted repo-scoped architecture decisions; ADR 0001 records the independent lazy runtime boundary for Evergreen entities.
 - `docs/TUI.md`, `docs/images/tui/`: illustrated current terminal flow and Textual captures made from synthetic projects.
 - `docs/VERIFICATION.md`: current validation plus dated 0.3.1 evidence and limits of synthetic, compatibility and native checks.
 - `docs/MODEL-OPERATING-DESIGN.md`: portable WS00–WS05 behavior, host boundaries, structural checks and semantic acceptance limits.
@@ -24,7 +26,14 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `astra_session/assessment.py`, `assessment_sources.py`, `assessment_rules.py`: shared evidence normalization, exact source pins, structural checks and explicit append-only assessment reviews; bounded contracts and fixtures under `session_tests/fixtures/assessment/`.
 - `astra_session/handoff.py`, `review_cli.py`, `method_upgrade.py`: shared exact review-bound handoff envelopes, project/session CLI work association, and explicit journaled 2.1.0 policy upgrades; wire schema and regression fixtures under `session_tests/fixtures/assessment/`.
 - `astra_session/primitives.py`: project-local SQLite fallback primitives with revisions, retry keys and graph relationships; existing registries and graphs remain authoritative.
+- `astra_session/runtime_records.py`, `runtime_cutover.py`, `runtime_migration.py`, `runtime_store.py`: explicit no-promotion v2 record validation, independently recomputable cutover evidence, and replica-bound preview/apply migration; legacy v1 databases remain readable and byte-preserved after the journaled cutover.
+- `astra_session/runtime.py`, `runtime_scheduler.py`: bounded per-address runtime reconstruction, revalidated reference-counted activation caching, checkpoint-before-release eviction, and replica-local indexed mailbox recovery; only validated handler outcomes create provider-required work, without launching a provider.
+- `astra_session/projection.py`, `runtime_retrieval.py`: deterministic principal-filtered launch projections, exact-byte immutable receipts, indexed target-attributed retrieval, and fresh supplement receipts that gate only explicit named uses.
 - `astra_session/providers.py`: native Claude/Codex/Gemini injection and explicit custom CLI adapters; receipts distinguish supplied instructions from model compliance.
+- `astra_session/invocations.py`, `runtime_terminal.py`: durable runtime-bound invocation receipts and terminal-first manual subscription handoffs; no provider execution.
+- `astra_session/runtime_facade.py`, `runtime_cli.py`: authenticated read/mutation boundary, strict bounded CLI DTOs and legacy `records` compatibility label.
+- `astra_session/tui_runtime.py`: frozen runtime/entity/message/projection display state and paging/focus reducers; Textual integration remains a display adapter.
+- `astra_session/provider_capabilities.py`, `docs/PROVIDER-CAPABILITIES.md`: frozen version-pinned build/delegate/fallback boundaries backed by official documentation and bounded installed-surface fixtures; provider-native sessions, history, streaming, approvals, authentication, tools, subagents, compaction, checkpoints, and instruction/configuration discovery must be delegated, never recreated by Astra.
 - `astra_session/setup.py`: bounded native headless proposals, exact managed-block previews and locked journaled application; `session_tests/test_setup.py` covers byte preservation, recovery, process concurrency and CLI/provider boundaries.
 - `docs/ASTRA-PROJECT-ENTRY-DESIGN.md`: project-owned entry and provisioning design; implementation and preservation evidence in `outputs/project-entry-build/`.
 - `session_tests/`: observer, session persistence, provider launch, installer and local API boundary checks for the separate session application.

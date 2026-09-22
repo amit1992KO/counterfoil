@@ -9,6 +9,7 @@ import secrets
 import shlex
 import sqlite3
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -17,6 +18,17 @@ from . import __version__, assessment, handoff
 from .assessment_sources import identity
 from .launch import observed_launch
 from .review_cli import selected_sources
+from .runtime_facade import (
+    FacadeError,
+    InvocationFocusRequest,
+    MessageSubmission,
+    OpaqueCursor,
+    PageRequest,
+    ProjectionLookupRequest,
+    RuntimeFacade,
+    StrictJson,
+    map_facade_error,
+)
 from .store import RevisionConflict, Store, atomic_json, now
 
 WEB = Path(__file__).parent / "web"
@@ -245,9 +257,74 @@ def _invalid_constant(value: str) -> None:
     raise ValueError("Nonfinite JSON number refused")
 
 
-def make_server(store: Store, session_id: str, port: int = 0) -> ThreadingHTTPServer:
+def _runtime_query(
+    raw: str,
+    *,
+    required: frozenset[str],
+    optional: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    if len(raw) > 8192:
+        raise FacadeError("invalid-request", 400, "Query exceeds 8192 characters")
+    index = 0
+    while True:
+        index = raw.find("%", index)
+        if index < 0:
+            break
+        if index + 2 >= len(raw) or any(
+            character not in "0123456789abcdefABCDEF"
+            for character in raw[index + 1 : index + 3]
+        ):
+            raise FacadeError("invalid-request", 400, "Malformed query encoding")
+        index += 3
+    try:
+        fields = parse_qs(
+            raw,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=len(required | optional),
+        )
+    except ValueError as exc:
+        raise FacadeError("invalid-request", 400, "Malformed runtime query") from exc
+    if (
+        not required.issubset(fields)
+        or not set(fields).issubset(required | optional)
+        or any(len(values) != 1 or not values[0] for values in fields.values())
+    ):
+        raise FacadeError("invalid-request", 400, "Unexpected runtime query fields")
+    return {key: values[0] for key, values in fields.items()}
+
+
+def _runtime_limit(value: str | None) -> int:
+    if value is None:
+        return 100
+    if not value.isdecimal():
+        raise FacadeError("invalid-request", 400, "limit must be a decimal integer")
+    parsed = int(value)
+    if not 1 <= parsed <= 100:
+        raise FacadeError("invalid-request", 400, "limit must be between 1 and 100")
+    return parsed
+
+
+def make_server(
+    store: Store,
+    session_id: str,
+    port: int = 0,
+    *,
+    runtime_facade_factory: Callable[[bool], RuntimeFacade] | None = None,
+) -> ThreadingHTTPServer:
     inspector = Inspector(store, session_id)
     token = secrets.token_urlsafe(32)
+    if runtime_facade_factory is None:
+        runtime_facades: dict[bool, RuntimeFacade] = {}
+
+        def runtime_facade_factory(mutation: bool) -> RuntimeFacade:
+            from .runtime_facade import open_runtime_facade
+
+            if mutation not in runtime_facades:
+                runtime_facades[mutation] = open_runtime_facade(
+                    store, session_id, mutation=mutation
+                )
+            return runtime_facades[mutation]
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Astra"
@@ -279,6 +356,13 @@ def make_server(store: Store, session_id: str, port: int = 0) -> ThreadingHTTPSe
         def json_reply(self, status: int, data: dict) -> None:
             self.reply(status, json.dumps(data, ensure_ascii=False).encode())
 
+        def runtime_error(self, error: Exception) -> None:
+            mapped = map_facade_error(error)
+            status = mapped["status"]
+            body = mapped["body"]
+            assert isinstance(status, int) and isinstance(body, dict)
+            self.json_reply(status, body)
+
         def allowed(self, api: bool = False) -> bool:
             expected = f"127.0.0.1:{self.server.server_address[1]}"
             if self.headers.get("Host") != expected:
@@ -305,6 +389,68 @@ def make_server(store: Store, session_id: str, port: int = 0) -> ThreadingHTTPSe
                 self.json_reply(
                     200, {"session": session_id, "status": "ready", "app_version": __version__}
                 )
+            elif path in {"/api/runtimes", "/api/runtime", "/api/messages", "/api/projection"}:
+                try:
+                    query = urlsplit(self.path).query
+                    if path == "/api/runtimes":
+                        params = _runtime_query(
+                            query,
+                            required=frozenset({"parent_runtime_id"}),
+                            optional=frozenset({"cursor", "limit"}),
+                        )
+                        facade = runtime_facade_factory(False)
+                        result = facade.entity_children(
+                            PageRequest(
+                                facade.address(params["parent_runtime_id"]),
+                                None
+                                if "cursor" not in params
+                                else OpaqueCursor(params["cursor"]),
+                                _runtime_limit(params.get("limit")),
+                            )
+                        )
+                    elif path == "/api/runtime":
+                        params = _runtime_query(query, required=frozenset({"runtime_id"}))
+                        facade = runtime_facade_factory(False)
+                        result = facade.runtime_status(facade.address(params["runtime_id"]))
+                    elif path == "/api/messages":
+                        params = _runtime_query(
+                            query,
+                            required=frozenset({"runtime_id"}),
+                            optional=frozenset({"cursor", "limit"}),
+                        )
+                        facade = runtime_facade_factory(False)
+                        result = facade.message_page(
+                            PageRequest(
+                                facade.address(params["runtime_id"]),
+                                None
+                                if "cursor" not in params
+                                else OpaqueCursor(params["cursor"]),
+                                _runtime_limit(params.get("limit")),
+                            )
+                        )
+                    else:
+                        params = _runtime_query(
+                            query,
+                            required=frozenset(
+                                {"invocation_id", "projection_id", "expected_digest"}
+                            ),
+                            optional=frozenset({"cursor", "limit"}),
+                        )
+                        facade = runtime_facade_factory(False)
+                        result = facade.projection_retrieve(
+                            ProjectionLookupRequest(
+                                params["invocation_id"],
+                                params["projection_id"],
+                                params["expected_digest"],
+                                None
+                                if "cursor" not in params
+                                else OpaqueCursor(params["cursor"]),
+                                _runtime_limit(params.get("limit")),
+                            )
+                        )
+                    self.json_reply(result.status_code, result.as_dict())
+                except Exception as exc:
+                    self.runtime_error(exc)
             elif path in {"/api/works", "/api/work", "/api/assessments", "/api/assessment"}:
                 try:
                     query = urlsplit(self.path).query
@@ -385,21 +531,52 @@ def make_server(store: Store, session_id: str, port: int = 0) -> ThreadingHTTPSe
                 "/api/check",
                 "/api/review",
                 "/api/handoff/preview",
+                "/api/message",
+                "/api/edit-request",
+                "/api/runtime/focus",
             }:
                 self.json_reply(404, {"error": "Not found"})
                 return
             try:
-                size = int(self.headers.get("Content-Length", "0"))
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or not lengths[0].isdecimal():
+                    raise ValueError("Expected one decimal Content-Length")
+                size = int(lengths[0])
                 if (
                     not 0 < size <= 64000
+                    or self.headers.get("Transfer-Encoding") is not None
                     or self.headers.get("Content-Type", "").split(";")[0] != "application/json"
                 ):
                     raise ValueError("Expected bounded application/json body")
                 self.connection.settimeout(5)
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError("Truncated request body")
+                if path in {"/api/message", "/api/edit-request", "/api/runtime/focus"}:
+                    try:
+                        data = StrictJson.object(raw)
+                        facade = runtime_facade_factory(True)
+                        if path == "/api/runtime/focus":
+                            result = facade.invocation_focus(
+                                InvocationFocusRequest.from_dict(facade.auth, data)
+                            )
+                        else:
+                            allowed = (
+                                frozenset({"edit-request"})
+                                if path == "/api/edit-request"
+                                else frozenset({"event", "query", "command", "response"})
+                            )
+                            result = facade.message_enqueue(
+                                MessageSubmission.from_dict(
+                                    facade.auth, data, allowed_kinds=allowed
+                                )
+                            )
+                        self.json_reply(result.status_code, result.as_dict())
+                    except Exception as exc:
+                        self.runtime_error(exc)
+                    return
                 data = json.loads(
-                    self.rfile.read(size),
-                    object_pairs_hook=_json_object,
-                    parse_constant=_invalid_constant,
+                    raw, object_pairs_hook=_json_object, parse_constant=_invalid_constant
                 )
                 if path in {"/api/check", "/api/review", "/api/handoff/preview"}:
                     self.json_reply(200, inspector.action(path, data))

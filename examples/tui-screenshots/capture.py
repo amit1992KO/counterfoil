@@ -14,6 +14,7 @@ from uuid import UUID
 from astra_session.project import initialize
 from astra_session.store import Store
 from astra_session.tui import AstraTui
+from astra_session.tui_runtime import build_capture_state
 from astra_session.tui_state import new_single_session
 
 CURRENT_CAPTURES = (
@@ -23,6 +24,9 @@ CURRENT_CAPTURES = (
     "11-bootstrap-project.svg",
     "12-context-budget.svg",
     "13-headless-setup.svg",
+    "14-entity-runtime.svg",
+    "15-runtime-messages.svg",
+    "16-staged-context.svg",
 )
 
 
@@ -90,6 +94,20 @@ async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
             app.query_one("#bootstrap-name").value = "new-project"
             await pilot.pause()
             app.save_screenshot("11-bootstrap-project.svg", str(output))
+
+        for name, scene, runtime_size in (
+            ("14-entity-runtime.svg", "entity-runtime", (120, 32)),
+            ("15-runtime-messages.svg", "runtime-messages", (80, 24)),
+            ("16-staged-context.svg", "staged-context", (60, 20)),
+        ):
+            runtime_app = AstraTui(
+                store,
+                atlas,
+                runtime_state=build_capture_state(scene),
+            )
+            async with runtime_app.run_test(size=runtime_size) as pilot:
+                await pilot.pause()
+                runtime_app.save_screenshot(name, str(output))
 
     # Textual leaves whitespace on blank SVG lines; keep generated assets Git-clean.
     for name in CURRENT_CAPTURES:

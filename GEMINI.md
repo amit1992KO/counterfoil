@@ -4,3 +4,5 @@ Apply this project’s Astra method in `.astra/METHOD.md` and its owner mappings
 <!-- ASTRA PROJECT END -->
 
 Related Astra entry cards: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md)
+
+Current runtime entry and recovery: [Evergreen runtime operations](docs/EVERGREEN-RUNTIME-OPERATIONS.md).

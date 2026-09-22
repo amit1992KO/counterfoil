@@ -1,5 +1,10 @@
 # Astra 0.7.0 — one command, a method owned by each project
 
+The current Evergreen runtime operator contract is collected in
+[Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md). It defines one logical,
+lazy runtime per Evergreen entity over one replica-local store; the store and per-operation
+page limits do not cap project knowledge.
+
 For a visual tour of the current terminal screens, begin with the
 [illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
 
@@ -74,6 +79,30 @@ report and `context_budget_digest`; their launch receipts retain the same digest
 `context_budget_status`. These fields prove what Astra prepared, not provider attention,
 acknowledgment, or compliance.
 
+After an explicit runtime-v2 cutover, a launch also requires a saved invocation authority and
+uses one immutable runtime projection instead of the legacy project-context concatenation. The
+projection records its governing runtime, exact request, structural and record pins, every
+selected or omitted applicable input and its reason, exact UTF-8 bytes, SHA-256 digest, and
+provider-owned unknown surfaces before native command execution. `launch-required` overflow
+blocks; an omitted `use-required` input blocks only its canonical named use until an exact fresh
+supplement receipt exists. Cross-runtime retrieval retains the governing runtime, requires a
+stored owner-bound grant, uses exact indexed field queries and bound cursors, and never treats
+retrieved text, parentage, subjects, messages, or agent IDs as authority. Legacy and unbound
+sessions continue to use `prompt_for()` unchanged.
+
+The first project-bound launch after cutover deterministically creates and saves a root-runtime
+invocation principal from the refreshed session identity and registered project runtime before any
+provider preparation; it does not infer a persistent agent from a worker label. The launcher only
+resolves that exact saved principal and refuses caller-expanded scopes or owners. Projection
+receipts also retain scoped membership fences for
+current records, unresolved mailbox entries, method/manifest sources, structure, and applicable
+parent contracts. Launch revalidates those fences, so a newly applicable required input refuses an
+old projection while an unrelated sibling change does not. The complete omission ledger remains
+in the immutable receipt; the injected prompt carries only fixed-shape counts and digests. Search-
+head backfill is a one-time additive migration with a durable marker, after which record publication
+maintains the search row transactionally and search pages use the indexed current-head query after
+the store's one-time marker verification.
+
 `/context` presents this report as a searchable budget row alongside the prepared sources;
 the native provider picker repeats the exact-byte/heuristic ledger. TUI allocation and model
 window remain unknown; use the CLI's explicit `--input-budget-tokens` when an operator has
@@ -87,9 +116,10 @@ those native behaviors. Narrow context through its owning configuration and revi
 evidence explicitly; do not silently omit required evidence to make an estimate fit.
 
 Capability lifecycle is evidence-based: availability is unknown without host evidence;
-selected, required and declared are assertions; loaded/called require provider observations;
-applied/validated require outcome evidence. A named or installed skill proves none of the
-later states. The TUI displays counts only when supplied evidence supports them.
+selected, required and declared are assertions; loaded and called require their own provider
+observations; applied and outcome-observed remain separate evidence states. The older generic
+`validated` field is not treated as outcome observation. A named or installed skill proves none
+of the later states. The TUI displays counts only when supplied evidence supports them.
 
 Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
 launch receipt recorded those bytes/instructions as passed to a native provider. Observed means
@@ -184,7 +214,8 @@ cards remain valid and are not rewritten to add navigation.
 Other existing local stores can be bound by project-relative paths in the manifest. Their
 write workflows stay authoritative. Astra does not introspect remote databases or migrate
 unknown schemas automatically. Each project retains its own method and learning; no central
-cross-project knowledge pool or automatic global learning promotion is created.
+cross-project knowledge pool or automatic global learning promotion is created; that phrase is
+legacy-v1 terminology, not a runtime-v2 lifecycle.
 
 Method files can travel with the repository. Private runtime records are local to the
 checkout and ignored by Git. SSH into the same checkout sees the same database; another
@@ -230,6 +261,55 @@ The schema command prints exact fields and choices. Records use `id`, `kind`,
 `expected_revision` (0 for new), `write_key`, `body` and `links`. An identical retry returns
 the original receipt. Conflicting keys, stale revisions and unknown graph targets reject.
 Writing a primitive mapped to an existing file owner rejects with its owning path.
+
+`astra records` is the legacy v1 fallback contract. Existing adopted projects and
+saved sessions continue to use it until an explicit runtime migration. Preview the
+complete v2 mapping without mutation, then apply only the exact returned digest:
+
+```sh
+astra runtime migrate
+astra runtime migrate --apply --expected-digest SHA256_FROM_PREVIEW
+```
+
+The migration creates `.astra/state/runtime-v2.db` before publishing the revised
+method, guide, and manifest pointer. It preserves `.astra/state/work.db` as a
+read-only legacy source. Each mapped revision's isolated legacy metadata retains the
+decoded historical body/status and the exact source body and record UTF-8 bytes plus
+SHA-256 digests. New v2 writes require explicit scope, semantic classification,
+provenance, applicability, uncertainty, and correction references; their JSON objects
+reject non-string keys rather than coercing them. Classification does not grant authority.
+Candidate/promoted/retired are not v2 lifecycle fields.
+
+Preview pins the directory-validated replica identity and exact `replica.json` bytes,
+the raw saved-session file inventory and its cooperative generation, and canonical
+planned records and edges. Malformed, unreadable, or unsafe session files are blocking
+omissions, not silently skipped. An incomplete session directory or a session whose saved
+project path no longer resolves also blocks; a resolvable different project is safely
+excluded. Apply holds the project/state/session locks through the final manifest publication.
+Recovery verifies every published record and edge prefix against that plan, including each
+retry receipt's exact canonical result, authority, legacy metadata, and the revision timestamp
+independently pinned from the legacy source's `created_at`; changing the record and retry copy
+together still fails recovery.
+It resumes the complete logical target and rechecks replica/session pins immediately before
+the manifest pointer. The shared session lock covers cooperative session creation and update;
+direct hostile filesystem mutation remains outside the trusted-local-host boundary.
+
+If `.astra/state/.runtime-migration.json` exists, project-bound launches and both
+legacy and v2 writes stop. Recover with the same apply command and original digest.
+Do not delete or edit the journal or either database manually. Unbound sessions keep
+their captured v1 policy and cannot write v2 project state until explicitly bound.
+Project-bound sessions resolve the new method and runtime-contract pointer on their
+next launch while their earlier immutable launch snapshots remain unchanged. After
+cutover, a separately validated marker in the complete v2 database keeps the legacy
+writer disabled even if the manifest is later missing, symlinked, unreadable, or invalid;
+the marker is published only after complete record/edge verification and accompanies an
+exact canonical receipt bound to the plan, project, replica, runtime entity, and migrated
+counts. The receipt also pins the exact legacy database bytes and canonical digests/counts for
+records, heads, authority rows, retries, and edges. The legacy writer recomputes both the v1
+mapping and the v2 target before accepting that evidence. The exact canonical project runtime
+entity must remain present, while valid entity runtimes registered later do not invalidate the
+proof. An empty initialized schema or a self-declared metadata/entity/receipt combination is not
+accepted as cutover evidence, so pre-cutover v1 projects stay writable.
 
 Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
 

@@ -58,6 +58,14 @@ def _preview(project: Path) -> dict:
         "changes": {},
         "ready": False,
     }
+    if manifest.get("runtime_contract", {}).get("schema") == "astra-runtime-v2":
+        return {
+            **result,
+            "conflicts": [
+                "Runtime v2 policy is already active; use runtime migration or an "
+                "explicit v2 method revision, not the legacy default upgrade"
+            ],
+        }
     if manifest["method_version"] == METHOD_VERSION:
         return {**result, "ready": True, "already_current": True}
     if manifest["method_version"] != "2.0.0":

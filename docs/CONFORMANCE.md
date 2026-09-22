@@ -1,5 +1,8 @@
 # Conformance cases and evaluation design
 
+The candidate/promotion examples below are legacy v1 reference-kernel cases. They are retained
+for compatibility and are not runtime-v2 lifecycle instructions.
+
 The source ZIP includes an adversarial conceptual review. Its “Pass” labels are
 proposed expectations. The runnable reference tests below supply separate structural evidence.
 Application 0.3.1 validation and its scope are recorded in [verification](VERIFICATION.md).

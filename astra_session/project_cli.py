@@ -48,6 +48,8 @@ def enter(
 
 
 def configure(commands: argparse._SubParsersAction) -> None:
+    from . import runtime_cli
+
     init = commands.add_parser(
         "init", help="Adopt this project and create only missing Astra primitives"
     )
@@ -83,10 +85,10 @@ def configure(commands: argparse._SubParsersAction) -> None:
     )
     context.add_argument("--session", help="Exact saved session to measure")
     context.add_argument("--input-budget-tokens", type=int, help="Operator input allocation")
+    runtime_cli.configure_context(context)
     commands.add_parser("graph", help="Inspect this project graph or its existing owner")
-    records = commands.add_parser(
-        "records", help="Inspect or write project-local fallback primitives"
-    )
+    records = commands.add_parser("records", help=runtime_cli.LEGACY_RECORDS_NOTICE)
+    runtime_cli.mark_legacy_records(records)
     actions = records.add_subparsers(dest="record_action", required=True)
     actions.add_parser("schema")
     listing = actions.add_parser("list")
@@ -129,6 +131,17 @@ def configure(commands: argparse._SubParsersAction) -> None:
     setup_apply.add_argument("project")
     setup_apply.add_argument("--plan", type=Path, required=True)
     setup_apply.add_argument("--expected-plan-digest", required=True)
+    runtime = commands.add_parser(
+        "runtime", help="Inspect or explicitly migrate the project runtime contract"
+    )
+    runtimes = runtime.add_subparsers(dest="runtime_action", required=True)
+    migrate = runtimes.add_parser(
+        "migrate", help="Preview by default; apply only with the exact preview digest"
+    )
+    migrate.add_argument("--apply", action="store_true")
+    migrate.add_argument("--expected-digest")
+    runtime_cli.configure_runtime_actions(runtimes)
+    runtime_cli.configure_commands(commands)
 
 
 COMMANDS = {
@@ -144,11 +157,80 @@ COMMANDS = {
     "records",
     "method",
     "setup",
+    "runtime",
+    "entity",
+    "message",
+    "projection",
+    "invocation",
+    "terminal",
 }
 
 
 def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
     from .primitives import FIELDS, validate_record
+
+    if args.command == "runtime" and args.runtime_action == "migrate":
+        from .runtime_migration import (
+            apply_runtime_migration,
+            preview_runtime_migration,
+        )
+
+        selected = project or current_project()
+        if args.apply:
+            if args.expected_digest is None:
+                raise ValueError("--apply requires the preview's exact --expected-digest")
+            result = apply_runtime_migration(
+                selected, args.expected_digest, session_root=store.root
+            )
+        else:
+            if args.expected_digest is not None:
+                raise ValueError("Use --expected-digest only with --apply")
+            result = preview_runtime_migration(selected, session_root=store.root)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result.get("ready") is False else 0
+
+    runtime_commands = {
+        "entity",
+        "message",
+        "projection",
+        "invocation",
+        "terminal",
+    }
+    if args.command == "runtime" or args.command in runtime_commands:
+        from .runtime_cli import dispatch as dispatch_runtime
+        from .runtime_facade import open_project_runtime_facade
+
+        selected_argument = getattr(args, "project", None)
+        selected = (
+            Path(selected_argument).expanduser()
+            if selected_argument is not None
+            else project or current_project()
+        )
+        mutation = (
+            (
+                args.command == "runtime"
+                and args.runtime_action in {"activate", "release", "drain"}
+            )
+            or (
+                args.command == "entity"
+                and args.entity_action in {"reparent", "tombstone", "restore"}
+            )
+            or (args.command == "entity" and args.entity_action == "register" and args.apply)
+            or (
+                args.command == "message"
+                and args.message_action in {"enqueue", "edit-request", "import"}
+            )
+            or (args.command == "projection" and args.projection_action == "build")
+            or (args.command == "invocation" and args.invocation_action in {"prepare", "focus"})
+            or (args.command == "terminal" and args.terminal_action == "prepare")
+        )
+        facade = open_project_runtime_facade(
+            selected,
+            mutation=mutation,
+            session_id="cli",
+            session_root=getattr(store, "root", None),
+        )
+        return dispatch_runtime(args, facade)
 
     if args.command == "setup":
         from .setup import (
@@ -250,7 +332,43 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         return 1 if result.get("ready") is False else 0
     manifest = load_project(project)
     if args.command == "context":
-        if args.budget:
+        if args.projection is not None or args.expected_digest is not None or args.why:
+            from .runtime_facade import (
+                OpaqueCursor,
+                ProjectionLookupRequest,
+                open_project_runtime_facade,
+            )
+
+            if (
+                args.projection is None
+                or args.expected_digest is None
+                or args.invocation is None
+                or args.budget
+            ):
+                raise ValueError(
+                    "Projection inspection requires --invocation, --projection, and "
+                    "--expected-digest and cannot be combined with --budget"
+                )
+            facade = open_project_runtime_facade(
+                project,
+                mutation=False,
+                session_id=args.session or "cli",
+                session_root=getattr(store, "root", None),
+            )
+            request = ProjectionLookupRequest(
+                args.invocation,
+                args.projection,
+                args.expected_digest,
+                None if args.cursor is None else OpaqueCursor(args.cursor),
+                args.limit,
+            )
+            response = (
+                facade.projection_why(request)
+                if args.why
+                else facade.projection_retrieve(request)
+            )
+            print(json.dumps(response.as_dict(), ensure_ascii=False, indent=2))
+        elif args.budget:
             from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
             from .launch import prompt_for
             from .lifecycle import context_inventory

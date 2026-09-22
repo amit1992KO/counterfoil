@@ -7,7 +7,13 @@ from pathlib import Path
 
 from astra_harness.adapters import Proposal, step
 from astra_harness.demo import LATER, NOW, body, run_demo, seed
-from astra_harness.kernel import Harness, Ref, Store
+from astra_harness.kernel import (
+    Harness,
+    Ref,
+    Store,
+    gate_v2_record,
+    migrate_v1_record,
+)
 
 CONTEXT = {"use_mode": "qualified_internal_lead"}
 
@@ -234,6 +240,67 @@ class KernelTests(unittest.TestCase):
         invalid = body("fake-knowledge", "artifact", roles=("knowledge",))
         with self.assertRaisesRegex(ValueError, "validated learning"):
             self.store.commit(invalid, expected=0, key="fake-knowledge")
+
+    def test_v2_knowledge_classification_does_not_grant_reuse_authority(self) -> None:
+        record = {
+            "id": "lesson-1",
+            "runtime_id": "entity-1",
+            "scope": "entity-specific",
+            "semantic_class": "knowledge",
+            "provenance": ["incident-1@1"],
+            "applicability": {"entity_type": "campaign"},
+            "uncertainty": ["Only observed once"],
+            "corrections": [],
+            "body": {
+                "statement": "Check attribution lag before pausing",
+                "permitted_uses": ["reuse"],
+            },
+        }
+
+        missing_evidence = gate_v2_record(
+            record,
+            "reuse",
+            current_evidence=False,
+            context={"entity_type": "campaign"},
+        )
+        wrong_use = gate_v2_record(
+            record,
+            "publish",
+            current_evidence=True,
+            context={"entity_type": "campaign"},
+        )
+        wrong_context = gate_v2_record(
+            record,
+            "reuse",
+            current_evidence=True,
+            context={"entity_type": "product"},
+        )
+        allowed = gate_v2_record(
+            record,
+            "reuse",
+            current_evidence=True,
+            context={"entity_type": "campaign"},
+        )
+
+        self.assertFalse(missing_evidence.allowed)
+        self.assertFalse(wrong_use.allowed)
+        self.assertFalse(wrong_context.allowed)
+        self.assertTrue(allowed.allowed)
+
+    def test_v1_kernel_record_maps_without_semantic_laundering(self) -> None:
+        legacy = self.records["learning"]
+
+        migrated = migrate_v1_record(legacy, runtime_id="runtime-1")
+
+        self.assertEqual(migrated["id"], legacy.id)
+        self.assertEqual(migrated["semantic_class"], "knowledge")
+        self.assertEqual(migrated["legacy"]["schema"], "astra-kernel-record-v1")
+        self.assertEqual(migrated["legacy"]["status"], legacy.status)
+        self.assertEqual(migrated["legacy"]["body"], legacy.as_dict())
+        self.assertNotIn("status", migrated)
+        self.assertNotIn("promoted", migrated["body"])
+        self.assertEqual(migrated["applicability"], {})
+        self.assertEqual(migrated["corrections"], [])
 
     def test_learning_promotion_requires_fit_and_reopens_on_drift(self) -> None:
         promoted = body(

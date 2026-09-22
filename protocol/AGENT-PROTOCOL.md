@@ -1,6 +1,8 @@
 # Portable agent/host operating protocol
 
-This template accompanies Astra 0.3.1; it is not an application or schema version.
+This template accompanies the portable WS00-WS05 kernel. It is not an application, provider,
+or runtime schema version. The current application runtime contract is described in
+`docs/EVERGREEN-RUNTIME-OPERATIONS.md`; this file is a host/agent operating template.
 A host or operator must explicitly
 install it as governing instructions; retrieving it as a document does not install it.
 The conceptual source files remain reference material.
@@ -44,9 +46,10 @@ do not make every task visit six stages or invoke six separate agents.
    Resolve conflicting current-state writes through evidence and authority.
 6. **Recover selectively.** Reopen the affected conclusions, artifacts, branches, and
    action readiness. Preserve unaffected work and historically justified completion.
-7. **Learn carefully.** Propose scoped learning candidates with a validation basis and
-   purpose of reuse. Check structural fit at every reuse. Do not equate success,
-   repetition, or a model reflection with reusable authority.
+7. **Learn carefully.** Classify experience, knowledge, corrections and outcome evidence
+   with a stated scope and purpose of reuse. Check structural fit at every reuse. Do not equate
+   success, repetition, or a model reflection with reusable authority. The generic
+   candidate/promoted terminology below is retained only for the legacy v1 capsule shape.
 8. **Conclude or act under the right contract.** Produce the requested outcome to its
    grounded scope. Prepare any consequential action in a concrete reviewable form.
    Commitment requires applicable authority and a fresh readiness check. Existing
@@ -110,7 +113,7 @@ Open inquiry, competing explanations, and next discriminating evidence:
 Established context to refresh / plausible frontier to explore:
 Artifacts, versions, dependencies, and current sufficiency:
 Prepared actions / authority / actual receipts or unknown outcomes:
-Learning candidates / promoted conditions / reuse feedback:
+Legacy v1 learning candidates / promoted conditions / reuse feedback (historical only):
 Resume delta, next justified work, and unavailable observations:
 ```
 

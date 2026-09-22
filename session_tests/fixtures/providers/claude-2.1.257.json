@@ -1,0 +1,37 @@
+{
+  "provider": "claude",
+  "observed_at": "2026-09-22T00:04:36+03:00",
+  "version_command": "claude --version",
+  "version_output": "2.1.257 (Claude Code)",
+  "help_command": "claude --help",
+  "help_witnesses": [
+    "--agents",
+    "--autocompact",
+    "--background",
+    "--continue",
+    "--input-format=stream-json",
+    "--output-format=stream-json",
+    "--permission-mode",
+    "--resume",
+    "--session-id",
+    "--setting-sources",
+    "--tools",
+    "CLAUDE.md auto-discovery",
+    "auth"
+  ],
+  "instruction_configuration_discovery": {
+    "help_witnesses": [
+      "--setting-sources",
+      "CLAUDE.md auto-discovery"
+    ],
+    "probe": "claude --help",
+    "support": "native",
+    "transport": "claude-cli-discovery",
+    "verified": true
+  },
+  "cross_runtime_context_isolation": {
+    "probe": "not-run",
+    "verified": false
+  },
+  "limits": "Selected installed-help flags and command names only; no session was started and no configuration or authentication state was read."
+}

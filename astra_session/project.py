@@ -14,10 +14,14 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .owner_config import DATABASE, read_config, read_context, validate_config
 from .primitives import FIELDS, PrimitiveStore
 from .store import DEFAULT_METHOD, RevisionConflict, atomic_json, now
+
+if TYPE_CHECKING:
+    from .runtime_registry import RuntimeRegistry
 
 MANIFEST = ".astra/project.json"
 METHOD_VERSION = "2.1.0"
@@ -121,9 +125,12 @@ Checks happen on explicit requests, not automatically on every native tool use. 
 GUIDE = BASE_GUIDE_2_0 + GUIDE_ADDITION
 UPGRADE_PENDING = ".astra/.method-upgrade.json"
 SETUP_PENDING = ".astra/state/.setup-apply.json"
+RUNTIME_MIGRATION_PENDING = ".astra/state/.runtime-migration.json"
 _LOCK_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_DEPTH = threading.local()
+_STATE_LOCKS: dict[str, threading.RLock] = {}
+_STATE_LOCK_DEPTH = threading.local()
 
 
 def safe_path(project: Path, relative: str) -> Path:
@@ -210,6 +217,40 @@ def project_lock(project: Path, *, write: bool = True) -> Iterator[None]:
             os.close(directory_fd)
 
 
+@contextmanager
+def state_directory_lock(state: Path, *, write: bool = True) -> Iterator[None]:
+    """Lock an exact state directory for cooperating checkout-local operations.
+
+    Callers that also need ``project_lock`` acquire that lock first. This fixed order
+    prevents replica publication and runtime-database publication from crossing.
+    """
+    state = state.expanduser().absolute()
+    key = str(state)
+    with _LOCK_GUARD:
+        local = _STATE_LOCKS.setdefault(key, threading.RLock())
+    with local:
+        active = getattr(_STATE_LOCK_DEPTH, "active", set())
+        if key in active:
+            yield
+            return
+        try:
+            directory_fd = os.open(state, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise ValueError("Astra state path must be an exact directory") from exc
+        try:
+            metadata = os.fstat(directory_fd)
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise ValueError("Astra state path must be an exact directory")
+            fcntl.flock(directory_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            _STATE_LOCK_DEPTH.active = active | {key}
+            try:
+                yield
+            finally:
+                _STATE_LOCK_DEPTH.active = active
+        finally:
+            os.close(directory_fd)
+
+
 def read_json(path: Path, limit: int = 100_000) -> dict:
     if path.stat().st_size > limit:
         raise ValueError(f"Configuration too large: {path.name}")
@@ -227,6 +268,11 @@ def load_project(project: Path) -> dict:
                 "Interrupted setup apply; run astra setup apply with its original "
                 "plan and expected plan digest to recover"
             )
+        if safe_path(project, RUNTIME_MIGRATION_PENDING).exists():
+            raise ValueError(
+                "Interrupted runtime migration; run astra runtime migrate --apply "
+                "with its original expected digest to recover"
+            )
         if safe_path(project, UPGRADE_PENDING).exists():
             raise ValueError(
                 "Interrupted method upgrade; run astra method upgrade --apply with"
@@ -235,6 +281,14 @@ def load_project(project: Path) -> dict:
         manifest = read_json(safe_path(project, MANIFEST))
         validate_manifest(project, manifest)
         return manifest
+
+
+def project_identity(project: Path) -> str:
+    """Return the authoritative identity from an adopted project's manifest."""
+    project_id = load_project(project)["project_id"]
+    if not isinstance(project_id, str):  # Kept explicit at this public boundary.
+        raise ValueError("Invalid project identity")
+    return project_id
 
 
 def validate_manifest(project: Path, manifest: dict) -> None:
@@ -282,6 +336,37 @@ def validate_manifest(project: Path, manifest: dict) -> None:
     )
     if not isinstance(manifest.get("providers", {}), dict):
         raise ValueError("providers must be an adapter mapping")
+    runtime_contract = manifest.get("runtime_contract")
+    if runtime_contract is not None:
+        required = {
+            "schema",
+            "record_schema",
+            "replica_id",
+            "runtime_id",
+            "database",
+            "legacy_database",
+        }
+        if not isinstance(runtime_contract, dict) or set(runtime_contract) != required:
+            raise ValueError("Invalid runtime contract pointer")
+        if (
+            runtime_contract["schema"] != "astra-runtime-v2"
+            or runtime_contract["record_schema"] != 2
+            or not isinstance(runtime_contract["replica_id"], str)
+            or not isinstance(runtime_contract["runtime_id"], str)
+            or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", runtime_contract["runtime_id"]
+            )
+            or runtime_contract["database"] != ".astra/state/runtime-v2.db"
+            or runtime_contract["legacy_database"] != manifest["database"]
+        ):
+            raise ValueError("Invalid runtime contract pointer")
+        try:
+            parsed_replica = uuid.UUID(runtime_contract["replica_id"])
+        except ValueError as exc:
+            raise ValueError("Invalid runtime contract pointer") from exc
+        if str(parsed_replica) != runtime_contract["replica_id"]:
+            raise ValueError("Invalid runtime contract pointer")
+        safe_path(project, runtime_contract["database"])
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -545,7 +630,7 @@ def _project_context(project: Path) -> dict:
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return {
+    result = {
         "project_id": manifest["project_id"],
         "project_manifest": MANIFEST,
         "method_source": "project",
@@ -555,6 +640,9 @@ def _project_context(project: Path) -> dict:
         "context": context,
         "provider_adapters": manifest.get("providers", {}),
     }
+    if "runtime_contract" in manifest:
+        result["runtime_contract"] = manifest["runtime_contract"]
+    return result
 
 
 def validate_method(expected: int, method: dict, reason: str) -> None:
@@ -632,6 +720,42 @@ def revise_method(
 def primitive_store(project: Path) -> PrimitiveStore:
     manifest = load_project(project)
     return PrimitiveStore(safe_path(project, manifest["database"]), manifest["project_id"])
+
+
+def load_runtime_registry(project: Path) -> RuntimeRegistry:
+    """Open the exact replica-bound v2 registry after its explicit cutover."""
+    from .replica import load_replica
+    from .runtime_registry import RuntimeRegistry
+    from .runtime_store import RuntimeStore
+
+    selected = project.expanduser().resolve(strict=True)
+    manifest = load_project(selected)
+    contract = manifest.get("runtime_contract")
+    if not isinstance(contract, dict):
+        raise ValueError("Project has no migrated runtime contract")
+    replica = load_replica(selected, expected_project_id=manifest["project_id"])
+    if contract["replica_id"] != replica.replica_id:
+        raise ValueError("Runtime contract belongs to a different checkout replica")
+    expected_runtime_id = f"runtime:{replica.replica_id}"
+    if contract["runtime_id"] != expected_runtime_id:
+        raise ValueError("Runtime contract project identity is not canonical")
+    state = safe_path(selected, ".astra/state")
+    with state_directory_lock(state):
+        legacy = PrimitiveStore(
+            safe_path(selected, contract["legacy_database"]), manifest["project_id"]
+        )
+        if not legacy.has_durable_v2_cutover():
+            raise ValueError("Runtime registry requires validated durable cutover evidence")
+        store = RuntimeStore(
+            safe_path(selected, contract["database"]),
+            manifest["project_id"],
+            replica.replica_id,
+        )
+        registry = RuntimeRegistry(store)
+        root = registry.project_runtime()
+        if root.address.runtime_id != expected_runtime_id:
+            raise ValueError("Runtime database project identity is not canonical")
+        return registry
 
 
 def _same_configuration(project: Path, manifest: dict, supplied: dict | None) -> None:

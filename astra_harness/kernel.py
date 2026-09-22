@@ -512,6 +512,63 @@ class Gate:
         return {"allowed": self.allowed, "reasons": list(self.reasons), "caveat": self.caveat}
 
 
+def gate_v2_record(
+    record: dict[str, Any],
+    use: str,
+    *,
+    current_evidence: bool,
+    context: dict[str, Any] | None = None,
+) -> Gate:
+    """Mechanically gate a v2 record without treating classification as authority."""
+    from astra_session.runtime_records import validate_v2_record
+
+    value = validate_v2_record(record)
+    if use not in USES:
+        raise ValueError(f"Unknown intended use: {use}")
+    reasons: list[str] = []
+    if not current_evidence:
+        reasons.append("Current evidence is required for this requested use")
+    permitted = value["body"].get("permitted_uses", [])
+    if not isinstance(permitted, list) or use not in permitted:
+        reasons.append(f"Record does not permit requested use {use}")
+    supplied = context or {}
+    for key, required in value["applicability"].items():
+        if key not in supplied or canonical(supplied[key]) != canonical(required):
+            reasons.append(f"Unmet applicability condition {key}={required!r}")
+    return Gate(not reasons, tuple(reasons))
+
+
+def migrate_v1_record(record: Record, *, runtime_id: str) -> dict[str, Any]:
+    """Map one immutable kernel v1 record without laundering its historical status."""
+    from astra_session.runtime_records import validate_v2_record
+
+    if not isinstance(record, Record):
+        raise ValueError("A legacy kernel Record is required")
+    return validate_v2_record(
+        {
+            "id": record.id,
+            "revision": record.revision,
+            "recorded_at": record.recorded_at,
+            "runtime_id": runtime_id,
+            "scope": "project-common",
+            "semantic_class": "knowledge" if record.kind == "learning" else "information",
+            "provenance": list(record.provenance),
+            "applicability": {},
+            "uncertainty": ["Legacy status did not establish current truth or authority"],
+            "corrections": [],
+            "legacy": {
+                "schema": "astra-kernel-record-v1",
+                "status": record.status,
+                "body": record.as_dict(),
+            },
+            "body": {
+                "kind": record.kind,
+                "source_record": f"{record.id}@{record.revision}",
+            },
+        }
+    )
+
+
 class Harness:
     def __init__(self, store: Store):
         self.store = store

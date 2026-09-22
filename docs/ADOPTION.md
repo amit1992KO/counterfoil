@@ -1,5 +1,9 @@
 # Project adoption and declared owners
 
+After adoption, Evergreen entities use independent lazy runtime identities in the project
+replica. Registration and migration are explicit and preview-first; adoption never creates a
+provider session or silently promotes legacy records. See the [runtime operations contract](EVERGREEN-RUNTIME-OPERATIONS.md).
+
 Astra 0.7.0 shares an executable while each project owns its identity, method and data.
 For a new project with no external owners, `astra init .` provisions missing primitives
 in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or

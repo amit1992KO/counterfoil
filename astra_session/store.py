@@ -8,11 +8,19 @@ import os
 import re
 import shlex
 import tempfile
+import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+_SESSION_LOCK_GUARD = threading.Lock()
+_SESSION_LOCKS: dict[str, threading.RLock] = {}
+_SESSION_LOCK_DEPTH = threading.local()
+_SESSION_GENERATION = ".sessions-generation"
+_DEFAULT_RUNTIME_INPUT_BYTE_BUDGET = 256_000
 
 
 def codex_session_id(path: Path, project: Path) -> str | None:
@@ -170,6 +178,58 @@ def atomic_json(path: Path, value: Any) -> None:
             os.unlink(name)
 
 
+@contextmanager
+def session_root_lock(root: Path, *, write: bool = True) -> Iterator[None]:
+    """Cooperatively serialize saved-session publication for one state root."""
+    root = root.expanduser().absolute()
+    key = str(root)
+    with _SESSION_LOCK_GUARD:
+        local = _SESSION_LOCKS.setdefault(key, threading.RLock())
+    with local:
+        active = getattr(_SESSION_LOCK_DEPTH, "active", set())
+        if key in active:
+            yield
+            return
+        parent = root.parent
+        if write:
+            parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise ValueError("Astra session state parent must be an exact directory") from exc
+        try:
+            fcntl.flock(parent_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            _SESSION_LOCK_DEPTH.active = active | {key}
+            try:
+                yield
+            finally:
+                _SESSION_LOCK_DEPTH.active = active
+        finally:
+            os.close(parent_fd)
+
+
+def session_root_generation(root: Path) -> int:
+    """Read the generation advanced after each cooperative session mutation."""
+    path = root.expanduser().absolute() / _SESSION_GENERATION
+    if not path.exists() and not path.is_symlink():
+        return 0
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 128:
+        raise ValueError("Saved-session generation is unavailable or unsafe")
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Saved-session generation is malformed") from exc
+    if type(value) is not int or value < 0:
+        raise ValueError("Saved-session generation is malformed")
+    return value
+
+
+def _advance_session_generation(root: Path) -> int:
+    generation = session_root_generation(root) + 1
+    atomic_json(root / _SESSION_GENERATION, generation)
+    return generation
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -196,75 +256,82 @@ class Store:
         if self.root.is_relative_to(project):
             raise ValueError("Astra state must be outside the project; select --state-dir")
         created_at = now()
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        root_fd = os.open(self.root, directory_flags)
-        try:
-            try:
-                os.mkdir("sessions", 0o700, dir_fd=root_fd)
-            except FileExistsError:
-                pass
-            try:
-                sessions_fd = os.open("sessions", directory_flags, dir_fd=root_fd)
-            except OSError as exc:
-                raise ValueError(
-                    "Astra state sessions directory is unavailable or unsafe"
-                ) from exc
-            try:
-                for _ in range(32):
-                    session_id = datetime.now(UTC).strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
-                    try:
-                        os.mkdir(session_id, 0o700, dir_fd=sessions_fd)
-                    except FileExistsError:
-                        continue
-                    folder_fd = os.open(session_id, directory_flags, dir_fd=sessions_fd)
-                    try:
-                        value = {
-                            "id": session_id,
-                            "project": str(project),
-                            "purpose": purpose[:4000],
-                            "work_ref": None,
-                            "lane_ref": None,
-                            "worker_ref": None,
-                            "created_at": created_at,
-                            "method_revision": 1,
-                            "method": dict(DEFAULT_METHOD),
-                            "sources": sources or [],
-                            "revisions": [
-                                {
-                                    "revision": 1,
-                                    "at": created_at,
-                                    "reason": "Session created",
-                                    "method": dict(DEFAULT_METHOD),
-                                }
-                            ],
-                            "launches": [],
-                            "source_versions": {},
-                            "source_changes": [],
-                        }
-                        if project_bound:
-                            from .project import project_context
+        bound_context = None
+        if project_bound:
+            from .project import project_context
 
-                            value.update(project_context(project))
-                            value["revisions"] = []
-                        fd = os.open(
-                            "session.json",
-                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                            0o600,
-                            dir_fd=folder_fd,
+            bound_context = project_context(project)
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        with session_root_lock(self.root):
+            self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            root_fd = os.open(self.root, directory_flags)
+            try:
+                try:
+                    os.mkdir("sessions", 0o700, dir_fd=root_fd)
+                except FileExistsError:
+                    pass
+                try:
+                    sessions_fd = os.open("sessions", directory_flags, dir_fd=root_fd)
+                except OSError as exc:
+                    raise ValueError(
+                        "Astra state sessions directory is unavailable or unsafe"
+                    ) from exc
+                try:
+                    for _ in range(32):
+                        session_id = (
+                            datetime.now(UTC).strftime("%Y%m%d-") + uuid.uuid4().hex[:10]
                         )
-                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                            json.dump(value, handle, ensure_ascii=False, indent=2)
-                            handle.write("\n")
-                            handle.flush()
-                            os.fsync(handle.fileno())
-                        return value
-                    finally:
-                        os.close(folder_fd)
+                        try:
+                            os.mkdir(session_id, 0o700, dir_fd=sessions_fd)
+                        except FileExistsError:
+                            continue
+                        folder_fd = os.open(session_id, directory_flags, dir_fd=sessions_fd)
+                        try:
+                            value = {
+                                "id": session_id,
+                                "project": str(project),
+                                "purpose": purpose[:4000],
+                                "work_ref": None,
+                                "lane_ref": None,
+                                "worker_ref": None,
+                                "created_at": created_at,
+                                "method_revision": 1,
+                                "method": dict(DEFAULT_METHOD),
+                                "sources": sources or [],
+                                "revisions": [
+                                    {
+                                        "revision": 1,
+                                        "at": created_at,
+                                        "reason": "Session created",
+                                        "method": dict(DEFAULT_METHOD),
+                                    }
+                                ],
+                                "launches": [],
+                                "source_versions": {},
+                                "source_changes": [],
+                            }
+                            if bound_context is not None:
+                                value.update(bound_context)
+                                value["revisions"] = []
+                            fd = os.open(
+                                "session.json",
+                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                0o600,
+                                dir_fd=folder_fd,
+                            )
+                            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                                json.dump(value, handle, ensure_ascii=False, indent=2)
+                                handle.write("\n")
+                                handle.flush()
+                                os.fsync(handle.fileno())
+                            _advance_session_generation(self.root)
+                            return value
+                        finally:
+                            os.close(folder_fd)
+                finally:
+                    os.close(sessions_fd)
             finally:
-                os.close(sessions_fd)
-        finally:
-            os.close(root_fd)
+                os.close(root_fd)
         raise RuntimeError(
             "Unable to allocate a unique session ID; existing sessions preserved"
         )
@@ -273,12 +340,41 @@ class Store:
         """Resolve project policy at launch; a session draft never overrides it."""
         value = self.read(session_id)
         if value.get("method_source") == "project":
-            from .project import project_context
+            from .project import load_runtime_registry, project_context
+            from .runtime_contracts import InvocationPrincipal, RecordScope
 
             context = project_context(Path(value["project"]))
             if context["project_id"] != value["project_id"]:
                 raise ValueError("Project identity changed; select the intended project again")
             value.update(context)
+            if "runtime_contract" in context:
+                registry = load_runtime_registry(Path(value["project"]))
+                root = registry.project_runtime()
+                contract = context["runtime_contract"]
+                if root.address.runtime_id != contract["runtime_id"]:
+                    raise ValueError("Runtime launch authority does not match the project root")
+                owner_refs = () if root.owner_ref is None else (root.owner_ref,)
+                principal = InvocationPrincipal(
+                    agent_id=None,
+                    invocation_id=f"launch:{session_id}",
+                    permitted_scopes=frozenset(
+                        {
+                            RecordScope.PROJECT_COMMON,
+                            RecordScope.ENTITY_SPECIFIC,
+                            RecordScope.INVOCATION_SPECIFIC,
+                        }
+                    ),
+                    owner_refs=owner_refs,
+                )
+                with registry.store.transaction(write=True) as database:
+                    registry.store.save_invocation_in_transaction(
+                        database,
+                        root.address,
+                        principal,
+                    )
+                value["runtime_invocation"] = principal.as_dict() | {
+                    "input_byte_budget": _DEFAULT_RUNTIME_INPUT_BYTE_BUDGET
+                }
         return value
 
     def project_session(self, project: Path, purpose: str = "") -> dict:
@@ -314,7 +410,9 @@ class Store:
             fcntl.flock(lock, fcntl.LOCK_EX)
             value = self.read(session_id)
             result = change(value)
-            atomic_json(folder / "session.json", value)
+            with session_root_lock(self.root):
+                atomic_json(folder / "session.json", value)
+                _advance_session_generation(self.root)
             return result
 
     def sessions(self) -> list[dict]:
@@ -345,9 +443,11 @@ class Store:
             raise ValueError("Provide a change reason of 1–2000 characters")
 
         if self.read(session_id).get("method_source") == "project":
+            # Refresh project/runtime policy before taking the session-record lock.
+            # Launches use project -> runtime-state -> session-record ordering.
+            current = self.for_launch(session_id)
 
             def draft(value: dict) -> dict:
-                current = self.for_launch(session_id)
                 if current["method_revision"] != expected or value.get("method_draft"):
                     raise RevisionConflict(
                         "Project changed or a draft exists. "

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from .primitives import FIELDS
@@ -12,6 +13,28 @@ from .primitives import FIELDS
 MAX_CONFIG_BYTES = 64_000
 DATABASE = ".astra/state/work.db"
 DENIED = re.compile(r"(?i)(?:^\.env|secret|credential|password|token|^id_rsa|^id_ed25519)")
+
+
+def runtime_owner_binding(manifest: Mapping[str, object], owner_name: str) -> dict[str, str]:
+    """Resolve one declared owner exactly; resolution does not grant mutation rights."""
+    if not isinstance(owner_name, str) or not owner_name or owner_name != owner_name.strip():
+        raise ValueError("Invalid owner binding name")
+    bindings = manifest.get("bindings")
+    if not isinstance(bindings, Mapping):
+        raise ValueError("Project manifest lacks declared owner bindings")
+    binding = bindings.get(owner_name)
+    if (
+        not isinstance(binding, Mapping)
+        or set(binding) != {"kind", "path"}
+        or binding.get("kind") not in {"files", "sqlite"}
+        or not isinstance(binding.get("path"), str)
+    ):
+        raise ValueError(f"No declared owner binding for {owner_name}")
+    kind = binding["kind"]
+    path = binding["path"]
+    if not isinstance(kind, str) or not isinstance(path, str):  # Defensive narrowing.
+        raise ValueError(f"No declared owner binding for {owner_name}")
+    return {"kind": kind, "path": path}
 
 
 def owner_path(project: Path, relative: str) -> Path:
