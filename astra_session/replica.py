@@ -158,6 +158,41 @@ def load_or_create_replica(project: Path) -> ReplicaIdentity:
         return identity
 
 
+def load_replica(project: Path, *, expected_project_id: str | None = None) -> ReplicaIdentity:
+    """Read an existing replica while validating its current checkout directory."""
+    supplied = project.expanduser().absolute()
+    before = directory_identity(supplied)
+    selected = supplied.resolve(strict=True)
+    after = directory_identity(selected)
+    if before != after:
+        raise ValueError("Project directory identity changed during replica access")
+    project_id = (
+        project_identity(selected)
+        if expected_project_id is None
+        else _uuid(expected_project_id, "expected project identity")
+    )
+    with project_lock(selected, write=False):
+        if directory_identity(selected) != after:
+            raise ValueError("Project directory identity changed during replica access")
+        state = safe_path(selected, ".astra/state")
+        try:
+            metadata = state.lstat()
+        except FileNotFoundError as exc:
+            raise ValueError("Replica identity is absent") from exc
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError("Astra state path must be an exact directory")
+        with state_directory_lock(state, write=False):
+            path = safe_path(selected, _REPLICA_PATH)
+            if not path.exists() and not path.is_symlink():
+                raise ValueError("Replica identity is absent")
+            identity = _read_identity(path, project_id)
+            if (identity.device, identity.inode) != after:
+                raise ValueError(
+                    "Copied private replica identity refused; run explicit replica rebind"
+                )
+            return identity
+
+
 def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
     """Explicitly replace a copied checkout identity with a fresh replica ID."""
     expected_replica_id = _uuid(expected_replica_id, "expected replica identity")
@@ -191,4 +226,4 @@ def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
             return rebound
 
 
-__all__ = ["ReplicaIdentity", "load_or_create_replica", "rebind_replica"]
+__all__ = ["ReplicaIdentity", "load_or_create_replica", "load_replica", "rebind_replica"]

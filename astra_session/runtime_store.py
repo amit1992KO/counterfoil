@@ -36,6 +36,8 @@ from .store import now
 _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
+_CUTOVER_META_KEY = "legacy_writer"
+_CUTOVER_META_VALUE = "disabled-by-runtime-v2-cutover"
 
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -345,7 +347,8 @@ class RuntimeStore:
             "project_id": self.project_id,
             "replica_id": self.replica_id,
         }
-        if metadata != expected:
+        optional_cutover = metadata.pop(_CUTOVER_META_KEY, None)
+        if metadata != expected or optional_cutover not in {None, _CUTOVER_META_VALUE}:
             raise ValueError("Runtime database identity mismatch")
 
     def save_invocation_in_transaction(

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -50,6 +51,32 @@ FIELDS = {
     },
 }
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+_RUNTIME_V2_TABLES = frozenset(
+    {
+        "runtime_meta",
+        "runtime_entities",
+        "runtime_structure",
+        "runtime_records",
+        "runtime_heads",
+        "runtime_record_authority",
+        "runtime_retries",
+        "runtime_invocations",
+        "runtime_edges",
+        "runtime_messages",
+    }
+)
+_RUNTIME_V2_INDEXES = frozenset(
+    {
+        "runtime_heads_by_runtime",
+        "runtime_heads_by_scope",
+        "runtime_history_by_record",
+        "runtime_history_by_runtime",
+        "runtime_edges_by_runtime",
+        "runtime_edges_by_kind",
+        "runtime_messages_by_runtime",
+        "runtime_invocations_by_runtime",
+    }
+)
 
 
 def validate_record(record: dict) -> None:
@@ -154,6 +181,10 @@ class PrimitiveStore:
             raise ValueError(
                 "Runtime migration is incomplete; legacy writes are disabled until recovery"
             )
+        if self._has_durable_v2_cutover():
+            raise ValueError(
+                "Runtime v2 cutover is durable; PrimitiveStore remains legacy read-only"
+            )
         manifest_path = self.path.parent.parent / "project.json"
         if not manifest_path.is_file() or manifest_path.is_symlink():
             return
@@ -168,6 +199,50 @@ class PrimitiveStore:
             raise ValueError(
                 "PrimitiveStore is the legacy v1 contract; v2 writes require RuntimeStore"
             )
+
+    def _has_durable_v2_cutover(self) -> bool:
+        runtime = self.path.parent / "runtime-v2.db"
+        if not runtime.exists() or runtime.is_symlink() or not runtime.is_file():
+            return False
+        connection = None
+        try:
+            expected = runtime.stat(follow_symlinks=False)
+            if not stat.S_ISREG(expected.st_mode) or stat.S_IMODE(expected.st_mode) != 0o600:
+                return False
+            uri = runtime.absolute().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=10)
+            metadata = dict(connection.execute("SELECT key, value FROM runtime_meta"))
+            database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+            opened = Path(database_path).stat(follow_symlinks=False)
+            current = runtime.stat(follow_symlinks=False)
+            if (expected.st_dev, expected.st_ino) != (opened.st_dev, opened.st_ino) or (
+                expected.st_dev,
+                expected.st_ino,
+            ) != (current.st_dev, current.st_ino):
+                return False
+            objects = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')"
+                )
+            }
+            if not all(("table", name) in objects for name in _RUNTIME_V2_TABLES):
+                return False
+            if not all(("index", name) in objects for name in _RUNTIME_V2_INDEXES):
+                return False
+        except (OSError, sqlite3.DatabaseError):
+            return False
+        finally:
+            if connection is not None:
+                connection.close()
+        return (
+            metadata.get("schema") == "2"
+            and metadata.get("project_id") == self.project_id
+            and isinstance(metadata.get("replica_id"), str)
+            and bool(IDENTIFIER.fullmatch(metadata["replica_id"]))
+            and metadata.get("legacy_writer") == "disabled-by-runtime-v2-cutover"
+            and set(metadata) == {"schema", "project_id", "replica_id", "legacy_writer"}
+        )
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

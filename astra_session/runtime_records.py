@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .primitives import IDENTIFIER
-from .runtime_contracts import RecordScope, SemanticClass
+from .runtime_contracts import RecordScope, SemanticClass, snapshot_json_object
 
 _MAX_JSON_BYTES = 256_000
 _MAX_REFERENCE_BYTES = 4_000
@@ -71,11 +71,10 @@ def _references(value: object, label: str) -> list[str]:
 
 
 def _json_object(value: object, label: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{label} must be a JSON object")
     try:
+        decoded = snapshot_json_object(value, label)
         encoded = json.dumps(
-            value,
+            decoded,
             allow_nan=False,
             ensure_ascii=False,
             separators=(",", ":"),
@@ -83,7 +82,6 @@ def _json_object(value: object, label: str) -> dict[str, Any]:
         ).encode("utf-8")
         if len(encoded) > _MAX_JSON_BYTES:
             raise ValueError(f"{label} exceeds the {_MAX_JSON_BYTES}-byte limit")
-        decoded = json.loads(encoded)
     except (RecursionError, TypeError, UnicodeError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc).startswith(label):
             raise

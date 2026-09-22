@@ -26,6 +26,7 @@ from astra_session.runtime_contracts import (
     WorkReference,
     decode_cursor,
     encode_cursor,
+    snapshot_json_object,
 )
 
 
@@ -140,6 +141,7 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertIs(astra_session.WorkReference, WorkReference)
         self.assertIs(astra_session.RecordReference, RecordReference)
         self.assertIs(astra_session.RevisionReference, RevisionReference)
+        self.assertIs(astra_session.snapshot_json_object, snapshot_json_object)
         self.assertEqual(
             WorkReference.from_dict({"work_ref": "file:plan.md#task"}),
             WorkReference("file:plan.md#task"),

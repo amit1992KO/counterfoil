@@ -128,14 +128,8 @@ def _enum(value: object, enum_type: type[StrEnum], label: str) -> StrEnum:
 
 
 def _canonical_json_object(value: object, label: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{label} must be a JSON object")
+    copied = snapshot_json_object(value, label)
     try:
-        copied = _snapshot_json_value(
-            value,
-            active=set(),
-            allow_frozen_sequences=isinstance(value, _FrozenJsonMapping),
-        )
         encoded = json.dumps(
             copied,
             allow_nan=False,
@@ -149,6 +143,23 @@ def _canonical_json_object(value: object, label: str) -> dict[str, Any]:
     if not isinstance(decoded, dict):  # Defensive: the input check already establishes this.
         raise ValueError(f"{label} must be a JSON object")
     return decoded
+
+
+def snapshot_json_object(value: object, label: str) -> dict[str, Any]:
+    """Return a detached strict JSON object without coercing keys or containers."""
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be a JSON object")
+    try:
+        copied = _snapshot_json_value(
+            value,
+            active=set(),
+            allow_frozen_sequences=isinstance(value, _FrozenJsonMapping),
+        )
+    except (RecursionError, RuntimeError, TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"{label} must contain strict JSON values: {exc}") from exc
+    if not isinstance(copied, dict):  # Defensive: the input check already establishes this.
+        raise ValueError(f"{label} must be a JSON object")
+    return copied
 
 
 def _snapshot_json_value(

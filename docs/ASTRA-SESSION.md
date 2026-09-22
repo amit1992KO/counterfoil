@@ -242,17 +242,32 @@ astra runtime migrate --apply --expected-digest SHA256_FROM_PREVIEW
 
 The migration creates `.astra/state/runtime-v2.db` before publishing the revised
 method, guide, and manifest pointer. It preserves `.astra/state/work.db` as a
-read-only legacy source, including historical lifecycle status and bodies under
-legacy metadata. New v2 writes require explicit scope, semantic classification,
-provenance, applicability, uncertainty, and correction references; classification
-does not grant authority. Candidate/promoted/retired are not v2 lifecycle fields.
+read-only legacy source. Each mapped revision's isolated legacy metadata retains the
+decoded historical body/status and the exact source body and record UTF-8 bytes plus
+SHA-256 digests. New v2 writes require explicit scope, semantic classification,
+provenance, applicability, uncertainty, and correction references; their JSON objects
+reject non-string keys rather than coercing them. Classification does not grant authority.
+Candidate/promoted/retired are not v2 lifecycle fields.
+
+Preview pins the directory-validated replica identity and exact `replica.json` bytes,
+the raw saved-session file inventory and its cooperative generation, and canonical
+planned records and edges. Malformed, unreadable, or unsafe session files are blocking
+omissions, not silently skipped. Apply holds the project/state/session locks through the
+final manifest publication. Recovery verifies every published record and edge prefix
+against that plan, resumes the complete logical target, and rechecks replica/session
+pins immediately before the manifest pointer. The shared session lock covers cooperative
+session creation and update; direct hostile filesystem mutation remains outside the
+trusted-local-host boundary.
 
 If `.astra/state/.runtime-migration.json` exists, project-bound launches and both
 legacy and v2 writes stop. Recover with the same apply command and original digest.
 Do not delete or edit the journal or either database manually. Unbound sessions keep
 their captured v1 policy and cannot write v2 project state until explicitly bound.
 Project-bound sessions resolve the new method and runtime-contract pointer on their
-next launch while their earlier immutable launch snapshots remain unchanged.
+next launch while their earlier immutable launch snapshots remain unchanged. After
+cutover, a separately validated marker in the complete v2 database keeps the legacy
+writer disabled even if the manifest is later missing, symlinked, unreadable, or invalid;
+a metadata-only or incomplete database is not accepted as cutover evidence.
 
 Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
 

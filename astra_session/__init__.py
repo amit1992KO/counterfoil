@@ -20,6 +20,7 @@ from .runtime_contracts import (
     WorkReference,
     decode_cursor,
     encode_cursor,
+    snapshot_json_object,
 )
 
 __version__ = "0.7.0"
@@ -44,4 +45,5 @@ __all__ = [
     "WorkReference",
     "decode_cursor",
     "encode_cursor",
+    "snapshot_json_object",
 ]
