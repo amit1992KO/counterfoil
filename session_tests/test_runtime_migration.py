@@ -666,7 +666,7 @@ class RuntimeMigrationTests(unittest.TestCase):
             )
 
     def test_durable_cutover_marker_blocks_legacy_writes_without_a_manifest(self) -> None:
-        for number, replacement in enumerate((None, "symlink")):
+        for number, replacement in enumerate((None, "symlink", "corrupt")):
             with self.subTest(replacement=replacement):
                 selected = self._make_project(f"missing-manifest-{number}")
                 session_root = self.root / f"missing-manifest-sessions-{number}"
@@ -684,6 +684,21 @@ class RuntimeMigrationTests(unittest.TestCase):
                     preview["replica_id"],
                 )
                 with runtime_store.transaction(write=True) as database:
+                    database.execute(
+                        "INSERT INTO runtime_entities VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            f"runtime:entity-{number}",
+                            f"entity-{number}",
+                            "evergreen",
+                            '{"owner_ref":"owner:fixture"}',
+                            "active",
+                            "2026-09-22T12:00:00+00:00",
+                        ),
+                    )
+                    database.execute(
+                        "INSERT INTO runtime_structure VALUES (?, ?, ?, ?)",
+                        (f"runtime:entity-{number}", preview["runtime_id"], 1, 0),
+                    )
                     runtime_store.put_record_in_transaction(
                         database,
                         {
@@ -705,6 +720,8 @@ class RuntimeMigrationTests(unittest.TestCase):
                     target = self.root / f"foreign-manifest-{number}.json"
                     target.write_text(json.dumps(manifest))
                     manifest_path.symlink_to(target)
+                elif replacement == "corrupt":
+                    manifest_path.write_text("{not-json")
                 legacy_writer = PrimitiveStore(
                     selected / ".astra/state/work.db", manifest["project_id"]
                 )
@@ -741,6 +758,48 @@ class RuntimeMigrationTests(unittest.TestCase):
         )
 
         self.assertEqual(saved["id"], "still-v1")
+
+    def test_missing_or_mismatched_project_entity_is_not_cutover_proof(self) -> None:
+        mutations = (
+            "DELETE FROM runtime_entities WHERE kind='project'",
+            "UPDATE runtime_entities SET owner_json='{}' WHERE kind='project'",
+        )
+        for number, mutation in enumerate(mutations):
+            with self.subTest(mutation=mutation):
+                selected = self._make_project(f"invalid-cutover-entity-{number}")
+                session_root = self.root / f"invalid-cutover-entity-sessions-{number}"
+                preview = preview_runtime_migration(selected, session_root=session_root)
+                apply_runtime_migration(
+                    selected,
+                    preview["expected_digest"],
+                    session_root=session_root,
+                )
+                manifest_path = selected / ".astra/project.json"
+                manifest = json.loads(manifest_path.read_text())
+                with (
+                    closing(
+                        sqlite3.connect(selected / ".astra/state/runtime-v2.db")
+                    ) as database,
+                    database,
+                ):
+                    database.execute(mutation)
+                manifest_path.unlink()
+                legacy_writer = PrimitiveStore(
+                    selected / ".astra/state/work.db", manifest["project_id"]
+                )
+
+                saved = legacy_writer.put(
+                    {
+                        "id": f"still-v1-invalid-entity-{number}",
+                        "kind": "work",
+                        "expected_revision": 0,
+                        "write_key": f"still-v1-invalid-entity-{number}",
+                        "body": {"outcome": "legacy", "acceptance": []},
+                        "links": [],
+                    }
+                )
+
+                self.assertEqual(saved["id"], f"still-v1-invalid-entity-{number}")
 
     def test_empty_runtime_schema_and_marker_are_not_durable_cutover_evidence(self) -> None:
         manifest_path = self.project / ".astra/project.json"

@@ -441,7 +441,7 @@ class PrimitiveStore:
             and metadata.get(CUTOVER_META_KEY) == CUTOVER_META_VALUE
             and set(metadata) == _CUTOVER_META_KEYS
             and metadata.get(CUTOVER_RECEIPT_KEY) == receipt_raw
-            and entities == [expected_entity]
+            and expected_entity in entities
             and receipt["legacy_database_bytes"] == legacy_bytes
             and receipt["legacy_database_digest"] == legacy_digest
             and receipt["target_evidence"] == expected_target

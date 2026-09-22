@@ -275,9 +275,10 @@ the marker is published only after complete record/edge verification and accompa
 exact canonical receipt bound to the plan, project, replica, runtime entity, and migrated
 counts. The receipt also pins the exact legacy database bytes and canonical digests/counts for
 records, heads, authority rows, retries, and edges. The legacy writer recomputes both the v1
-mapping and the v2 target before accepting that evidence. An empty initialized schema or a
-self-declared metadata/entity/receipt combination is not accepted as cutover evidence, so
-pre-cutover v1 projects stay writable.
+mapping and the v2 target before accepting that evidence. The exact canonical project runtime
+entity must remain present, while valid entity runtimes registered later do not invalidate the
+proof. An empty initialized schema or a self-declared metadata/entity/receipt combination is not
+accepted as cutover evidence, so pre-cutover v1 projects stay writable.
 
 Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
 
