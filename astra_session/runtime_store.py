@@ -1908,31 +1908,28 @@ class RuntimeReadView:
                 )
             )
             if parent_is_applicable:
-                raw_parent_count = 0
                 applicable_rows: list[sqlite3.Row] = []
                 for row in database.execute(
                     "SELECT h.sequence AS page_sequence, r.*, a.agent_id, a.invocation_id, "
                     "a.owner_ref FROM runtime_heads h INDEXED BY runtime_heads_by_runtime "
                     "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
                     "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
-                    f"WHERE h.runtime_id=? AND {scope_sql} "
+                    "WHERE h.runtime_id=? "
+                    "AND json_extract(r.applicability, '$.projection.category')=? "
+                    f"AND {scope_sql} "
                     "ORDER BY h.sequence, h.id LIMIT ?",
                     (
                         parent_runtime_id,
+                        "identity-contract",
                         *scope_parameters,
                         _MAX_PROJECTION_CANDIDATES + 1,
                     ),
                 ):
-                    raw_parent_count += 1
-                    if raw_parent_count > _MAX_PROJECTION_CANDIDATES:
-                        raise ValueError("Parent contract candidate work limit exceeded")
+                    reserve_candidate()
                     record = self._record(row)
-                    policy = record.get("applicability", {}).get("projection", {})
-                    if policy.get("category") == "identity-contract":
-                        reserve_candidate()
-                        account_source(record)
-                        applicable_rows.append(row)
-                        parent_records.append(record)
+                    account_source(record)
+                    applicable_rows.append(row)
+                    parent_records.append(record)
                 parent_rows = tuple(applicable_rows)
         messages: list[sqlite3.Row] = []
         for row in database.execute(

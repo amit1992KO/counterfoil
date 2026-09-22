@@ -374,6 +374,39 @@ class ProjectionTests(ProjectionFixture):
 
         self.assertNotIn(over_limit_content, accounted)
 
+    def test_parent_candidate_is_reserved_before_decode_at_limit_plus_one(self) -> None:
+        self.put(self.record("local-at-limit"))
+        self.put(
+            self.record(
+                "parent-over-limit",
+                runtime=self.project,
+                scope=RecordScope.PROJECT_COMMON,
+                category="identity-contract",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+
+        with patch.object(runtime_store_module, "_MAX_PROJECTION_CANDIDATES", 2):
+            exact = self.view.capture_projection_snapshot()
+        self.assertEqual(len(exact["records"]), 1)
+        self.assertEqual(len(exact["parent_records"]), 1)
+
+        original = RuntimeReadView._record
+        decoded_runtimes: list[str] = []
+
+        def decode(row: object) -> dict[str, object]:
+            decoded_runtimes.append(row["runtime_id"])  # type: ignore[index]
+            return original(row)  # type: ignore[arg-type]
+
+        with (
+            patch.object(runtime_store_module, "_MAX_PROJECTION_CANDIDATES", 1),
+            patch.object(RuntimeReadView, "_record", side_effect=decode),
+            self.assertRaisesRegex(ValueError, "candidate.*limit"),
+        ):
+            self.view.capture_projection_snapshot()
+
+        self.assertEqual(decoded_runtimes, [self.runtime.runtime_id])
+
     def test_projection_skills_enforce_exact_count_and_byte_boundaries(self) -> None:
         record = self.record("bounded-skills")
         record["applicability"]["declared_skills"] = [  # type: ignore[index]
