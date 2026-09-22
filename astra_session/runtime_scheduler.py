@@ -98,15 +98,17 @@ class RuntimeScheduler:
             if claimed is None:
                 break
             runtime = self.manager.activate(claimed.envelope.target)
-            handled = runtime.handle_message(
-                claimed,
-                self.lease_owner,
-                now_at=observed,
-            )
+            try:
+                handled = runtime.handle_message(
+                    claimed,
+                    self.lease_owner,
+                    now_at=observed,
+                )
+            finally:
+                self.manager.release(claimed.envelope.target)
             result = handled.result
             if result is not None and result.get("requires_provider") is True:
                 provider_required.append(handled.envelope.message_id)
-            self.manager.release(claimed.envelope.target)
             receipts.append(handled)
         return DrainReceipt(
             project_id=self.manager.store.project_id,

@@ -565,7 +565,7 @@ class RuntimeStore:
         visible_mailbox = mailbox[:pending_limit]
         remaining = max(0, pending_limit - len(visible_mailbox))
         provider_rows: Sequence[sqlite3.Row] = ()
-        if len(mailbox) <= pending_limit and remaining:
+        if len(mailbox) <= pending_limit:
             provider_rows = db.execute(
                 "SELECT message_id, state FROM runtime_provider_work "
                 "INDEXED BY runtime_provider_work_by_runtime_state "
