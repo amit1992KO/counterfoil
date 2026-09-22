@@ -24,10 +24,20 @@ from .primitives import IDENTIFIER
 from .project import state_directory_lock
 from .replica import _read_identity
 from .runtime_contracts import (
+    AttributedInputPin,
+    BuiltProjection,
     InvocationPrincipal,
+    ProjectionInput,
+    ProjectionReceipt,
+    ProjectionRequest,
+    ProjectionSourceKind,
+    RecordPin,
     RecordScope,
+    RequirementBoundary,
     RuntimeAddress,
     SemanticClass,
+    SkillEvidence,
+    SupplementReceipt,
     decode_cursor,
     encode_cursor,
 )
@@ -44,6 +54,76 @@ from .store import now
 _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
+_MAX_PROJECTION_CANDIDATES = 10_000
+
+
+def _projection_checkpoint(boundary: str) -> None:
+    """Crash-injection seam; production execution intentionally does nothing."""
+
+
+_PROJECTION_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS runtime_projections("
+    "projection_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, invocation_id TEXT NOT NULL, "
+    "agent_id TEXT, work_ref TEXT, purpose TEXT NOT NULL, input_byte_budget INTEGER NOT NULL, "
+    "structural_revision INTEGER NOT NULL, status TEXT NOT NULL, prompt_text TEXT NOT NULL, "
+    "byte_count INTEGER NOT NULL, digest TEXT NOT NULL, request_json TEXT NOT NULL, "
+    "receipt_json TEXT NOT NULL, skill_evidence_json TEXT NOT NULL, "
+    "unknown_surfaces_json TEXT NOT NULL, created_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS runtime_projection_inputs("
+    "projection_id TEXT NOT NULL, ordinal INTEGER NOT NULL, source_project_id TEXT NOT NULL, "
+    "source_replica_id TEXT NOT NULL, source_runtime_id TEXT NOT NULL, "
+    "source_kind TEXT NOT NULL, "
+    "source_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, "
+    "boundary TEXT NOT NULL, use_name TEXT, selected INTEGER NOT NULL, "
+    "reason_code TEXT NOT NULL, reason_text TEXT NOT NULL, relevance INTEGER NOT NULL, "
+    "PRIMARY KEY(projection_id, ordinal))",
+    "CREATE TABLE IF NOT EXISTS runtime_context_supplements("
+    "supplement_id TEXT PRIMARY KEY, projection_id TEXT NOT NULL, invocation_id TEXT NOT NULL, "
+    "use_name TEXT NOT NULL, requirement_set_digest TEXT NOT NULL, "
+    "source_revisions_json TEXT NOT NULL, content_text TEXT NOT NULL, "
+    "byte_count INTEGER NOT NULL, "
+    "digest TEXT NOT NULL, created_at TEXT NOT NULL, "
+    "UNIQUE(invocation_id, projection_id, use_name, requirement_set_digest))",
+    "CREATE TABLE IF NOT EXISTS runtime_read_grants("
+    "grant_id TEXT PRIMARY KEY, governing_runtime_id TEXT NOT NULL, "
+    "target_runtime_id TEXT NOT NULL, "
+    "owner_ref TEXT NOT NULL, operations_json TEXT NOT NULL, digest TEXT NOT NULL, "
+    "created_at TEXT NOT NULL, UNIQUE(governing_runtime_id, target_runtime_id, owner_ref))",
+    "CREATE TABLE IF NOT EXISTS runtime_head_search("
+    "record_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, head_sequence INTEGER NOT NULL, "
+    "revision INTEGER NOT NULL, semantic_class TEXT NOT NULL, kind TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS runtime_projection_contracts("
+    "runtime_id TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, "
+    "revision INTEGER NOT NULL, digest TEXT NOT NULL, content_text TEXT NOT NULL, "
+    "created_at TEXT NOT NULL, PRIMARY KEY(runtime_id, source_kind, source_id, revision))",
+    "CREATE TABLE IF NOT EXISTS runtime_projection_contract_heads("
+    "runtime_id TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, "
+    "revision INTEGER NOT NULL, PRIMARY KEY(runtime_id, source_kind, source_id))",
+    "CREATE INDEX IF NOT EXISTS runtime_projections_by_invocation "
+    "ON runtime_projections(invocation_id, created_at, projection_id)",
+    "CREATE INDEX IF NOT EXISTS runtime_projections_by_runtime "
+    "ON runtime_projections(runtime_id, created_at, projection_id)",
+    "CREATE INDEX IF NOT EXISTS runtime_projection_inputs_by_source "
+    "ON runtime_projection_inputs(source_project_id, source_replica_id, source_runtime_id, "
+    "source_kind, source_id, revision)",
+    "CREATE INDEX IF NOT EXISTS runtime_projection_inputs_by_use "
+    "ON runtime_projection_inputs(projection_id, boundary, use_name, selected, ordinal)",
+    "CREATE INDEX IF NOT EXISTS runtime_supplements_by_use "
+    "ON runtime_context_supplements(invocation_id, projection_id, use_name, "
+    "requirement_set_digest, created_at)",
+    "CREATE INDEX IF NOT EXISTS runtime_read_grants_by_target "
+    "ON runtime_read_grants(governing_runtime_id, target_runtime_id, owner_ref)",
+    "CREATE INDEX IF NOT EXISTS runtime_records_by_kind "
+    "ON runtime_records(runtime_id, json_extract(body, '$.kind'), sequence, id, revision)",
+    "CREATE INDEX IF NOT EXISTS runtime_heads_by_semantic "
+    "ON runtime_heads(runtime_id, semantic_class, sequence, id)",
+    "CREATE INDEX IF NOT EXISTS runtime_head_search_by_kind "
+    "ON runtime_head_search(runtime_id, kind, head_sequence, record_id)",
+    "CREATE INDEX IF NOT EXISTS runtime_head_search_by_semantic "
+    "ON runtime_head_search(runtime_id, semantic_class, head_sequence, record_id)",
+    "CREATE INDEX IF NOT EXISTS runtime_projection_contracts_by_runtime "
+    "ON runtime_projection_contracts(runtime_id, source_kind, source_id, revision)",
+)
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE runtime_entities("
@@ -109,6 +189,7 @@ _SCHEMA = (
     "CREATE INDEX runtime_invocations_by_runtime "
     "ON runtime_invocations(runtime_id, invocation_id)",
 )
+_SCHEMA = _SCHEMA + _PROJECTION_SCHEMA
 
 _REQUIRED_TABLES = frozenset(
     {
@@ -536,6 +617,258 @@ class RuntimeStore:
         ):
             raise ValueError("Runtime provider-work schema is incomplete or incompatible")
 
+    def ensure_projection_schema(self) -> None:
+        """Idempotently install and validate Task 7 operational receipt tables."""
+        with self.transaction(write=True) as database:
+            for statement in _PROJECTION_SCHEMA:
+                database.execute(statement)
+            expected_columns = {
+                "runtime_projections": (
+                    "projection_id",
+                    "runtime_id",
+                    "invocation_id",
+                    "agent_id",
+                    "work_ref",
+                    "purpose",
+                    "input_byte_budget",
+                    "structural_revision",
+                    "status",
+                    "prompt_text",
+                    "byte_count",
+                    "digest",
+                    "request_json",
+                    "receipt_json",
+                    "skill_evidence_json",
+                    "unknown_surfaces_json",
+                    "created_at",
+                ),
+                "runtime_projection_inputs": (
+                    "projection_id",
+                    "ordinal",
+                    "source_project_id",
+                    "source_replica_id",
+                    "source_runtime_id",
+                    "source_kind",
+                    "source_id",
+                    "revision",
+                    "digest",
+                    "boundary",
+                    "use_name",
+                    "selected",
+                    "reason_code",
+                    "reason_text",
+                    "relevance",
+                ),
+                "runtime_context_supplements": (
+                    "supplement_id",
+                    "projection_id",
+                    "invocation_id",
+                    "use_name",
+                    "requirement_set_digest",
+                    "source_revisions_json",
+                    "content_text",
+                    "byte_count",
+                    "digest",
+                    "created_at",
+                ),
+                "runtime_read_grants": (
+                    "grant_id",
+                    "governing_runtime_id",
+                    "target_runtime_id",
+                    "owner_ref",
+                    "operations_json",
+                    "digest",
+                    "created_at",
+                ),
+                "runtime_head_search": (
+                    "record_id",
+                    "runtime_id",
+                    "head_sequence",
+                    "revision",
+                    "semantic_class",
+                    "kind",
+                ),
+                "runtime_projection_contracts": (
+                    "runtime_id",
+                    "source_kind",
+                    "source_id",
+                    "revision",
+                    "digest",
+                    "content_text",
+                    "created_at",
+                ),
+                "runtime_projection_contract_heads": (
+                    "runtime_id",
+                    "source_kind",
+                    "source_id",
+                    "revision",
+                ),
+            }
+            for table, expected in expected_columns.items():
+                observed = tuple(
+                    row["name"] for row in database.execute(f"PRAGMA table_info({table})")
+                )
+                if observed != expected:
+                    raise ValueError(f"{table} schema is incomplete or incompatible")
+            required_indexes = {
+                "runtime_projections_by_invocation",
+                "runtime_projections_by_runtime",
+                "runtime_projection_inputs_by_source",
+                "runtime_projection_inputs_by_use",
+                "runtime_supplements_by_use",
+                "runtime_read_grants_by_target",
+                "runtime_records_by_kind",
+                "runtime_heads_by_semantic",
+                "runtime_head_search_by_kind",
+                "runtime_head_search_by_semantic",
+                "runtime_projection_contracts_by_runtime",
+            }
+            observed_indexes = {
+                row["name"]
+                for row in database.execute("SELECT name FROM sqlite_master WHERE type='index'")
+            }
+            if not required_indexes.issubset(observed_indexes):
+                raise ValueError("Runtime projection indexes are incomplete")
+            database.execute(
+                "INSERT INTO runtime_head_search "
+                "SELECT h.id, h.runtime_id, h.sequence, h.revision, h.semantic_class, "
+                "COALESCE(json_extract(r.body, '$.kind'), '') FROM runtime_heads h "
+                "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
+                "ON CONFLICT(record_id) DO UPDATE SET runtime_id=excluded.runtime_id, "
+                "head_sequence=excluded.head_sequence, revision=excluded.revision, "
+                "semantic_class=excluded.semantic_class, kind=excluded.kind "
+                "WHERE runtime_head_search.runtime_id!=excluded.runtime_id "
+                "OR runtime_head_search.head_sequence!=excluded.head_sequence "
+                "OR runtime_head_search.revision!=excluded.revision "
+                "OR runtime_head_search.semantic_class!=excluded.semantic_class "
+                "OR runtime_head_search.kind!=excluded.kind"
+            )
+
+    def save_runtime_read_grant(
+        self,
+        governing: RuntimeAddress,
+        target: RuntimeAddress,
+        *,
+        grant_id: str,
+        owner_ref: str,
+        operations: tuple[str, ...],
+    ) -> None:
+        """Persist one explicit owner-bound cross-runtime read authorization."""
+        self.ensure_projection_schema()
+        self._address(governing)
+        self._address(target)
+        grant_id = _identifier(grant_id, "grant_id")
+        owner_ref = _reference(owner_ref, "owner_ref")
+        allowed = frozenset({"get", "history", "relationships", "search", "supplement"})
+        if (
+            not isinstance(operations, tuple)
+            or not operations
+            or len(operations) != len(set(operations))
+            or any(operation not in allowed for operation in operations)
+        ):
+            raise ValueError("operations must be a nonempty unique tuple of read operations")
+        encoded = _canonical_json(sorted(operations), "read grant operations")
+        preimage = _canonical_json(
+            {
+                "grant_id": grant_id,
+                "governing": governing.as_dict(),
+                "target": target.as_dict(),
+                "owner_ref": owner_ref,
+                "operations": sorted(operations),
+            },
+            "read grant",
+        )
+        digest = hashlib.sha256(preimage.encode("utf-8")).hexdigest()
+        with self.transaction(write=True) as database:
+            target_row = database.execute(
+                "SELECT owner_json, state FROM runtime_entities WHERE runtime_id=?",
+                (target.runtime_id,),
+            ).fetchone()
+            if target_row is None or target_row["state"] not in {"active", "dormant"}:
+                raise ValueError("Read grant target is unavailable")
+            owner = _decode_body(target_row["owner_json"], "runtime owner")
+            if not isinstance(owner, dict) or owner.get("owner_ref") != owner_ref:
+                raise ValueError("Read grant owner is not authoritative for target")
+            prior = database.execute(
+                "SELECT * FROM runtime_read_grants WHERE grant_id=? OR "
+                "(governing_runtime_id=? AND target_runtime_id=? AND owner_ref=?)",
+                (grant_id, governing.runtime_id, target.runtime_id, owner_ref),
+            ).fetchone()
+            if prior is not None:
+                if prior["grant_id"] != grant_id or prior["digest"] != digest:
+                    raise ValueError("Read grant identity was already used differently")
+                return
+            database.execute(
+                "INSERT INTO runtime_read_grants VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    grant_id,
+                    governing.runtime_id,
+                    target.runtime_id,
+                    owner_ref,
+                    encoded,
+                    digest,
+                    now(),
+                ),
+            )
+
+    def save_projection_contract_source(
+        self,
+        address: RuntimeAddress,
+        source_kind: ProjectionSourceKind,
+        source_id: str,
+        content: str,
+    ) -> AttributedInputPin:
+        """Publish one exact owner-resolved method or manifest source revision."""
+        self.ensure_projection_schema()
+        self._address(address)
+        if source_kind not in {ProjectionSourceKind.METHOD, ProjectionSourceKind.MANIFEST}:
+            raise ValueError("Projection contract source must be method or manifest")
+        source_id = _identifier(source_id, "source_id")
+        if not isinstance(content, str) or not content:
+            raise ValueError("Projection contract content must be nonempty text")
+        encoded = content.encode("utf-8")
+        if len(encoded) > _MAX_JSON_BYTES:
+            raise ValueError("Projection contract content exceeds the 256000-byte limit")
+        digest = hashlib.sha256(encoded).hexdigest()
+        with self.transaction(write=True) as database:
+            head = database.execute(
+                "SELECT h.revision, c.digest, c.content_text "
+                "FROM runtime_projection_contract_heads h "
+                "JOIN runtime_projection_contracts c ON c.runtime_id=h.runtime_id "
+                "AND c.source_kind=h.source_kind AND c.source_id=h.source_id "
+                "AND c.revision=h.revision WHERE h.runtime_id=? "
+                "AND h.source_kind=? AND h.source_id=?",
+                (address.runtime_id, source_kind.value, source_id),
+            ).fetchone()
+            if (
+                head is not None
+                and head["digest"] == digest
+                and head["content_text"] == content
+            ):
+                return AttributedInputPin(
+                    address, source_kind, source_id, head["revision"], digest
+                )
+            revision = 1 if head is None else head["revision"] + 1
+            database.execute(
+                "INSERT INTO runtime_projection_contracts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    address.runtime_id,
+                    source_kind.value,
+                    source_id,
+                    revision,
+                    digest,
+                    content,
+                    now(),
+                ),
+            )
+            database.execute(
+                "INSERT INTO runtime_projection_contract_heads VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(runtime_id, source_kind, source_id) DO UPDATE SET "
+                "revision=excluded.revision",
+                (address.runtime_id, source_kind.value, source_id, revision),
+            )
+        return AttributedInputPin(address, source_kind, source_id, revision, digest)
+
     def load_runtime_state_in_transaction(
         self,
         db: sqlite3.Connection,
@@ -760,7 +1093,7 @@ class RuntimeStore:
                 raise ValueError("Stored retry result is invalid")
             return result
         head = db.execute(
-            "SELECT revision, runtime_id FROM runtime_heads WHERE id=?", (record_id,)
+            "SELECT revision, runtime_id, sequence FROM runtime_heads WHERE id=?", (record_id,)
         ).fetchone()
         current_revision = head["revision"] if head is not None else 0
         if current_revision != expected_revision:
@@ -814,6 +1147,28 @@ class RuntimeStore:
                 sequence,
             ),
         )
+        has_search = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_head_search'"
+        ).fetchone()
+        if has_search is not None:
+            decoded_body = _decode_body(body)
+            kind = decoded_body.get("kind", "") if isinstance(decoded_body, dict) else ""
+            if not isinstance(kind, str):
+                kind = ""
+            db.execute(
+                "INSERT INTO runtime_head_search VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(record_id) DO UPDATE SET runtime_id=excluded.runtime_id, "
+                "revision=excluded.revision, semantic_class=excluded.semantic_class, "
+                "kind=excluded.kind",
+                (
+                    record_id,
+                    runtime_id,
+                    head["sequence"] if head is not None else sequence,
+                    revision,
+                    semantic_class.value,
+                    kind,
+                ),
+            )
         result = {
             "id": record_id,
             "revision": revision,
@@ -902,10 +1257,72 @@ class RuntimeReadView:
         store: RuntimeStore,
         address: RuntimeAddress,
         principal: InvocationPrincipal,
+        *,
+        governing_address: RuntimeAddress | None = None,
+        allowed_operations: frozenset[str] | None = None,
     ) -> None:
         self._store = store
         self.address = address
+        self.governing_address = governing_address or address
         self.principal = principal
+        self._allowed_operations = allowed_operations
+
+    def for_target(self, target: RuntimeAddress, operation: str) -> RuntimeReadView:
+        """Resolve one stored grant without rebinding the governing invocation."""
+        self._store.ensure_projection_schema()
+        self._store._address(target)
+        allowed = {"get", "history", "relationships", "search", "supplement"}
+        if operation not in allowed:
+            raise ValueError("Unknown retrieval operation")
+        if target == self.governing_address:
+            return self
+        if self.address != self.governing_address:
+            raise ValueError("Target reads cannot be chained into ambient authority")
+        with self._store.transaction() as database:
+            row = (
+                database.execute(
+                    "SELECT g.operations_json, g.owner_ref, e.owner_json, e.state, "
+                    "COALESCE(s.tombstoned, 0) AS tombstoned "
+                    "FROM runtime_read_grants AS g "
+                    "JOIN runtime_entities AS e ON e.runtime_id=g.target_runtime_id "
+                    "LEFT JOIN runtime_structure AS s ON s.child_runtime_id=e.runtime_id "
+                    "WHERE g.governing_runtime_id=? AND g.target_runtime_id=? "
+                    "AND g.owner_ref IN ("
+                    + ",".join("?" for _ in self.principal.owner_refs)
+                    + ")",
+                    (
+                        self.governing_address.runtime_id,
+                        target.runtime_id,
+                        *self.principal.owner_refs,
+                    ),
+                ).fetchone()
+                if self.principal.owner_refs
+                else None
+            )
+        if row is None:
+            raise ValueError("No explicit cross-runtime read grant")
+        operations = _decode_body(row["operations_json"], "read grant operations")
+        owner = _decode_body(row["owner_json"], "runtime owner")
+        if (
+            not isinstance(operations, list)
+            or operation not in operations
+            or not isinstance(owner, dict)
+            or owner.get("owner_ref") != row["owner_ref"]
+            or row["state"] not in {"active", "dormant"}
+            or bool(row["tombstoned"])
+        ):
+            raise ValueError("Cross-runtime read grant is not applicable")
+        return RuntimeReadView(
+            self._store,
+            target,
+            self.principal,
+            governing_address=self.governing_address,
+            allowed_operations=frozenset(operations),
+        )
+
+    def _require_operation(self, operation: str) -> None:
+        if self._allowed_operations is not None and operation not in self._allowed_operations:
+            raise ValueError("Cross-runtime read grant does not permit this operation")
 
     def _scope_sql(self, alias: str = "h") -> tuple[str, list[str]]:
         clauses: list[str] = []
@@ -956,7 +1373,13 @@ class RuntimeReadView:
             result["legacy"] = _decode_body(row["legacy"])
         return result
 
+    @staticmethod
+    def _record_digest(record: Mapping[str, object]) -> str:
+        encoded = _canonical_json(record, "record snapshot")
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
     def get_record_head(self, record_id: str) -> dict[str, Any] | None:
+        self._require_operation("get")
         record_id = _identifier(record_id, "record id")
         scope_sql, scope_parameters = self._scope_sql()
         with self._store.transaction() as db:
@@ -971,6 +1394,7 @@ class RuntimeReadView:
         return None if row is None else self._record(row)
 
     def page_records(self, cursor: str | None, limit: int, kind: str | None) -> RuntimePage:
+        self._require_operation("search")
         after = decode_cursor(cursor)
         limit = _page_limit(limit)
         if kind is not None:
@@ -998,7 +1422,58 @@ class RuntimeReadView:
             ).fetchall()
         return _page(rows, limit, self._record, cursor_key="page_sequence")
 
+    def search_records(
+        self,
+        field: str,
+        value: str,
+        cursor: str | None,
+        limit: int,
+    ) -> RuntimePage:
+        """Search current heads through a closed exact-field indexed contract."""
+        self._require_operation("search")
+        self._store.ensure_projection_schema()
+        after = decode_cursor(cursor)
+        limit = _page_limit(limit)
+        if field not in {"record_id", "semantic_class", "kind"}:
+            raise ValueError("Unsupported runtime search field")
+        if not isinstance(value, str) or not value or len(value) > 160:
+            raise ValueError("Invalid runtime search value")
+        scope_sql, scope_parameters = self._scope_sql()
+        if field == "record_id":
+            predicate = "s.record_id=?"
+            index = "sqlite_autoindex_runtime_head_search_1"
+        elif field == "semantic_class":
+            try:
+                SemanticClass(value)
+            except ValueError as exc:
+                raise ValueError("Invalid semantic class search") from exc
+            predicate = "s.semantic_class=?"
+            index = "runtime_head_search_by_semantic"
+        else:
+            _identifier(value, "record kind")
+            predicate = "s.kind=?"
+            index = "runtime_head_search_by_kind"
+        with self._store.transaction() as database:
+            rows = database.execute(
+                "SELECT s.head_sequence AS page_sequence, r.*, a.agent_id, "
+                "a.invocation_id, a.owner_ref FROM runtime_head_search s INDEXED BY "
+                f"{index} JOIN runtime_heads h ON h.id=s.record_id AND h.revision=s.revision "
+                "JOIN runtime_records r ON r.id=s.record_id AND r.revision=s.revision "
+                "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
+                f"WHERE s.runtime_id=? AND {predicate} AND s.head_sequence>? AND {scope_sql} "
+                "ORDER BY s.head_sequence, s.record_id LIMIT ?",
+                (
+                    self.address.runtime_id,
+                    value,
+                    after,
+                    *scope_parameters,
+                    limit + 1,
+                ),
+            ).fetchall()
+        return _page(rows, limit, self._record, cursor_key="page_sequence")
+
     def page_history(self, record_id: str, cursor: str | None, limit: int) -> RuntimePage:
+        self._require_operation("history")
         record_id = _identifier(record_id, "record id")
         after = decode_cursor(cursor)
         limit = _page_limit(limit)
@@ -1023,6 +1498,7 @@ class RuntimeReadView:
     def page_edges(
         self, cursor: str | None, limit: int, kind: str | None = None
     ) -> RuntimePage:
+        self._require_operation("relationships")
         after = decode_cursor(cursor)
         limit = _page_limit(limit)
         if kind is not None:
@@ -1072,6 +1548,585 @@ class RuntimeReadView:
             }
 
         return _page(rows, limit, decode)
+
+    def capture_projection_snapshot(self) -> dict[str, Any]:
+        """Capture filtered current inputs and exact parent applicability atomically."""
+        if self.address != self.governing_address:
+            raise ValueError("A target read view cannot govern a launch projection")
+        self._store.ensure_projection_schema()
+        scope_sql, scope_parameters = self._scope_sql()
+        with self._store.transaction() as database:
+            entity = database.execute(
+                "SELECT e.entity_id, e.kind, e.owner_json, e.state, "
+                "s.parent_runtime_id, s.revision AS structure_revision, "
+                "COALESCE(s.tombstoned, 0) AS tombstoned "
+                "FROM runtime_entities AS e LEFT JOIN runtime_structure AS s "
+                "ON s.child_runtime_id=e.runtime_id WHERE e.runtime_id=?",
+                (self.address.runtime_id,),
+            ).fetchone()
+            if (
+                entity is None
+                or entity["state"] not in {"active", "dormant"}
+                or entity["tombstoned"]
+            ):
+                raise ValueError("Projection runtime is unavailable")
+            structure_revision = entity["structure_revision"] or 0
+            identity = {
+                "entity_id": entity["entity_id"],
+                "runtime_id": self.address.runtime_id,
+                "kind": entity["kind"],
+                "owner": _decode_body(entity["owner_json"], "runtime owner"),
+                "parent_runtime_id": entity["parent_runtime_id"],
+                "structure_revision": structure_revision,
+            }
+            rows = database.execute(
+                "SELECT h.sequence AS page_sequence, r.*, a.agent_id, a.invocation_id, "
+                "a.owner_ref FROM runtime_heads h INDEXED BY runtime_heads_by_runtime "
+                "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
+                "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
+                f"WHERE h.runtime_id=? AND {scope_sql} ORDER BY h.sequence, h.id LIMIT ?",
+                (
+                    self.address.runtime_id,
+                    *scope_parameters,
+                    _MAX_PROJECTION_CANDIDATES + 1,
+                ),
+            ).fetchall()
+            if len(rows) > _MAX_PROJECTION_CANDIDATES:
+                raise ValueError("Projection candidate work limit exceeded")
+            records = [self._record(row) for row in rows]
+            parent_records: list[dict[str, Any]] = []
+            parent_runtime_id = entity["parent_runtime_id"]
+            if parent_runtime_id is not None:
+                parent_rows = database.execute(
+                    "SELECT h.sequence AS page_sequence, r.*, a.agent_id, a.invocation_id, "
+                    "a.owner_ref FROM runtime_heads h INDEXED BY runtime_heads_by_runtime "
+                    "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
+                    "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
+                    f"WHERE h.runtime_id=? AND {scope_sql} ORDER BY h.sequence, h.id LIMIT ?",
+                    (
+                        parent_runtime_id,
+                        *scope_parameters,
+                        _MAX_PROJECTION_CANDIDATES + 1,
+                    ),
+                ).fetchall()
+                if len(parent_rows) > _MAX_PROJECTION_CANDIDATES:
+                    raise ValueError("Parent contract candidate work limit exceeded")
+                for row in parent_rows:
+                    record = self._record(row)
+                    policy = record.get("applicability", {}).get("projection", {})
+                    if policy.get("category") == "identity-contract":
+                        parent_records.append(record)
+            messages = database.execute(
+                "SELECT sequence, message_id, envelope_json, digest, state, updated_at "
+                "FROM runtime_mailbox INDEXED BY runtime_mailbox_by_target_state "
+                "WHERE target_runtime_id=? AND state IN ('pending', 'processing') "
+                "ORDER BY sequence, message_id LIMIT ?",
+                (self.address.runtime_id, _MAX_PROJECTION_CANDIDATES + 1),
+            ).fetchall()
+            if len(messages) > _MAX_PROJECTION_CANDIDATES:
+                raise ValueError("Unresolved message work limit exceeded")
+            contracts = database.execute(
+                "SELECT c.source_kind, c.source_id, c.revision, c.digest, c.content_text "
+                "FROM runtime_projection_contract_heads h "
+                "JOIN runtime_projection_contracts c ON c.runtime_id=h.runtime_id "
+                "AND c.source_kind=h.source_kind AND c.source_id=h.source_id "
+                "AND c.revision=h.revision WHERE h.runtime_id=? "
+                "ORDER BY c.source_kind, c.source_id",
+                (self.address.runtime_id,),
+            ).fetchall()
+        return {
+            "identity": identity,
+            "identity_digest": hashlib.sha256(
+                _canonical_json(identity, "runtime identity").encode("utf-8")
+            ).hexdigest(),
+            "records": tuple(records),
+            "parent_records": tuple(parent_records),
+            "messages": tuple(dict(row) for row in messages),
+            "contracts": tuple(dict(row) for row in contracts),
+        }
+
+    def _pin_is_current(self, database: sqlite3.Connection, pin: AttributedInputPin) -> bool:
+        if pin.source_kind is ProjectionSourceKind.STRUCTURE:
+            row = database.execute(
+                "SELECT e.entity_id, e.kind, e.owner_json, e.state, "
+                "s.parent_runtime_id, s.revision AS structure_revision, "
+                "COALESCE(s.tombstoned, 0) AS tombstoned "
+                "FROM runtime_entities AS e LEFT JOIN runtime_structure AS s "
+                "ON s.child_runtime_id=e.runtime_id WHERE e.runtime_id=?",
+                (pin.source_runtime.runtime_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            identity = {
+                "entity_id": row["entity_id"],
+                "runtime_id": pin.source_runtime.runtime_id,
+                "kind": row["kind"],
+                "owner": _decode_body(row["owner_json"], "runtime owner"),
+                "parent_runtime_id": row["parent_runtime_id"],
+                "structure_revision": row["structure_revision"] or 0,
+            }
+            digest = hashlib.sha256(
+                _canonical_json(identity, "runtime identity").encode("utf-8")
+            ).hexdigest()
+            return pin.revision == identity["structure_revision"] and pin.digest == digest
+        if pin.source_kind is ProjectionSourceKind.RECORD:
+            row = database.execute(
+                "SELECT r.*, a.agent_id, a.invocation_id, a.owner_ref "
+                "FROM runtime_heads h JOIN runtime_records r "
+                "ON r.id=h.id AND r.revision=h.revision "
+                "JOIN runtime_record_authority a ON a.id=r.id AND a.revision=r.revision "
+                "WHERE h.id=? AND h.runtime_id=?",
+                (pin.source_id, pin.source_runtime.runtime_id),
+            ).fetchone()
+            if row is None:
+                return False
+            record = self._record(row)
+            return pin.revision == row["revision"] and pin.digest == self._record_digest(record)
+        if pin.source_kind is ProjectionSourceKind.MESSAGE:
+            row = database.execute(
+                "SELECT sequence, message_id, envelope_json, digest, state, updated_at "
+                "FROM runtime_mailbox WHERE message_id=? AND target_runtime_id=?",
+                (pin.source_id, pin.source_runtime.runtime_id),
+            ).fetchone()
+            if row is None or row["state"] not in {"pending", "processing"}:
+                return False
+            value = {
+                "sequence": row["sequence"],
+                "message_id": row["message_id"],
+                "envelope": _decode_body(row["envelope_json"], "message envelope"),
+                "state": row["state"],
+                "updated_at": row["updated_at"],
+            }
+            digest = hashlib.sha256(
+                _canonical_json(value, "message projection input").encode("utf-8")
+            ).hexdigest()
+            return pin.revision == row["sequence"] and pin.digest == digest
+        if pin.source_kind in {
+            ProjectionSourceKind.METHOD,
+            ProjectionSourceKind.MANIFEST,
+        }:
+            row = database.execute(
+                "SELECT c.revision, c.digest, c.content_text "
+                "FROM runtime_projection_contract_heads h "
+                "JOIN runtime_projection_contracts c ON c.runtime_id=h.runtime_id "
+                "AND c.source_kind=h.source_kind AND c.source_id=h.source_id "
+                "AND c.revision=h.revision WHERE h.runtime_id=? "
+                "AND h.source_kind=? AND h.source_id=?",
+                (
+                    pin.source_runtime.runtime_id,
+                    pin.source_kind.value,
+                    pin.source_id,
+                ),
+            ).fetchone()
+            return bool(
+                row is not None
+                and row["revision"] == pin.revision
+                and row["digest"] == pin.digest
+                and hashlib.sha256(row["content_text"].encode("utf-8")).hexdigest()
+                == pin.digest
+            )
+        return False
+
+    def persist_projection(
+        self,
+        request: ProjectionRequest,
+        prompt: str,
+        status: str,
+        inputs: tuple[ProjectionInput, ...],
+        skill_evidence: tuple[SkillEvidence, ...],
+        unknown_surfaces: tuple[str, ...],
+    ) -> BuiltProjection:
+        """Revalidate pins and atomically publish exact immutable prompt bytes."""
+        if self.address != self.governing_address:
+            raise ValueError("A target read view cannot publish a projection")
+        if request.runtime != self.address or request.agent_id != self.principal.agent_id:
+            raise ValueError("Projection request does not match saved invocation authority")
+        if status not in {"ready", "blocked"}:
+            raise ValueError("Invalid projection status")
+        if not isinstance(prompt, str):
+            raise ValueError("Projection prompt must be text")
+        if not isinstance(inputs, tuple) or any(
+            not isinstance(item, ProjectionInput) for item in inputs
+        ):
+            raise ValueError("Projection inputs must be immutable values")
+        self._store.ensure_projection_schema()
+        prompt_bytes = prompt.encode("utf-8")
+        digest = hashlib.sha256(prompt_bytes).hexdigest()
+        request_json = _canonical_json(request.as_dict(), "projection request")
+        id_preimage = _canonical_json(
+            {
+                "request": request.as_dict(),
+                "status": status,
+                "prompt_digest": digest,
+                "inputs": [item.as_dict() for item in inputs],
+            },
+            "projection identity",
+        )
+        projection_id = "projection:" + hashlib.sha256(id_preimage.encode("utf-8")).hexdigest()
+        created_at = now()
+        structural_revision = next(
+            (
+                item.pin.revision
+                for item in inputs
+                if item.pin.source_kind is ProjectionSourceKind.STRUCTURE
+                and item.pin.source_runtime == self.address
+            ),
+            0,
+        )
+        record_pins = tuple(
+            RecordPin(item.pin.source_id, item.pin.revision, item.pin.digest)
+            for item in inputs
+            if item.selected and item.pin.source_kind is ProjectionSourceKind.RECORD
+        )
+        aggregate_boundary = (
+            RequirementBoundary.LAUNCH_REQUIRED
+            if any(item.boundary is RequirementBoundary.LAUNCH_REQUIRED for item in inputs)
+            else RequirementBoundary.USE_REQUIRED
+            if any(item.boundary is RequirementBoundary.USE_REQUIRED for item in inputs)
+            else RequirementBoundary.OPTIONAL
+        )
+        receipt = ProjectionReceipt(
+            projection_id=projection_id,
+            runtime=self.address,
+            purpose=request.purpose,
+            boundary=aggregate_boundary,
+            record_pins=record_pins,
+            byte_count=len(prompt_bytes),
+            digest=digest,
+            invocation_id=self.principal.invocation_id,
+            agent_id=self.principal.agent_id,
+            work_ref=request.work_ref,
+            input_byte_budget=request.input_byte_budget,
+            structural_revision=structural_revision,
+            status=status,
+            request=request,
+            inputs=inputs,
+            skill_evidence=skill_evidence,
+            unknown_surfaces=unknown_surfaces,
+            created_at=created_at,
+        )
+        receipt_json = _canonical_json(receipt.as_dict(), "projection receipt")
+        skills_json = _canonical_json(
+            [item.as_dict() for item in skill_evidence], "projection skill evidence"
+        )
+        unknown_json = _canonical_json(list(unknown_surfaces), "unknown surfaces")
+        with self._store.transaction(write=True) as database:
+            saved_invocation = database.execute(
+                "SELECT runtime_id, principal_json FROM runtime_invocations "
+                "WHERE invocation_id=?",
+                (self.principal.invocation_id,),
+            ).fetchone()
+            if (
+                saved_invocation is None
+                or saved_invocation["runtime_id"] != self.address.runtime_id
+            ):
+                raise ValueError("Projection invocation is no longer bound")
+            if any(not self._pin_is_current(database, item.pin) for item in inputs):
+                raise ValueError("Projection input changed before publication")
+            prior = database.execute(
+                "SELECT prompt_text, digest, request_json, receipt_json "
+                "FROM runtime_projections "
+                "WHERE projection_id=?",
+                (projection_id,),
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["prompt_text"] != prompt
+                    or prior["digest"] != digest
+                    or prior["request_json"] != request_json
+                ):
+                    raise ValueError("Projection identity was already used differently")
+                return BuiltProjection(
+                    prompt,
+                    ProjectionReceipt.from_dict(_decode_body(prior["receipt_json"])),
+                )
+            database.execute(
+                "INSERT INTO runtime_projections VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    projection_id,
+                    self.address.runtime_id,
+                    self.principal.invocation_id,
+                    self.principal.agent_id,
+                    request.work_ref,
+                    request.purpose,
+                    request.input_byte_budget,
+                    structural_revision,
+                    status,
+                    prompt,
+                    len(prompt_bytes),
+                    digest,
+                    request_json,
+                    receipt_json,
+                    skills_json,
+                    unknown_json,
+                    created_at,
+                ),
+            )
+            for ordinal, item in enumerate(inputs):
+                pin = item.pin
+                database.execute(
+                    "INSERT INTO runtime_projection_inputs VALUES "
+                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        projection_id,
+                        ordinal,
+                        pin.source_runtime.project_id,
+                        pin.source_runtime.replica_id,
+                        pin.source_runtime.runtime_id,
+                        pin.source_kind.value,
+                        pin.source_id,
+                        pin.revision,
+                        pin.digest,
+                        item.boundary.value,
+                        item.use_name,
+                        int(item.selected),
+                        item.reason_code,
+                        item.reason_text,
+                        item.relevance,
+                    ),
+                )
+            _projection_checkpoint("after-projection-inputs")
+        return BuiltProjection(prompt, receipt)
+
+    def get_projection(self, projection_id: str, digest: str | None = None) -> BuiltProjection:
+        self._store.ensure_projection_schema()
+        projection_id = _identifier(projection_id, "projection_id")
+        if digest is not None and not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Invalid projection digest")
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT prompt_text, digest, byte_count, receipt_json FROM runtime_projections "
+                "WHERE projection_id=? AND invocation_id=?",
+                (projection_id, self.principal.invocation_id),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown projection receipt")
+        prompt = row["prompt_text"]
+        observed = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        if observed != row["digest"] or (digest is not None and digest != observed):
+            raise ValueError("Projection prompt digest mismatch")
+        receipt = ProjectionReceipt.from_dict(_decode_body(row["receipt_json"]))
+        return BuiltProjection(prompt, receipt)
+
+    def projection_is_fresh(self, projection_id: str) -> bool:
+        built = self.get_projection(projection_id)
+        with self._store.transaction() as database:
+            return all(
+                self._pin_is_current(database, item.pin) for item in built.receipt.inputs
+            )
+
+    def latest_projection(self, invocation_id: str) -> BuiltProjection:
+        self._store.ensure_projection_schema()
+        invocation_id = _identifier(invocation_id, "invocation_id")
+        if invocation_id != self.principal.invocation_id:
+            raise ValueError("Invocation does not match the saved principal")
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT projection_id FROM runtime_projections "
+                "WHERE invocation_id=? ORDER BY created_at DESC, projection_id DESC LIMIT 1",
+                (invocation_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Invocation has no projection")
+        return self.get_projection(row["projection_id"])
+
+    def read_attributed_record(self, pin: AttributedInputPin) -> dict[str, Any]:
+        if pin.source_kind is not ProjectionSourceKind.RECORD:
+            raise ValueError("Only record pins are retrievable as staged content")
+        target_view = (
+            self
+            if pin.source_runtime == self.address
+            else self.for_target(pin.source_runtime, "supplement")
+        )
+        record = target_view.get_record_head(pin.source_id)
+        if (
+            record is None
+            or record["revision"] != pin.revision
+            or self._record_digest(record) != pin.digest
+        ):
+            raise ValueError("Required staged source is stale")
+        return record
+
+    def persist_supplement(
+        self,
+        projection_id: str,
+        use_name: str,
+        requirement_set_digest: str,
+        pins: tuple[AttributedInputPin, ...],
+        content: str,
+    ) -> SupplementReceipt:
+        self._store.ensure_projection_schema()
+        built = self.get_projection(projection_id)
+        use_name = _identifier(use_name, "use_name")
+        if not re.fullmatch(r"[a-f0-9]{64}", requirement_set_digest):
+            raise ValueError("Invalid requirement set digest")
+        expected = tuple(
+            item.pin
+            for item in built.receipt.inputs
+            if item.boundary is RequirementBoundary.USE_REQUIRED
+            and item.use_name == use_name
+            and not item.selected
+        )
+        if pins != expected or not pins:
+            raise ValueError("Supplement pins do not match the exact pending requirement set")
+        expected_digest = hashlib.sha256(
+            _canonical_json(
+                [pin.as_dict() for pin in expected], "supplement requirements"
+            ).encode("utf-8")
+        ).hexdigest()
+        if expected_digest != requirement_set_digest:
+            raise ValueError("Supplement requirement set digest mismatch")
+        content_bytes = content.encode("utf-8")
+        digest = hashlib.sha256(content_bytes).hexdigest()
+        identity = _canonical_json(
+            {
+                "projection_id": projection_id,
+                "invocation_id": self.principal.invocation_id,
+                "use_name": use_name,
+                "requirement_set_digest": requirement_set_digest,
+                "digest": digest,
+            },
+            "supplement identity",
+        )
+        supplement_id = "supplement:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        created_at = now()
+        receipt = SupplementReceipt(
+            supplement_id,
+            projection_id,
+            self.principal.invocation_id,
+            use_name,
+            requirement_set_digest,
+            pins,
+            len(content_bytes),
+            digest,
+            created_at,
+        )
+        revisions_json = _canonical_json(
+            [pin.as_dict() for pin in pins], "supplement source revisions"
+        )
+        with self._store.transaction(write=True) as database:
+            if any(not self._pin_is_current(database, pin) for pin in pins):
+                raise ValueError("Required staged source changed before supplement publication")
+            prior = database.execute(
+                "SELECT * FROM runtime_context_supplements WHERE supplement_id=? OR "
+                "(invocation_id=? AND projection_id=? AND use_name=? "
+                "AND requirement_set_digest=?)",
+                (
+                    supplement_id,
+                    self.principal.invocation_id,
+                    projection_id,
+                    use_name,
+                    requirement_set_digest,
+                ),
+            ).fetchone()
+            if prior is not None:
+                if prior["supplement_id"] != supplement_id or prior["digest"] != digest:
+                    raise ValueError("Supplement identity was already used differently")
+                return SupplementReceipt(
+                    prior["supplement_id"],
+                    prior["projection_id"],
+                    prior["invocation_id"],
+                    prior["use_name"],
+                    prior["requirement_set_digest"],
+                    tuple(
+                        AttributedInputPin.from_dict(item)
+                        for item in _decode_body(prior["source_revisions_json"])
+                    ),
+                    prior["byte_count"],
+                    prior["digest"],
+                    prior["created_at"],
+                )
+            database.execute(
+                "INSERT INTO runtime_context_supplements VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    supplement_id,
+                    projection_id,
+                    self.principal.invocation_id,
+                    use_name,
+                    requirement_set_digest,
+                    revisions_json,
+                    content,
+                    len(content_bytes),
+                    digest,
+                    created_at,
+                ),
+            )
+            _projection_checkpoint("after-supplement")
+        return receipt
+
+    def get_supplement(
+        self, supplement_id: str, digest: str | None = None
+    ) -> SupplementReceipt:
+        self._store.ensure_projection_schema()
+        supplement_id = _identifier(supplement_id, "supplement_id")
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT * FROM runtime_context_supplements "
+                "WHERE supplement_id=? AND invocation_id=?",
+                (supplement_id, self.principal.invocation_id),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown supplement receipt")
+        observed = hashlib.sha256(row["content_text"].encode("utf-8")).hexdigest()
+        if observed != row["digest"] or (digest is not None and digest != observed):
+            raise ValueError("Supplement content digest mismatch")
+        pins = _decode_body(row["source_revisions_json"])
+        if not isinstance(pins, list):
+            raise ValueError("Stored supplement source revisions are invalid")
+        return SupplementReceipt(
+            row["supplement_id"],
+            row["projection_id"],
+            row["invocation_id"],
+            row["use_name"],
+            row["requirement_set_digest"],
+            tuple(AttributedInputPin.from_dict(pin) for pin in pins),
+            row["byte_count"],
+            row["digest"],
+            row["created_at"],
+        )
+
+    def get_supplement_content(self, supplement_id: str, digest: str) -> str:
+        """Return the exact immutable supplied bytes after receipt-bound verification."""
+        receipt = self.get_supplement(supplement_id, digest)
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT content_text FROM runtime_context_supplements "
+                "WHERE supplement_id=? AND invocation_id=?",
+                (receipt.supplement_id, self.principal.invocation_id),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Unknown supplement receipt")
+        content = row["content_text"]
+        if hashlib.sha256(content.encode("utf-8")).hexdigest() != receipt.digest:
+            raise ValueError("Supplement content digest mismatch")
+        return content
+
+    def supplement_for_use(
+        self,
+        projection_id: str,
+        use_name: str,
+        requirement_set_digest: str,
+    ) -> SupplementReceipt | None:
+        self._store.ensure_projection_schema()
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT supplement_id FROM runtime_context_supplements "
+                "WHERE invocation_id=? AND projection_id=? AND use_name=? "
+                "AND requirement_set_digest=? "
+                "ORDER BY created_at DESC, supplement_id DESC LIMIT 1",
+                (
+                    self.principal.invocation_id,
+                    _identifier(projection_id, "projection_id"),
+                    _identifier(use_name, "use_name"),
+                    requirement_set_digest,
+                ),
+            ).fetchone()
+        return None if row is None else self.get_supplement(row["supplement_id"])
+
+    def pins_are_current(self, pins: tuple[AttributedInputPin, ...]) -> bool:
+        with self._store.transaction() as database:
+            return all(self._pin_is_current(database, pin) for pin in pins)
 
 
 __all__ = ["RuntimePage", "RuntimeReadView", "RuntimeStore"]

@@ -74,6 +74,17 @@ report and `context_budget_digest`; their launch receipts retain the same digest
 `context_budget_status`. These fields prove what Astra prepared, not provider attention,
 acknowledgment, or compliance.
 
+After an explicit runtime-v2 cutover, a launch also requires a saved invocation authority and
+uses one immutable runtime projection instead of the legacy project-context concatenation. The
+projection records its governing runtime, exact request, structural and record pins, every
+selected or omitted applicable input and its reason, exact UTF-8 bytes, SHA-256 digest, and
+provider-owned unknown surfaces before native command execution. `launch-required` overflow
+blocks; an omitted `use-required` input blocks only its canonical named use until an exact fresh
+supplement receipt exists. Cross-runtime retrieval retains the governing runtime, requires a
+stored owner-bound grant, uses exact indexed field queries and bound cursors, and never treats
+retrieved text, parentage, subjects, messages, or agent IDs as authority. Legacy and unbound
+sessions continue to use `prompt_for()` unchanged.
+
 `/context` presents this report as a searchable budget row alongside the prepared sources;
 the native provider picker repeats the exact-byte/heuristic ledger. TUI allocation and model
 window remain unknown; use the CLI's explicit `--input-budget-tokens` when an operator has
@@ -87,9 +98,10 @@ those native behaviors. Narrow context through its owning configuration and revi
 evidence explicitly; do not silently omit required evidence to make an estimate fit.
 
 Capability lifecycle is evidence-based: availability is unknown without host evidence;
-selected, required and declared are assertions; loaded/called require provider observations;
-applied/validated require outcome evidence. A named or installed skill proves none of the
-later states. The TUI displays counts only when supplied evidence supports them.
+selected, required and declared are assertions; loaded and called require their own provider
+observations; applied and outcome-observed remain separate evidence states. The older generic
+`validated` field is not treated as outcome observation. A named or installed skill proves none
+of the later states. The TUI displays counts only when supplied evidence supports them.
 
 Prepared means Astra read stable local bytes for an inventory. Supplied means a later Astra
 launch receipt recorded those bytes/instructions as passed to a native provider. Observed means

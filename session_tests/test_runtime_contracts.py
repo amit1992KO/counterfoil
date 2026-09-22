@@ -7,6 +7,7 @@ from types import MappingProxyType
 
 import astra_session
 from astra_session.runtime_contracts import (
+    AttributedInputPin,
     CrossReplicaEnvelope,
     EntityRegistration,
     InvocationBinding,
@@ -15,14 +16,17 @@ from astra_session.runtime_contracts import (
     MessageKind,
     MessageState,
     ProjectionReceipt,
+    ProjectionSourceKind,
     RecordPin,
     RecordReference,
     RecordScope,
     RegistrationState,
     RequirementBoundary,
+    RetrievalPage,
     RevisionReference,
     RuntimeAddress,
     SemanticClass,
+    UseDecision,
     WorkReference,
     decode_cursor,
     encode_cursor,
@@ -360,6 +364,37 @@ class RuntimeContractTests(unittest.TestCase):
 
         self.assertEqual(ProjectionReceipt.from_dict(value.as_dict()), value)
         self.assertEqual(value.record_pins, (self.pin,))
+
+    def test_retrieval_page_and_use_decision_round_trip_strictly(self) -> None:
+        attributed = AttributedInputPin(
+            self.target,
+            ProjectionSourceKind.RECORD,
+            "knowledge-1",
+            7,
+            "a" * 64,
+        )
+        page = RetrievalPage(
+            self.source,
+            self.target,
+            ({"id": "knowledge-1", "revision": 7},),
+            "cursor",
+            False,
+            (attributed,),
+            {"page_items": 100, "bounded": True},
+        )
+        decision = UseDecision(
+            "missing-required",
+            "invocation-1",
+            "projection-1",
+            "publish-decision",
+            ("knowledge-1",),
+            "Complete the staged read.",
+        )
+
+        self.assertEqual(RetrievalPage.from_dict(page.as_dict()), page)
+        self.assertEqual(UseDecision.from_dict(decision.as_dict()), decision)
+        with self.assertRaises(ValueError):
+            RetrievalPage.from_dict({**page.as_dict(), "extra": True})
 
     def test_invocation_contracts_round_trip_without_identity_conflation(self) -> None:
         principal = InvocationPrincipal(

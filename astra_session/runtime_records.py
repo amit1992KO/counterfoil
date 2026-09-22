@@ -11,7 +11,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from .primitives import IDENTIFIER
-from .runtime_contracts import RecordScope, SemanticClass, snapshot_json_object
+from .runtime_contracts import (
+    RecordScope,
+    RequirementBoundary,
+    SemanticClass,
+    snapshot_json_object,
+)
 
 _MAX_JSON_BYTES = 256_000
 _MAX_REFERENCE_BYTES = 4_000
@@ -42,6 +47,8 @@ _OPERATION_FIELDS = frozenset(
     }
 )
 _RETIRED_LIFECYCLE_FIELDS = frozenset({"candidate", "promoted", "retired"})
+_PROJECTION_CATEGORIES = frozenset({"identity-contract", "work", "agent-state", "evidence"})
+_PROJECTION_FIELDS = frozenset({"category", "boundary", "use_name", "relevance", "work_refs"})
 
 
 def _identifier(value: object, label: str) -> str:
@@ -103,6 +110,31 @@ def _reject_retired_lifecycle(value: object) -> None:
             _reject_retired_lifecycle(item)
 
 
+def _validate_projection_policy(applicability: dict[str, Any], owner_ref: object) -> None:
+    policy = applicability.get("projection")
+    if policy is None:
+        return
+    if owner_ref is None:
+        raise ValueError("projection policy requires an explicit owner_ref")
+    if not isinstance(policy, dict) or set(policy) != _PROJECTION_FIELDS:
+        raise ValueError("projection policy has an invalid field set")
+    if policy["category"] not in _PROJECTION_CATEGORIES:
+        raise ValueError("projection policy has an invalid category")
+    try:
+        boundary = RequirementBoundary(policy["boundary"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("projection policy has an invalid boundary") from exc
+    use_name = policy["use_name"]
+    if boundary is RequirementBoundary.USE_REQUIRED:
+        _identifier(use_name, "projection use_name")
+    elif use_name is not None:
+        raise ValueError("projection use_name is valid only for use-required policy")
+    relevance = policy["relevance"]
+    if type(relevance) is not int or not 0 <= relevance <= 1_000_000:
+        raise ValueError("projection relevance must be an integer from 0 to 1000000")
+    _references(policy["work_refs"], "projection work_refs")
+
+
 def validate_v2_record(record: Mapping[str, object]) -> dict[str, Any]:
     """Return a detached canonical v2 envelope or reject it before persistence."""
     if not isinstance(record, Mapping):
@@ -135,6 +167,7 @@ def validate_v2_record(record: Mapping[str, object]) -> dict[str, Any]:
     result["provenance"] = _references(record["provenance"], "provenance")
     result["applicability"] = _json_object(record["applicability"], "applicability")
     _reject_retired_lifecycle(result["applicability"])
+    _validate_projection_policy(result["applicability"], record.get("owner_ref"))
     result["uncertainty"] = _references(record["uncertainty"], "uncertainty")
     result["corrections"] = _references(record["corrections"], "corrections")
     result["body"] = _json_object(record["body"], "body")

@@ -19,7 +19,15 @@ from pathlib import Path
 from .context_budget import measure_launch_context
 from .lifecycle import context_inventory
 from .project import SETUP_PENDING, safe_path
+from .projection import ProjectionBuilder
 from .providers import NATIVE_PROVIDERS, build_native_command
+from .runtime_contracts import (
+    BuiltProjection,
+    InvocationPrincipal,
+    ProjectionRequest,
+    ProjectionSourceKind,
+    RuntimeAddress,
+)
 from .store import Store, codex_session_id, now
 
 
@@ -61,6 +69,108 @@ def prompt_for(session: dict, attachment_id: str = "") -> str:
         + "\n\nSession purpose: "
         + (session.get("purpose") or "Awaiting user task")
     )
+
+
+def _prompt_for_launch(session: dict, attachment_id: str) -> tuple[str, BuiltProjection | None]:
+    """Use a pinned runtime projection only for an explicitly attributed v2 launch."""
+    contract = session.get("runtime_contract")
+    if not isinstance(contract, dict) or contract.get("schema") != "astra-runtime-v2":
+        return prompt_for(session, attachment_id), None
+    from .project import load_runtime_registry
+
+    authority = session.get("runtime_invocation")
+    expected = {
+        "agent_id",
+        "invocation_id",
+        "permitted_scopes",
+        "owner_refs",
+        "input_byte_budget",
+    }
+    if not isinstance(authority, dict) or set(authority) != expected:
+        raise ValueError(
+            "Migrated launch requires an explicit runtime_invocation authority declaration"
+        )
+    principal = InvocationPrincipal.from_dict(
+        {key: authority[key] for key in expected - {"input_byte_budget"}}
+    )
+    address = RuntimeAddress(
+        session["project_id"], contract["replica_id"], contract["runtime_id"]
+    )
+    registry = load_runtime_registry(Path(session["project"]))
+    if (
+        registry.store.project_id != address.project_id
+        or registry.store.replica_id != address.replica_id
+    ):
+        raise ValueError("Runtime launch contract does not match the loaded project replica")
+    registry.store.save_projection_contract_source(
+        address,
+        ProjectionSourceKind.METHOD,
+        "project-method",
+        json.dumps(
+            {
+                "method_revision": session["method_revision"],
+                "method_digest": session.get("method_digest"),
+                "method": session["method"],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+    )
+    registry.store.save_projection_contract_source(
+        address,
+        ProjectionSourceKind.MANIFEST,
+        "project-manifest",
+        json.dumps(
+            {
+                "project_id": session["project_id"],
+                "project_manifest": session.get("project_manifest"),
+                "runtime_contract": contract,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+    )
+    with registry.store.transaction(write=True) as database:
+        registry.store.save_invocation_in_transaction(database, address, principal)
+    view = registry.store.for_invocation(address, principal)
+    purpose = session.get("purpose") or "Awaiting user task"
+    built = ProjectionBuilder().build(
+        view,
+        ProjectionRequest(
+            runtime=address,
+            agent_id=principal.agent_id,
+            work_ref=session.get("work_ref"),
+            purpose=f"Astra attachment {attachment_id}. {purpose}",
+            input_byte_budget=authority["input_byte_budget"],
+        ),
+    )
+    return built.prompt, built
+
+
+def _assert_runtime_projection_fresh(session: dict, projection: BuiltProjection | None) -> None:
+    """Recheck exact persisted pins immediately before launch preparation continues."""
+    if projection is None:
+        return
+    from .project import load_runtime_registry
+
+    authority = session.get("runtime_invocation")
+    if not isinstance(authority, dict):
+        raise ValueError("Migrated launch authority is unavailable")
+    principal = InvocationPrincipal.from_dict(
+        {
+            key: authority[key]
+            for key in ("agent_id", "invocation_id", "permitted_scopes", "owner_refs")
+        }
+    )
+    registry = load_runtime_registry(Path(session["project"]))
+    view = registry.store.for_invocation(projection.receipt.runtime, principal)
+    persisted = view.get_projection(projection.receipt.projection_id, projection.receipt.digest)
+    if persisted != projection or not view.projection_is_fresh(
+        projection.receipt.projection_id
+    ):
+        raise ValueError("Runtime launch projection is stale; build a fresh projection")
 
 
 def provider_command(
@@ -159,10 +269,11 @@ def _persist_instruction_snapshot(
     session: dict,
     prompt: str,
     context_budget: dict,
+    projection: BuiltProjection | None = None,
 ) -> tuple[Path, str, str]:
     """Create the private, never-rewritten instruction record for one launch."""
     prompt_digest = _text_digest(prompt)
-    supplied_context = session.get("context")
+    supplied_context = None if projection is not None else session.get("context")
     context = supplied_context if isinstance(supplied_context, str) else ""
     context_digest = _text_digest(context)
     context_budget_digest = _json_digest(context_budget)
@@ -190,6 +301,16 @@ def _persist_instruction_snapshot(
         "prompt_digest": prompt_digest,
         "context_budget": context_budget,
         "context_budget_digest": context_budget_digest,
+        "runtime_projection": (
+            None
+            if projection is None
+            else {
+                "projection_id": projection.receipt.projection_id,
+                "digest": projection.receipt.digest,
+                "receipt": projection.receipt.as_dict(),
+                "unknown_provider_surfaces": list(projection.receipt.unknown_surfaces),
+            }
+        ),
         "status": "prepared",
     }
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -522,8 +643,13 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
     session = _launch_snapshot(store, session_id)
     _refuse_pending_setup(session)
     provider_id = str(uuid.uuid4())
-    prompt = prompt_for(session, provider_id)
-    command = provider_command(provider, session, provider_id, extra or [])
+    prompt, projection = _prompt_for_launch(session, provider_id)
+    command = (
+        provider_command(provider, session, provider_id, extra or [])
+        if projection is None
+        else _resolved_provider_command(provider, session, provider_id, extra or [], prompt)
+    )
+    _assert_runtime_projection_fresh(session, projection)
     context_budget = _context_budget(session, prompt)
     launch_id = uuid.uuid4().hex[:12]
     started_at = now()
@@ -536,6 +662,7 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         session,
         prompt,
         context_budget,
+        projection,
     )
     entry = {
         "id": launch_id,
@@ -557,6 +684,12 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         "context_digest": context_digest,
         "context_budget_digest": _json_digest(context_budget),
         "context_budget_status": context_budget["prompt"]["allocation_status"],
+        "runtime_projection_id": (
+            None if projection is None else projection.receipt.projection_id
+        ),
+        "runtime_projection_digest": (
+            None if projection is None else projection.receipt.digest
+        ),
         "pid": None,
         "process_fingerprint": None,
         "launcher_pid": os.getpid(),
