@@ -63,6 +63,97 @@ For project-bound sessions POST `/api/revision` saves a draft and returns `{draf
 
 Generic primitive rows are projected into the existing six-workstream result; SQLite sources carry record IDs/revisions, not fictitious text line numbers. `primitive_owners` identifies external file owners. Gemini/custom log schemas remain unsupported; their project records and launch receipts can still be inspected.
 
+## Evergreen runtime CLI and inspector wire contract
+
+Runtime diagnostics are optional and require an already migrated `astra-runtime-v2` project.
+Opening a read facade verifies the canonical project, checkout replica, cutover evidence and
+existing SQLite schema with read transactions only. It never installs or repairs schema, changes
+the saved session assignment, activates a runtime, drains a mailbox, builds a projection, changes
+focus or starts a provider. Mutation services are composed only for an explicit action. The
+`records` command remains the **legacy v1 fallback interface**.
+
+The project CLI adds `entity resolve|children|register|reparent|tombstone|restore`,
+`runtime status|activate|release|drain`, `message page|status|enqueue|edit-request|import`,
+`projection build|retrieve|why|use-gate`, `invocation prepare|focus|status`, and
+`terminal prepare|status`. `astra runtime migrate [--apply --expected-digest DIGEST]` retains its
+legacy migration implementation. Registration is a read-only preview unless `--apply` and the
+preview's lowercase SHA-256 `--expected-digest` are supplied together. `astra context` also
+accepts the exact tuple `--invocation ID --projection ID --expected-digest DIGEST`, plus
+`--cursor`, `--limit 1..100`, and `--why`; projection inspection cannot be combined with
+`--budget`. JSON mode prints one service object. Human mode is a bounded summary and never prints
+message payloads, projection prompt bytes, transcripts, environment, credentials or provider
+controls. Request files are unchanged regular non-symlink UTF-8 JSON objects no larger than
+64,000 bytes and reject duplicate keys, nonfinite values, deep nesting and changed-during-read
+content.
+
+Every runtime address is the complete object
+`{project_id,replica_id,runtime_id}`. Public pages have
+`{schema,project_id,replica_id,target_runtime?,structural_revision?,items,next_cursor,complete,source_revisions,limits}`;
+`limits` includes `requested_page_size` and `max_page_size:100`. Cursors are opaque URL-safe Base64
+canonical `astra-runtime-cursor-v1` objects bound to operation, project, replica, target runtime,
+subject/query, page size, source revision and last position. They are at most 8,000 bytes. A scope
+mismatch is `invalid-cursor`; a changed structural/mailbox/projection source is `stale-cursor`.
+Clients must not decode, edit or reuse cursors across pages, runtimes, operations, replicas,
+invocations, projections, queries or page sizes.
+
+Registration preview returns
+`{schema:"astra-entity-registration-preview-v1",project_id,replica_id,entity_id,runtime,parent_runtime,owner_ref,retry_key,structural_revision,owner_status,ready,expected_digest}`.
+The digest covers canonical sorted-key UTF-8 JSON with `expected_digest` omitted. Apply rechecks
+that digest before delegating to the configured owner service. Only the project-configured local
+fallback owner is composed automatically; an unavailable external owner returns the successful
+outcome `ready:false,owner_status:"needs-owner"`. Parentage and client input never construct an
+owner adapter. Stable retry keys are mandatory; exact replay returns the original owning-service
+receipt and changed content is a `retry-conflict`.
+
+The existing authenticated loopback server adds these routes:
+
+- `GET /api/runtimes?parent_runtime_id=ID[&cursor=CURSOR&limit=N]` returns
+  `astra-runtime-page-v1` with full addresses, structural revision and source pins.
+- `GET /api/runtime?runtime_id=ID` returns `astra-runtime-detail-v1` with entity/address,
+  parent, owner references, durable state/tombstone, structural revision, checkpoint and pending
+  summaries. `active:false` means the inspector did not activate it; process state is not inferred.
+- `GET /api/messages?runtime_id=ID[&cursor=CURSOR&limit=N]` reads current
+  `runtime_mailbox` delivery states as `astra-runtime-message-page-v1`, not legacy append-only
+  enqueue observations.
+- `GET /api/projection?invocation_id=ID&projection_id=ID&expected_digest=SHA256[&cursor=CURSOR&limit=N]`
+  returns `astra-runtime-projection-page-v1` metadata and attributed selection/omission reasons.
+  It excludes the raw prompt and record bodies.
+- `POST /api/message` accepts only ordinary `event|query|command|response` messages;
+  `POST /api/edit-request` accepts only `edit-request`. Both enqueue only and never drain.
+- `POST /api/runtime/focus` is the sole browser focus mutation. It delegates one strict request to
+  the injected invocation owner and returns the new runtime-bound invocation/manual terminal
+  handoff receipt. It never edits legacy `work_ref`, `lane_ref`, `worker_ref` or launch assignment.
+
+All GET query strings are at most 8,192 characters and reject blank, repeated, unknown or malformed
+fields. All POSTs require one decimal `Content-Length` from 1 through 64,000, no
+`Transfer-Encoding`, and `Content-Type: application/json`. Bodies must be one exact strict JSON
+object. Every route retains exact loopback `Host`, optional exact loopback `Origin`, and
+`X-Astra-Token` checks plus `no-store`, `nosniff`, no-referrer and restrictive CSP headers.
+
+`astra-runtime-message-request-v1` has exactly
+`{schema,project_id,replica_id,invocation_id,target_runtime_id,target_entity_id,message_id,retry_key,kind,payload,related_work_refs,related_record_refs,source_revision,expected_target_revision,response_to_message_id}`.
+The authenticated service derives the governing source runtime/entity. Clients cannot supply
+source attribution, delivery state, result, owner adapter, routing authority, provider-required
+state or provider controls. A receipt is
+`{schema:"astra-runtime-message-receipt-v1",project_id,replica_id,sequence,envelope,digest,state,attempt_count,lease,result,refusal_reason,import_handoff_ref,awaiting_external,external_owner_ref,expected_owner_version,resulting_owner_version,observations}`.
+
+`astra-runtime-focus-request-v1` has exactly
+`{schema,project_id,replica_id,invocation_id,target_runtime_id,target_entity_id,expected_revision,retry_key}`.
+The canonical facade method is `RuntimeFacade.invocation_focus(InvocationFocusRequest)` and its
+mutation port is `RuntimeMutationServices.invocation_focus(InvocationFocusRequest)`. The owner
+creates the new runtime-bound invocation and terminal handoff preparation; no Task 9 route runs a provider.
+Provider executable, argv, cwd, environment, native session, prompt, permissions,
+approval, authentication, history, tool, subagent, compaction and checkpoint controls are absent.
+
+New runtime route errors are bounded `{error,code}` objects. Status/code pairs are: 400
+`invalid-request|invalid-cursor|identity-mismatch|cross-replica-envelope-required`; 404
+`runtime-not-found|message-not-found|projection-not-found`; 409
+`revision-conflict|retry-conflict|stale-cursor|stale-projection|runtime-unavailable`; and sanitized
+500 `local-operation-failed`. `needs-owner` and `unsupported` are ordinary 200 service outcomes.
+New resources may return 201; exact idempotent replay may return 200. No success response implies
+delivery, owner application, provider start, model attention or native acceptance beyond its exact
+receipt.
+
 ## Budget and setup presentation
 
 `context_budget.measure_launch_context(session, prompt, inventory, *,
