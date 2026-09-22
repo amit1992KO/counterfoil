@@ -85,6 +85,19 @@ stored owner-bound grant, uses exact indexed field queries and bound cursors, an
 retrieved text, parentage, subjects, messages, or agent IDs as authority. Legacy and unbound
 sessions continue to use `prompt_for()` unchanged.
 
+The first project-bound launch after cutover deterministically creates and saves a root-runtime
+invocation principal from the refreshed session identity and registered project runtime before any
+provider preparation; it does not infer a persistent agent from a worker label. The launcher only
+resolves that exact saved principal and refuses caller-expanded scopes or owners. Projection
+receipts also retain scoped membership fences for
+current records, unresolved mailbox entries, method/manifest sources, structure, and applicable
+parent contracts. Launch revalidates those fences, so a newly applicable required input refuses an
+old projection while an unrelated sibling change does not. The complete omission ledger remains
+in the immutable receipt; the injected prompt carries only fixed-shape counts and digests. Search-
+head backfill is a one-time additive migration with a durable marker, after which record publication
+maintains the search row transactionally and search pages use the indexed current-head query after
+the store's one-time marker verification.
+
 `/context` presents this report as a searchable budget row alongside the prepared sources;
 the native provider picker repeats the exact-byte/heuristic ledger. TUI allocation and model
 window remain unknown; use the CLI's explicit `--input-budget-tokens` when an operator has

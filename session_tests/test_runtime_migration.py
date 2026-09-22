@@ -5,20 +5,23 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from astra_session import method_upgrade, project
 from astra_session.cli import main
+from astra_session.launch import launch
 from astra_session.primitives import PrimitiveStore
 from astra_session.replica import load_or_create_replica
+from astra_session.runtime_contracts import InvocationPrincipal
 from astra_session.runtime_migration import (
     apply_runtime_migration,
     preview_runtime_migration,
@@ -118,6 +121,80 @@ class RuntimeV2ValidationTests(unittest.TestCase):
 
 
 class RuntimeMigrationTests(unittest.TestCase):
+    def test_first_post_migration_launch_creates_runtime_authority_and_projection(
+        self,
+    ) -> None:
+        preview = preview_runtime_migration(self.project)
+        apply_runtime_migration(self.project, preview["expected_digest"])
+
+        refreshed = self.bound_store.for_launch(self.bound["id"])
+        authority = refreshed["runtime_invocation"]
+        self.assertEqual(authority["agent_id"], None)
+        self.assertEqual(authority["invocation_id"], f"launch:{self.bound['id']}")
+        self.assertEqual(
+            authority["permitted_scopes"],
+            ["entity-specific", "invocation-specific", "project-common"],
+        )
+        self.assertEqual(authority["input_byte_budget"], 256_000)
+        registry = project.load_runtime_registry(self.project)
+        principal = InvocationPrincipal.from_dict(
+            {
+                key: authority[key]
+                for key in (
+                    "agent_id",
+                    "invocation_id",
+                    "permitted_scopes",
+                    "owner_refs",
+                )
+            }
+        )
+        saved = registry.store.for_invocation(registry.project_runtime().address, principal)
+        self.assertEqual(saved.principal, principal)
+        self.assertEqual(self.bound_store.read(self.bound["id"])["launches"], [])
+        with registry.store.transaction() as database:
+            self.assertEqual(
+                database.execute(
+                    "SELECT count(*) FROM runtime_invocations WHERE invocation_id=?",
+                    (principal.invocation_id,),
+                ).fetchone()[0],
+                1,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            concurrent = list(
+                executor.map(
+                    self.bound_store.for_launch,
+                    [self.bound["id"]] * 4,
+                )
+            )
+        self.assertTrue(all(item["runtime_invocation"] == authority for item in concurrent))
+        with registry.store.transaction() as database:
+            self.assertEqual(
+                database.execute(
+                    "SELECT count(*) FROM runtime_invocations WHERE invocation_id=?",
+                    (principal.invocation_id,),
+                ).fetchone()[0],
+                1,
+            )
+
+        with (
+            patch(
+                "astra_session.launch._resolved_provider_command",
+                return_value=[sys.executable, "-c", "pass"],
+            ),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(launch(self.bound_store, self.bound["id"], "codex"), 0)
+
+        receipt = self.bound_store.read(self.bound["id"])["launches"][0]
+        snapshot = json.loads(Path(receipt["instruction_snapshot"]).read_text())
+        self.assertIsNotNone(receipt["runtime_projection_id"])
+        self.assertEqual(
+            receipt["runtime_projection_digest"],
+            snapshot["runtime_projection"]["digest"],
+        )
+        self.assertTrue(snapshot["prompt"].startswith("ASTRA_RUNTIME_PROJECTION_V1\n"))
+
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

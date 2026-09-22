@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from astra_session.projection import ProjectionBuilder
 from astra_session.runtime_contracts import RequirementBoundary, RuntimeAddress
@@ -9,6 +11,65 @@ from session_tests.test_projection import ProjectionFixture
 
 
 class RuntimeRetrievalTests(ProjectionFixture):
+    def test_non_applicable_named_use_is_receipt_only_not_a_gate(self) -> None:
+        record = self.record(
+            "other-work-required",
+            boundary=RequirementBoundary.USE_REQUIRED,
+            use_name="publish-decision",
+            value="not for this work",
+        )
+        record["applicability"]["projection"]["work_refs"] = ["different-work"]
+        self.put(record)
+        built = ProjectionBuilder().build(self.view, self.request())
+        item = next(
+            item for item in built.receipt.inputs if item.pin.source_id == "other-work-required"
+        )
+        self.assertEqual(item.reason_code, "omitted-not-applicable")
+        self.assertEqual(
+            UseGate(self.view)
+            .check("invocation-a", "publish-decision", built.receipt.projection_id)
+            .status,
+            "allowed",
+        )
+        with self.assertRaisesRegex(ValueError, "no pending staged requirements"):
+            RetrievalService(self.view).complete_staged_read(
+                built.receipt.projection_id,
+                "publish-decision",
+                byte_budget=10_000,
+            )
+
+    def test_selected_use_required_pin_becomes_stale_without_supplement(self) -> None:
+        self.put(
+            self.record(
+                "selected-decision-evidence",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+                relevance=100,
+                value="selected before launch",
+            )
+        )
+        built = ProjectionBuilder().build(self.view, self.request())
+        gate = UseGate(self.view)
+        self.assertEqual(
+            gate.check("invocation-a", "publish-decision", built.receipt.projection_id).status,
+            "allowed",
+        )
+
+        self.put(
+            self.record(
+                "selected-decision-evidence",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+                relevance=100,
+                value="changed after launch",
+                revision=1,
+            )
+        )
+
+        decision = gate.check("invocation-a", "publish-decision", built.receipt.projection_id)
+        self.assertEqual(decision.status, "stale-required")
+        self.assertEqual(decision.blockers, ("selected-decision-evidence",))
+
     def test_exact_indexed_search_pages_beyond_legacy_caps_and_bound_cursor_context(
         self,
     ) -> None:
@@ -166,6 +227,106 @@ class RuntimeRetrievalTests(ProjectionFixture):
             "stale-required",
         )
 
+    def test_named_use_gate_rechecks_all_pins_after_supplement_resolution(self) -> None:
+        self.put(
+            self.record(
+                "selected-use-pin",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+                relevance=100,
+                value="selected",
+            )
+        )
+        self.put(
+            self.record(
+                "omitted-use-pin",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+                relevance=90,
+                value="x" * 8_000,
+            )
+        )
+        built = ProjectionBuilder().build(self.view, self.request(4_000))
+        selected = next(
+            item for item in built.receipt.inputs if item.pin.source_id == "selected-use-pin"
+        )
+        omitted = next(
+            item for item in built.receipt.inputs if item.pin.source_id == "omitted-use-pin"
+        )
+        self.assertTrue(selected.selected)
+        self.assertEqual(omitted.reason_code, "omitted-use-required-overflow")
+        gate = UseGate(self.view)
+        before = gate.check("invocation-a", "publish-decision", built.receipt.projection_id)
+        self.assertEqual(before.status, "missing-required")
+        self.assertEqual(before.blockers, ("omitted-use-pin",))
+        RetrievalService(self.view).complete_staged_read(
+            built.receipt.projection_id,
+            "publish-decision",
+            byte_budget=20_000,
+        )
+        self.assertEqual(
+            gate.check("invocation-a", "publish-decision", built.receipt.projection_id).status,
+            "allowed",
+        )
+
+        resolve = self.view.supplement_for_use
+
+        def change_selected_during_resolution(*args: object) -> object:
+            supplement = resolve(*args)
+            self.put(
+                self.record(
+                    "selected-use-pin",
+                    boundary=RequirementBoundary.USE_REQUIRED,
+                    use_name="publish-decision",
+                    relevance=100,
+                    value="changed during gate",
+                    revision=1,
+                )
+            )
+            return supplement
+
+        with patch.object(
+            self.view,
+            "supplement_for_use",
+            side_effect=change_selected_during_resolution,
+        ):
+            raced = gate.check("invocation-a", "publish-decision", built.receipt.projection_id)
+        self.assertEqual(raced.status, "stale-required")
+        self.assertIn("selected-use-pin", raced.blockers)
+
+    def test_named_use_membership_stales_only_the_affected_use(self) -> None:
+        self.put(
+            self.record(
+                "initial-use-pin",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+                relevance=100,
+            )
+        )
+        built = ProjectionBuilder().build(self.view, self.request())
+        gate = UseGate(self.view)
+        self.put(
+            self.record(
+                "different-new-use-pin",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="send-message",
+            )
+        )
+        self.assertEqual(
+            gate.check("invocation-a", "publish-decision", built.receipt.projection_id).status,
+            "allowed",
+        )
+        self.put(
+            self.record(
+                "same-new-use-pin",
+                boundary=RequirementBoundary.USE_REQUIRED,
+                use_name="publish-decision",
+            )
+        )
+        decision = gate.check("invocation-a", "publish-decision", built.receipt.projection_id)
+        self.assertEqual(decision.status, "stale-required")
+        self.assertEqual(decision.blockers, ("same-new-use-pin",))
+
     def test_skill_evidence_states_remain_independent_and_retrieved_text_grants_nothing(
         self,
     ) -> None:
@@ -204,15 +365,13 @@ class RuntimeRetrievalTests(ProjectionFixture):
 
     def test_query_plans_use_named_search_and_receipt_indexes(self) -> None:
         self.store.ensure_projection_schema()
+        search_plans = {
+            "record_id": self.view.search_query_plan("record_id", "record-0001"),
+            "semantic_class": self.view.search_query_plan("semantic_class", "information"),
+            "kind": self.view.search_query_plan("kind", "note"),
+        }
         with self.store.transaction() as database:
             plans = {
-                "kind": database.execute(
-                    "EXPLAIN QUERY PLAN SELECT sequence, id, revision FROM runtime_records "
-                    "INDEXED BY runtime_records_by_kind "
-                    "WHERE runtime_id=? AND json_extract(body, '$.kind')=? AND sequence>? "
-                    "ORDER BY sequence LIMIT ?",
-                    (self.runtime.runtime_id, "note", 0, 100),
-                ).fetchall(),
                 "projection": database.execute(
                     "EXPLAIN QUERY PLAN SELECT projection_id FROM runtime_projections "
                     "WHERE invocation_id=? "
@@ -231,9 +390,129 @@ class RuntimeRetrievalTests(ProjectionFixture):
                 ).fetchall(),
             }
         details = {name: " ".join(str(row[3]) for row in rows) for name, rows in plans.items()}
-        self.assertIn("runtime_records_by_kind", details["kind"])
+        expected_indexes = {
+            "record_id": "sqlite_autoindex_runtime_head_search_1",
+            "semantic_class": "runtime_head_search_by_semantic",
+            "kind": "runtime_head_search_by_kind",
+        }
+        for field, plan in search_plans.items():
+            detail = " ".join(plan)
+            self.assertIn(expected_indexes[field], detail)
+            self.assertNotIn("SCAN r", detail)
+            self.assertNotIn("SCAN runtime_records", detail)
+            self.assertNotIn("TEMP B-TREE", detail)
         self.assertIn("runtime_projections_by_invocation", details["projection"])
         self.assertIn("runtime_projection_inputs_by_use", details["use"])
+
+    def test_projection_schema_backfill_is_marked_once_and_search_never_repeats_it(
+        self,
+    ) -> None:
+        self.put(self.record("backfill-record"))
+        with self.store.transaction(write=True) as database:
+            original = tuple(
+                database.execute(
+                    "SELECT * FROM runtime_records WHERE id='backfill-record'"
+                ).fetchone()
+            )
+            for table in (
+                "runtime_projection_inputs",
+                "runtime_projections",
+                "runtime_context_supplements",
+                "runtime_read_grants",
+                "runtime_head_search",
+                "runtime_projection_contract_heads",
+                "runtime_projection_contracts",
+                "runtime_schema_migrations",
+            ):
+                database.execute(f"DROP TABLE {table}")
+            database.execute("DROP INDEX runtime_records_by_kind")
+            database.execute("DROP INDEX runtime_heads_by_semantic")
+
+        installers = tuple(
+            type(self.store)(
+                self.store.path,
+                self.store.project_id,
+                self.store.replica_id,
+            )
+            for _ in range(2)
+        )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(lambda store: store.ensure_projection_schema(), installers))
+        with self.store.transaction(write=True) as database:
+            markers = database.execute(
+                "SELECT name, version FROM runtime_schema_migrations"
+            ).fetchall()
+            indexed = database.execute(
+                "SELECT revision FROM runtime_head_search WHERE record_id='backfill-record'"
+            ).fetchone()
+            retained = tuple(
+                database.execute(
+                    "SELECT * FROM runtime_records WHERE id='backfill-record'"
+                ).fetchone()
+            )
+            columns = tuple(
+                row["name"]
+                for row in database.execute("PRAGMA table_info(runtime_head_search)")
+            )
+            database.execute(
+                "CREATE TRIGGER reject_repeated_projection_backfill "
+                "BEFORE INSERT ON runtime_head_search BEGIN "
+                "SELECT RAISE(ABORT, 'projection backfill repeated'); END"
+            )
+        self.assertEqual(
+            [tuple(row) for row in markers],
+            [("projection-search", "1")],
+        )
+        self.assertEqual(indexed["revision"], 1)
+        self.assertEqual(retained, original)
+        self.assertEqual(
+            columns,
+            (
+                "record_id",
+                "runtime_id",
+                "head_sequence",
+                "revision",
+                "semantic_class",
+                "kind",
+            ),
+        )
+
+        type(self.store)(
+            self.store.path,
+            self.store.project_id,
+            self.store.replica_id,
+        ).ensure_projection_schema()
+        page = RetrievalService(self.view).search_page(self.runtime, "kind:note", None, 100)
+        self.assertEqual([item["id"] for item in page.items], ["backfill-record"])
+
+        with self.store.transaction(write=True) as database:
+            database.execute("DROP TRIGGER reject_repeated_projection_backfill")
+        revised = self.record("backfill-record", revision=1)
+        revised["body"] = {"kind": "decision", "value": "revised"}
+        self.put(revised)
+        service = RetrievalService(self.view)
+        self.assertEqual(service.search_page(self.runtime, "kind:note", None, 100).items, ())
+        self.assertEqual(
+            [
+                item["revision"]
+                for item in service.search_page(self.runtime, "kind:decision", None, 100).items
+            ],
+            [2],
+        )
+        rollback = self.record("backfill-record", revision=2)
+        rollback["body"] = {"kind": "note", "value": "must roll back"}
+        with self.assertRaisesRegex(RuntimeError, "rollback"):
+            with self.store.transaction(write=True) as database:
+                self.store.put_record_in_transaction(database, rollback)
+                raise RuntimeError("rollback")
+        self.assertEqual(service.search_page(self.runtime, "kind:note", None, 100).items, ())
+        self.assertEqual(
+            [
+                item["revision"]
+                for item in service.search_page(self.runtime, "kind:decision", None, 100).items
+            ],
+            [2],
+        )
 
     def test_strict_budget_target_and_body_validation(self) -> None:
         with self.assertRaisesRegex(ValueError, "budget"):

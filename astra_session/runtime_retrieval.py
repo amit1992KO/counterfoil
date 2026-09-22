@@ -222,6 +222,7 @@ class RetrievalService:
             if item.boundary is RequirementBoundary.USE_REQUIRED
             and item.use_name == use_name
             and not item.selected
+            and item.reason_code == "omitted-use-required-overflow"
         )
         if not pins:
             raise ValueError("Named use has no pending staged requirements")
@@ -271,30 +272,50 @@ class UseGate:
             if projection_id is None
             else self.view.get_projection(projection_id)
         )
-        pins = tuple(
-            item.pin
+        required = tuple(
+            item
             for item in built.receipt.inputs
             if item.boundary is RequirementBoundary.USE_REQUIRED
             and item.use_name == use_name
-            and not item.selected
+            and item.reason_code != "omitted-not-applicable"
         )
-        if not pins:
+        pins = tuple(
+            item.pin
+            for item in required
+            if not item.selected and item.reason_code == "omitted-use-required-overflow"
+        )
+        requirement_set_digest = _digest([pin.as_dict() for pin in pins])
+        supplement = (
+            None
+            if not pins
+            else self.view.supplement_for_use(
+                built.receipt.projection_id,
+                use_name,
+                requirement_set_digest,
+            )
+        )
+        blockers = tuple(pin.source_id for pin in pins)
+        if supplement is not None and (
+            supplement.requirement_set_digest != requirement_set_digest
+            or supplement.source_revisions != pins
+            or _digest([pin.as_dict() for pin in supplement.source_revisions])
+            != requirement_set_digest
+        ):
+            raise ValueError("Stored supplement does not match the exact requirement set")
+        stale = self.view.stale_named_use_requirements(
+            built.receipt.projection_id,
+            use_name,
+        )
+        if stale:
             return UseDecision(
-                "allowed",
+                "stale-required",
                 invocation_id,
                 built.receipt.projection_id,
                 use_name,
-                (),
-                None,
+                stale,
+                "Build a fresh projection and repeat any required staged read.",
             )
-        requirement_set_digest = _digest([pin.as_dict() for pin in pins])
-        supplement = self.view.supplement_for_use(
-            built.receipt.projection_id,
-            use_name,
-            requirement_set_digest,
-        )
-        blockers = tuple(pin.source_id for pin in pins)
-        if supplement is None:
+        if pins and supplement is None:
             return UseDecision(
                 "missing-required",
                 invocation_id,
@@ -302,15 +323,6 @@ class UseGate:
                 use_name,
                 blockers,
                 "Complete the exact staged read for this named use.",
-            )
-        if not self.view.pins_are_current(supplement.source_revisions):
-            return UseDecision(
-                "stale-required",
-                invocation_id,
-                built.receipt.projection_id,
-                use_name,
-                blockers,
-                "Build a fresh projection and repeat the staged read.",
             )
         return UseDecision(
             "allowed",

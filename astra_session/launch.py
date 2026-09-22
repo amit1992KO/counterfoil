@@ -102,6 +102,9 @@ def _prompt_for_launch(session: dict, attachment_id: str) -> tuple[str, BuiltPro
         or registry.store.replica_id != address.replica_id
     ):
         raise ValueError("Runtime launch contract does not match the loaded project replica")
+    view = registry.store.for_invocation(address, principal)
+    if view.principal != principal:
+        raise ValueError("Migrated launch declaration does not match saved authority")
     registry.store.save_projection_contract_source(
         address,
         ProjectionSourceKind.METHOD,
@@ -132,9 +135,6 @@ def _prompt_for_launch(session: dict, attachment_id: str) -> tuple[str, BuiltPro
             sort_keys=True,
         ),
     )
-    with registry.store.transaction(write=True) as database:
-        registry.store.save_invocation_in_transaction(database, address, principal)
-    view = registry.store.for_invocation(address, principal)
     purpose = session.get("purpose") or "Awaiting user task"
     built = ProjectionBuilder().build(
         view,
@@ -166,6 +166,8 @@ def _assert_runtime_projection_fresh(session: dict, projection: BuiltProjection 
     )
     registry = load_runtime_registry(Path(session["project"]))
     view = registry.store.for_invocation(projection.receipt.runtime, principal)
+    if view.principal != principal:
+        raise ValueError("Migrated launch declaration does not match saved authority")
     persisted = view.get_projection(projection.receipt.projection_id, projection.receipt.digest)
     if persisted != projection or not view.projection_is_fresh(
         projection.receipt.projection_id

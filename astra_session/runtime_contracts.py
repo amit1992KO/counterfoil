@@ -91,6 +91,14 @@ class ProjectionSourceKind(StrEnum):
     SKILL = "skill"
 
 
+class ProjectionFenceKind(StrEnum):
+    RECORDS = "records"
+    MESSAGES = "messages"
+    CONTRACTS = "contracts"
+    STRUCTURE = "structure"
+    PARENT_CONTRACTS = "parent-contracts"
+
+
 def _object(value: object, fields: frozenset[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != fields:
         names = ", ".join(sorted(fields))
@@ -718,6 +726,44 @@ class AttributedInputPin:
 
 
 @dataclass(frozen=True)
+class ProjectionSnapshotFence:
+    kind: ProjectionFenceKind
+    source_runtime: RuntimeAddress
+    high_water: int
+    digest: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, ProjectionFenceKind):
+            raise ValueError("kind must be a ProjectionFenceKind")
+        if not isinstance(self.source_runtime, RuntimeAddress):
+            raise ValueError("source_runtime must be a complete RuntimeAddress")
+        _nonnegative_integer(self.high_water, "high_water")
+        _sha256(self.digest, "digest")
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind.value,
+            "source_runtime": self.source_runtime.as_dict(),
+            "high_water": self.high_water,
+            "digest": self.digest,
+        }
+
+    @classmethod
+    def from_dict(cls, value: object) -> Self:
+        data = _object(
+            value,
+            frozenset({"kind", "source_runtime", "high_water", "digest"}),
+            "ProjectionSnapshotFence",
+        )
+        return cls(
+            kind=_enum(data["kind"], ProjectionFenceKind, "projection fence kind"),  # type: ignore[arg-type]
+            source_runtime=RuntimeAddress.from_dict(data["source_runtime"]),
+            high_water=_nonnegative_integer(data["high_water"], "high_water"),
+            digest=_sha256(data["digest"], "digest"),
+        )
+
+
+@dataclass(frozen=True)
 class ProjectionInput:
     pin: AttributedInputPin
     boundary: RequirementBoundary
@@ -901,6 +947,7 @@ class ProjectionReceipt:
     status: str = "ready"
     request: ProjectionRequest | None = None
     inputs: tuple[ProjectionInput, ...] = ()
+    snapshot_fences: tuple[ProjectionSnapshotFence, ...] = ()
     skill_evidence: tuple[SkillEvidence, ...] = ()
     unknown_surfaces: tuple[str, ...] = ()
     created_at: str = "legacy"
@@ -931,6 +978,15 @@ class ProjectionReceipt:
             not isinstance(item, ProjectionInput) for item in self.inputs
         ):
             raise ValueError("inputs must be a tuple of ProjectionInput values")
+        if not isinstance(self.snapshot_fences, tuple) or any(
+            not isinstance(item, ProjectionSnapshotFence) for item in self.snapshot_fences
+        ):
+            raise ValueError(
+                "snapshot_fences must be a tuple of ProjectionSnapshotFence values"
+            )
+        fence_keys = {(item.kind, item.source_runtime) for item in self.snapshot_fences}
+        if len(fence_keys) != len(self.snapshot_fences):
+            raise ValueError("snapshot_fences cannot contain duplicate runtime/kind pairs")
         if not isinstance(self.skill_evidence, tuple) or any(
             not isinstance(item, SkillEvidence) for item in self.skill_evidence
         ):
@@ -955,6 +1011,7 @@ class ProjectionReceipt:
             "status": self.status,
             "request": self.request.as_dict() if self.request is not None else None,
             "inputs": [item.as_dict() for item in self.inputs],
+            "snapshot_fences": [item.as_dict() for item in self.snapshot_fences],
             "skill_evidence": [item.as_dict() for item in self.skill_evidence],
             "unknown_surfaces": list(self.unknown_surfaces),
             "created_at": self.created_at,
@@ -973,7 +1030,7 @@ class ProjectionReceipt:
                 "digest",
             }
         )
-        detail_fields = legacy_fields | frozenset(
+        previous_detail_fields = legacy_fields | frozenset(
             {
                 "invocation_id",
                 "agent_id",
@@ -988,17 +1045,24 @@ class ProjectionReceipt:
                 "created_at",
             }
         )
-        if not isinstance(value, dict) or set(value) not in {legacy_fields, detail_fields}:
+        detail_fields = previous_detail_fields | {"snapshot_fences"}
+        if not isinstance(value, dict) or set(value) not in {
+            legacy_fields,
+            previous_detail_fields,
+            detail_fields,
+        }:
             raise ValueError("ProjectionReceipt has an invalid field set")
         data = value
         pins = data["record_pins"]
         if not isinstance(pins, list):
             raise ValueError("record_pins must be a JSON array")
         inputs = data.get("inputs", [])
+        fences = data.get("snapshot_fences", [])
         skills = data.get("skill_evidence", [])
         unknown = data.get("unknown_surfaces", [])
         if (
             not isinstance(inputs, list)
+            or not isinstance(fences, list)
             or not isinstance(skills, list)
             or not isinstance(unknown, list)
         ):
@@ -1035,6 +1099,7 @@ class ProjectionReceipt:
             status=data.get("status", "ready"),  # type: ignore[arg-type]
             request=None if request is None else ProjectionRequest.from_dict(request),
             inputs=tuple(ProjectionInput.from_dict(item) for item in inputs),
+            snapshot_fences=tuple(ProjectionSnapshotFence.from_dict(item) for item in fences),
             skill_evidence=tuple(SkillEvidence.from_dict(item) for item in skills),
             unknown_surfaces=tuple(_reference(item, "unknown_surface") for item in unknown),
             created_at=_reference(data.get("created_at", "legacy"), "created_at"),

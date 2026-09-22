@@ -20,6 +20,7 @@ _SESSION_LOCK_GUARD = threading.Lock()
 _SESSION_LOCKS: dict[str, threading.RLock] = {}
 _SESSION_LOCK_DEPTH = threading.local()
 _SESSION_GENERATION = ".sessions-generation"
+_DEFAULT_RUNTIME_INPUT_BYTE_BUDGET = 256_000
 
 
 def codex_session_id(path: Path, project: Path) -> str | None:
@@ -339,12 +340,41 @@ class Store:
         """Resolve project policy at launch; a session draft never overrides it."""
         value = self.read(session_id)
         if value.get("method_source") == "project":
-            from .project import project_context
+            from .project import load_runtime_registry, project_context
+            from .runtime_contracts import InvocationPrincipal, RecordScope
 
             context = project_context(Path(value["project"]))
             if context["project_id"] != value["project_id"]:
                 raise ValueError("Project identity changed; select the intended project again")
             value.update(context)
+            if "runtime_contract" in context:
+                registry = load_runtime_registry(Path(value["project"]))
+                root = registry.project_runtime()
+                contract = context["runtime_contract"]
+                if root.address.runtime_id != contract["runtime_id"]:
+                    raise ValueError("Runtime launch authority does not match the project root")
+                owner_refs = () if root.owner_ref is None else (root.owner_ref,)
+                principal = InvocationPrincipal(
+                    agent_id=None,
+                    invocation_id=f"launch:{session_id}",
+                    permitted_scopes=frozenset(
+                        {
+                            RecordScope.PROJECT_COMMON,
+                            RecordScope.ENTITY_SPECIFIC,
+                            RecordScope.INVOCATION_SPECIFIC,
+                        }
+                    ),
+                    owner_refs=owner_refs,
+                )
+                with registry.store.transaction(write=True) as database:
+                    registry.store.save_invocation_in_transaction(
+                        database,
+                        root.address,
+                        principal,
+                    )
+                value["runtime_invocation"] = principal.as_dict() | {
+                    "input_byte_budget": _DEFAULT_RUNTIME_INPUT_BYTE_BUDGET
+                }
         return value
 
     def project_session(self, project: Path, purpose: str = "") -> dict:

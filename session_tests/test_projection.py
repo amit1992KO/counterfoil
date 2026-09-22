@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from astra_session import projection as projection_module
 from astra_session.launch import (
     _assert_runtime_projection_fresh,
     _prompt_for_launch,
@@ -14,15 +16,18 @@ from astra_session.launch import (
 from astra_session.projection import ProjectionBlocked, ProjectionBuilder
 from astra_session.runtime_contracts import (
     InvocationPrincipal,
+    MessageEnvelope,
+    MessageKind,
     ProjectionRequest,
     ProjectionSourceKind,
     RecordScope,
+    RegistrationState,
     RequirementBoundary,
     RuntimeAddress,
     SemanticClass,
 )
 from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeStore
+from astra_session.runtime_store import RuntimeReadView, RuntimeStore
 
 
 class ProjectionFixture(unittest.TestCase):
@@ -139,6 +144,245 @@ class ProjectionFixture(unittest.TestCase):
 
 
 class ProjectionTests(ProjectionFixture):
+    def test_snapshot_fences_stale_new_scoped_candidates_but_not_siblings(self) -> None:
+        initial = ProjectionBuilder().build(self.view, self.request())
+        self.assertEqual(
+            {fence.kind for fence in initial.receipt.snapshot_fences},
+            {"contracts", "messages", "parent-contracts", "records", "structure"},
+        )
+
+        self.put(
+            self.record(
+                "sibling-new-required",
+                runtime=self.sibling,
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+        self.assertTrue(self.view.projection_is_fresh(initial.receipt.projection_id))
+
+        self.put(
+            self.record(
+                "new-required",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+        self.assertFalse(self.view.projection_is_fresh(initial.receipt.projection_id))
+
+    def test_snapshot_fences_stale_new_messages_contracts_and_parent_contracts(self) -> None:
+        built = ProjectionBuilder().build(self.view, self.request())
+        envelope = MessageEnvelope.new(
+            message_id="projection-message",
+            retry_key="projection-message-retry",
+            source=self.sibling,
+            target=self.runtime,
+            source_entity_id="entity-sibling",
+            target_entity_id="entity-child",
+            kind=MessageKind.QUERY,
+            payload={"question": "new unresolved request"},
+        )
+        with self.store.transaction(write=True) as database:
+            database.execute(
+                "INSERT INTO runtime_mailbox("
+                "message_id, retry_key, target_runtime_id, envelope_json, digest, state, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (
+                    envelope.message_id,
+                    envelope.retry_key,
+                    self.runtime.runtime_id,
+                    json.dumps(envelope.as_dict(), sort_keys=True),
+                    "0" * 64,
+                    "2026-09-22T00:00:00+00:00",
+                    "2026-09-22T00:00:00+00:00",
+                ),
+            )
+        self.assertFalse(self.view.projection_is_fresh(built.receipt.projection_id))
+
+        built = ProjectionBuilder().build(self.view, self.request())
+        self.store.save_projection_contract_source(
+            self.runtime,
+            ProjectionSourceKind.MANIFEST,
+            "new-contract-source",
+            "new exact contract bytes",
+        )
+        self.assertFalse(self.view.projection_is_fresh(built.receipt.projection_id))
+
+        built = ProjectionBuilder().build(self.view, self.request())
+        self.put(
+            self.record(
+                "new-parent-contract",
+                runtime=self.project,
+                scope=RecordScope.PROJECT_COMMON,
+                category="identity-contract",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+        self.assertFalse(self.view.projection_is_fresh(built.receipt.projection_id))
+
+    def test_parent_applicability_is_fenced_and_publication_race_rolls_back(self) -> None:
+        registry = RuntimeRegistry(self.store)
+        with self.store.transaction(write=True) as database:
+            database.executemany(
+                "INSERT INTO runtime_registrations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    (
+                        "registered-child",
+                        "entity-child",
+                        self.runtime.runtime_id,
+                        self.project.runtime_id,
+                        "owner:one",
+                        "entity-child",
+                        "version:1",
+                        RegistrationState.RUNTIME_REGISTERED.value,
+                        "2026-09-21T00:00:00+00:00",
+                        "2026-09-21T00:00:00+00:00",
+                    ),
+                    (
+                        "registered-sibling",
+                        "entity-sibling",
+                        self.sibling.runtime_id,
+                        self.project.runtime_id,
+                        "owner:one",
+                        "entity-sibling",
+                        "version:1",
+                        RegistrationState.RUNTIME_REGISTERED.value,
+                        "2026-09-21T00:00:00+00:00",
+                        "2026-09-21T00:00:00+00:00",
+                    ),
+                ),
+            )
+        revision = registry.reparent(
+            self.runtime.runtime_id,
+            self.sibling.runtime_id,
+            registry.structural_revision(),
+        )
+        self.put(
+            self.record(
+                "parent-applicable-contract",
+                runtime=self.sibling,
+                category="identity-contract",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+        built = ProjectionBuilder().build(self.view, self.request())
+        self.assertIn("parent-applicable-contract", built.prompt)
+
+        registry.tombstone(
+            self.sibling.runtime_id,
+            expected_structural_revision=revision,
+        )
+        self.assertFalse(self.view.projection_is_fresh(built.receipt.projection_id))
+        rebuilt = ProjectionBuilder().build(self.view, self.request())
+        self.assertNotIn("parent-applicable-contract", rebuilt.prompt)
+
+        registry.restore(
+            self.sibling.runtime_id,
+            expected_structural_revision=registry.structural_revision(),
+        )
+        original = self.view.persist_projection
+
+        def tombstone_before_publication(*args: object, **kwargs: object) -> object:
+            registry.tombstone(
+                self.sibling.runtime_id,
+                expected_structural_revision=registry.structural_revision(),
+            )
+            return original(*args, **kwargs)
+
+        with (
+            patch.object(
+                self.view,
+                "persist_projection",
+                side_effect=tombstone_before_publication,
+            ),
+            self.assertRaisesRegex(ValueError, "changed before publication"),
+        ):
+            ProjectionBuilder().build(self.view, self.request())
+        with self.store.transaction() as database:
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM runtime_projections").fetchone()[0],
+                2,
+            )
+
+    def test_bounded_omission_summary_cannot_crowd_out_launch_required_content(self) -> None:
+        self.put(
+            self.record(
+                "required-contract",
+                category="identity-contract",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+                value="required sentinel",
+            )
+        )
+        for number in range(40):
+            self.put(
+                self.record(
+                    f"optional-{number:02d}",
+                    value="optional payload " + ("x" * 4_000),
+                )
+            )
+
+        built = ProjectionBuilder().build(self.view, self.request(4_000))
+        omitted = [item for item in built.receipt.inputs if not item.selected]
+
+        self.assertIn("required sentinel", built.prompt)
+        self.assertEqual(len(omitted), 40)
+        self.assertNotIn("optional-00", built.prompt)
+        self.assertIn('"omission_count":40', built.prompt)
+        self.assertIn('"omission_digest":', built.prompt)
+        self.assertLessEqual(built.receipt.byte_count, 4_000)
+
+    def test_pending_use_summary_size_is_independent_of_distinct_use_names(self) -> None:
+        with self.store.transaction(write=True) as database:
+            for number in range(300):
+                self.store.put_record_in_transaction(
+                    database,
+                    self.record(
+                        f"named-use-{number:03d}",
+                        boundary=RequirementBoundary.USE_REQUIRED,
+                        use_name=f"use-{number:03d}-" + ("u" * 145),
+                        value="v" * 20_000,
+                    ),
+                )
+
+        with patch(
+            "astra_session.projection._exact_omission_summary",
+            wraps=projection_module._exact_omission_summary,
+        ) as summarize:
+            built = ProjectionBuilder().build(self.view, self.request(12_000))
+
+        self.assertEqual(
+            sum(not item.selected for item in built.receipt.inputs),
+            300,
+        )
+        self.assertIn('"pending_use_count":300', built.prompt)
+        self.assertIn('"pending_use_digest":', built.prompt)
+        self.assertNotIn("use-000-", built.prompt)
+        self.assertLessEqual(built.receipt.byte_count, 12_000)
+        self.assertEqual(summarize.call_count, 1)
+        summary = json.loads(
+            next(
+                line.removeprefix("omissions=")
+                for line in built.prompt.splitlines()
+                if line.startswith("omissions=")
+            )
+        )
+        omitted = [item for item in built.receipt.inputs if not item.selected]
+        expected_rows = json.dumps(
+            [item.as_dict() for item in omitted],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        pending_uses = sorted({item.use_name for item in omitted if item.use_name is not None})
+        expected_uses = json.dumps(
+            pending_uses,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        self.assertEqual(summary["omission_digest"], hashlib.sha256(expected_rows).hexdigest())
+        self.assertEqual(
+            summary["pending_use_digest"], hashlib.sha256(expected_uses).hexdigest()
+        )
+
     def test_migrated_launch_uses_persisted_projection_and_legacy_prompt_is_unchanged(
         self,
     ) -> None:
@@ -196,6 +440,81 @@ class ProjectionTests(ProjectionFixture):
             self.assertRaisesRegex(ValueError, "stale"),
         ):
             _assert_runtime_projection_fresh(migrated, built)
+
+    def test_migrated_launch_refuses_unsaved_or_broadened_caller_authority(self) -> None:
+        base = {
+            "id": "session-one",
+            "project": str(self.root),
+            "project_id": "project-one",
+            "method_revision": 1,
+            "method_digest": "a" * 64,
+            "method": {f"WS{number:02d}": "method" for number in range(6)},
+            "work_ref": "work-one",
+            "purpose": "continue work",
+            "runtime_contract": {
+                "schema": "astra-runtime-v2",
+                "record_schema": 2,
+                "replica_id": "replica-one",
+                "runtime_id": self.runtime.runtime_id,
+                "database": ".astra/state/runtime-v2.db",
+                "legacy_database": ".astra/state/work.db",
+            },
+        }
+        registry = RuntimeRegistry(self.store)
+        unsaved = InvocationPrincipal(
+            agent_id=None,
+            invocation_id="caller-chosen",
+            permitted_scopes=frozenset(RecordScope),
+            owner_refs=("owner:attacker",),
+        )
+        with (
+            patch("astra_session.project.load_runtime_registry", return_value=registry),
+            self.assertRaisesRegex(ValueError, "not saved"),
+        ):
+            _prompt_for_launch(
+                base
+                | {"runtime_invocation": unsaved.as_dict() | {"input_byte_budget": 100_000}},
+                "attachment",
+            )
+        with self.store.transaction() as database:
+            self.assertIsNone(
+                database.execute(
+                    "SELECT 1 FROM runtime_invocations WHERE invocation_id='caller-chosen'"
+                ).fetchone()
+            )
+            self.assertEqual(
+                database.execute(
+                    "SELECT count(*) FROM runtime_projection_contracts"
+                ).fetchone()[0],
+                0,
+            )
+
+        broadened = InvocationPrincipal(
+            agent_id="agent-b",
+            invocation_id=self.principal.invocation_id,
+            permitted_scopes=frozenset(RecordScope),
+            owner_refs=("owner:one", "owner:attacker"),
+        )
+        with (
+            patch("astra_session.project.load_runtime_registry", return_value=registry),
+            self.assertRaisesRegex(ValueError, "saved authority"),
+        ):
+            _prompt_for_launch(
+                base
+                | {"runtime_invocation": broadened.as_dict() | {"input_byte_budget": 100_000}},
+                "attachment",
+            )
+
+    def test_projection_publication_requires_exact_saved_principal(self) -> None:
+        broadened = InvocationPrincipal(
+            agent_id="agent-a",
+            invocation_id=self.principal.invocation_id,
+            permitted_scopes=frozenset(RecordScope),
+            owner_refs=("owner:one", "owner:attacker"),
+        )
+        direct = RuntimeReadView(self.store, self.runtime, broadened)
+        with self.assertRaisesRegex(ValueError, "no longer bound"):
+            ProjectionBuilder().build(direct, self.request())
 
     def test_scope_selection_parent_contract_and_exact_omission_receipts(self) -> None:
         self.put(self.record("project-common", scope=RecordScope.PROJECT_COMMON, relevance=5))
@@ -298,6 +617,29 @@ class ProjectionTests(ProjectionFixture):
             self.assertEqual(
                 database.execute("SELECT count(*) FROM runtime_projections").fetchone()[0], 1
             )
+
+    def test_projection_identity_is_bound_to_the_exact_saved_invocation(self) -> None:
+        self.put(self.record("shared-evidence"))
+        first = ProjectionBuilder().build(self.view, self.request())
+        second_principal = InvocationPrincipal(
+            agent_id="agent-a",
+            invocation_id="invocation-b",
+            permitted_scopes=frozenset(RecordScope),
+            owner_refs=("owner:one",),
+        )
+        with self.store.transaction(write=True) as database:
+            self.store.save_invocation_in_transaction(
+                database,
+                self.runtime,
+                second_principal,
+            )
+        second_view = self.store.for_invocation(self.runtime, second_principal)
+        second = ProjectionBuilder().build(second_view, self.request())
+
+        self.assertNotEqual(first.receipt.projection_id, second.receipt.projection_id)
+        self.assertEqual(second.receipt.invocation_id, "invocation-b")
+        with self.assertRaisesRegex(ValueError, "Unknown projection"):
+            second_view.get_projection(first.receipt.projection_id)
 
     def test_parent_contract_change_stales_only_projection_that_pinned_it(self) -> None:
         self.put(
