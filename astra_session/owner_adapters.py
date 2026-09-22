@@ -45,9 +45,9 @@ def _change(value: Mapping[str, object]) -> dict[str, object]:
     return decoded
 
 
-def supports_atomic_parent_fence(owner: OwnerAdapter) -> bool:
+def supports_atomic_parent_fence(owner: OwnerAdapter, store: RuntimeStore) -> bool:
     """Only the same-store local owner can share Astra's structural transaction."""
-    return isinstance(owner, LocalOwnerAdapter)
+    return isinstance(owner, LocalOwnerAdapter) and owner.store is store
 
 
 @dataclass(frozen=True)

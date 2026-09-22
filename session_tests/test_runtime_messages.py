@@ -38,6 +38,14 @@ def _digest(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+class MutableClock:
+    def __init__(self, current: datetime) -> None:
+        self.current = current
+
+    def __call__(self) -> datetime:
+        return self.current
+
+
 class MessagingFixture(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -64,6 +72,7 @@ class MessagingFixture(unittest.TestCase):
             )
         self.registry = RuntimeRegistry(self.store)
         self.local_owner = LocalOwnerAdapter(self.store)
+        self.clock = MutableClock(datetime(2026, 9, 22, 8, 0, tzinfo=UTC))
         self.parent = self.registry.register_entity(
             entity_id="entity-parent",
             parent_runtime_id=self.project_runtime_id,
@@ -82,6 +91,7 @@ class MessagingFixture(unittest.TestCase):
             lease_seconds=0.01,
             max_attempts=2,
             owners={self.local_owner.owner_ref: self.local_owner},
+            clock=self.clock,
         )
 
     def message(
@@ -234,98 +244,178 @@ class MessageLifecycleTests(MessagingFixture):
             self.service.fail(envelope.message_id, "worker-one", {"reason": "late"})
         self.assertEqual(self.service.get(envelope.message_id), terminal)
 
-    def test_import_resolves_exact_reviewed_handoff_pins_expiry_and_target_owner(self) -> None:
-        source = RuntimeAddress("project-one", "replica-two", "runtime-source")
-        message = self.message(source=source)
-        message_digest = _digest(message.as_dict())
-        exported = {"record": "source fact", "revision": 7}
-        pin = RecordPin("source-record", 7, _digest(exported))
-        expiry = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-        route = CrossReplicaEnvelope(
-            source=source,
-            target=self.child.runtime,
-            exported_record_pins=(pin,),
-            authority_refs=("owner:runtime-local", "review:accepted"),
-            digest=message_digest,
-            expiry=expiry,
-            reviewed_handoff_ref="handoff-one",
-        )
+    def test_import_resolves_exact_reviewed_handoff_pins_and_owner_authority(self) -> None:
+        message, route, exported = self._reviewed_import()
         self._save_reviewed_handoff(route, exported)
 
         receipt = self.service.import_envelope(message, route)
 
         self.assertEqual(receipt.state, MessageState.PENDING)
         self.assertEqual(receipt.import_handoff_ref, "handoff-one")
-        mutations = (
-            replace(route, target=self.parent.runtime),
-            replace(route, digest="f" * 64),
-            replace(route, expiry="2000-01-01T00:00:00+00:00"),
-            replace(route, authority_refs=("owner:wrong", "review:accepted")),
-            replace(
-                route,
-                exported_record_pins=(RecordPin("source-record", 7, "f" * 64),),
-            ),
-            replace(route, reviewed_handoff_ref="handoff-missing"),
-        )
-        for number, invalid in enumerate(mutations):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                self.service.import_envelope(
-                    replace(
-                        message,
-                        message_id=f"invalid-{number}",
-                        retry_key=f"invalid-retry-{number}",
-                    ),
-                    invalid,
-                )
 
-    def test_import_refuses_self_asserted_review_authority_not_resolved_by_store(self) -> None:
-        source = RuntimeAddress("project-one", "replica-two", "runtime-source")
-        message = self.message(
-            message_id="message-unreviewed",
-            retry_key="message-unreviewed-retry",
-            source=source,
+    def test_import_has_no_caller_clock_and_expired_replay_cannot_bypass_expiry(self) -> None:
+        message, route, exported = self._reviewed_import(
+            expiry=(self.clock.current + timedelta(minutes=1)).isoformat()
         )
-        exported = {"record": "source fact", "revision": 7}
+        self._save_reviewed_handoff(route, exported)
+        with self.assertRaises(TypeError):
+            self.service.import_envelope(  # type: ignore[call-arg]
+                message,
+                route,
+                now_at=self.clock.current - timedelta(days=1),
+            )
+
+        first = self.service.import_envelope(message, route)
+        self.clock.current += timedelta(minutes=2)
+
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.service.import_envelope(message, route)
+        self.assertEqual(self.service.get(message.message_id), first)
+
+    def test_import_refuses_expiry_after_valid_digest_and_handoff(self) -> None:
+        message, route, exported = self._reviewed_import(
+            expiry=(self.clock.current - timedelta(seconds=1)).isoformat()
+        )
+        self._save_reviewed_handoff(route, exported)
+
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_digest_after_matching_reviewed_handoff(self) -> None:
+        message, route, exported = self._reviewed_import()
+        route = replace(route, digest="f" * 64)
+        self._save_reviewed_handoff(route, exported)
+
+        with self.assertRaisesRegex(ValueError, "message digest"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_pin_after_valid_digest_and_matching_handoff(self) -> None:
+        message, route, exported = self._reviewed_import()
+        route = replace(
+            route,
+            exported_record_pins=(RecordPin("source-record", 7, "f" * 64),),
+        )
+        self._save_reviewed_handoff(route, exported)
+
+        with self.assertRaisesRegex(ValueError, "pin digest"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_missing_handoff_after_valid_digest_and_expiry(self) -> None:
+        message, route, _exported = self._reviewed_import()
+
+        with self.assertRaisesRegex(ValueError, "handoff.*not resolved"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_unresolved_review_authority_with_matching_handoff(self) -> None:
+        message, route, exported = self._reviewed_import()
+        route = replace(
+            route,
+            authority_refs=("review:project-owner", "review:missing"),
+        )
+        self._save_reviewed_handoff(route, exported)
+
+        with self.assertRaisesRegex(ValueError, "review authority is unresolved"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_handoff_not_owned_by_project_authority(self) -> None:
+        message, route, exported = self._reviewed_import()
+        self._save_reviewed_handoff(
+            route,
+            exported,
+            handoff_owner_ref="owner:untrusted",
+        )
+
+        with self.assertRaisesRegex(ValueError, "handoff authority"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_current_review_head_not_owned_by_named_authority(self) -> None:
+        message, route, exported = self._reviewed_import()
+        self._save_reviewed_handoff(route, exported)
+        self._save_review(
+            record_id="review:target-owner",
+            runtime_id=self.child.runtime.runtime_id,
+            owner_ref="owner:untrusted",
+            expected_revision=1,
+        )
+
+        with self.assertRaisesRegex(ValueError, "review authority"):
+            self.service.import_envelope(message, route)
+
+    def test_import_refuses_project_review_head_not_owned_by_project_authority(self) -> None:
+        message, route, exported = self._reviewed_import()
+        self._save_reviewed_handoff(route, exported)
+        self._save_review(
+            record_id="review:project-owner",
+            runtime_id=self.project_runtime_id,
+            owner_ref="owner:untrusted",
+            expected_revision=1,
+        )
+
+        with self.assertRaisesRegex(ValueError, "review authority"):
+            self.service.import_envelope(message, route)
+
+    def test_import_rechecks_local_project_owner_store_identity_at_effect_time(self) -> None:
+        message, route, exported = self._reviewed_import()
+        self._save_reviewed_handoff(route, exported)
+        other_store = RuntimeStore(
+            self.root / "changed-import-owner-runtime-v2.db",
+            project_id="project-one",
+            replica_id="replica-one",
+        )
+        other_store.initialize_empty_for_migration()
+        original_store = self.local_owner.store
+        object.__setattr__(self.local_owner, "store", other_store)
+        try:
+            with self.assertRaisesRegex(ValueError, "handoff authority"):
+                self.service.import_envelope(message, route)
+        finally:
+            object.__setattr__(self.local_owner, "store", original_store)
+
+    def test_import_refuses_target_address_outside_service_replica(self) -> None:
+        message, route, _exported = self._reviewed_import()
+        invalid_target = replace(self.child.runtime, replica_id="replica-other")
+        message = replace(message, target=invalid_target)
+        route = replace(route, target=invalid_target, digest=_digest(message.as_dict()))
+
+        with self.assertRaisesRegex(ValueError, "target is not this project replica"):
+            self.service.import_envelope(message, route)
+
+    def _reviewed_import(
+        self,
+        *,
+        expiry: str | None = None,
+    ) -> tuple[MessageEnvelope, CrossReplicaEnvelope, dict[str, object]]:
+        source = RuntimeAddress("project-one", "replica-two", "runtime-source")
+        message = self.message(source=source)
+        exported: dict[str, object] = {"record": "source fact", "revision": 7}
         route = CrossReplicaEnvelope(
             source=source,
             target=self.child.runtime,
             exported_record_pins=(RecordPin("source-record", 7, _digest(exported)),),
-            authority_refs=("owner:runtime-local", "review:missing"),
+            authority_refs=("review:project-owner", "review:target-owner"),
             digest=_digest(message.as_dict()),
-            expiry=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
-            reviewed_handoff_ref="handoff-unreviewed",
+            expiry=expiry or (self.clock.current + timedelta(hours=1)).isoformat(),
+            reviewed_handoff_ref="handoff-one",
         )
-        self._save_reviewed_handoff(route, exported, save_review=False)
-
-        with self.assertRaisesRegex(ValueError, "review authority"):
-            self.service.import_envelope(message, route)
+        return message, route, exported
 
     def _save_reviewed_handoff(
         self,
         route: CrossReplicaEnvelope,
         exported: dict[str, object],
         *,
-        save_review: bool = True,
+        handoff_owner_ref: str = "owner:runtime-local",
     ) -> None:
-        review_refs = [ref for ref in route.authority_refs if ref != "owner:runtime-local"]
-        if save_review:
-            for review_ref in review_refs:
-                review_record = {
-                    "id": review_ref,
-                    "runtime_id": self.project_runtime_id,
-                    "expected_revision": 0,
-                    "retry_key": f"save-{review_ref}",
-                    "scope": "project-common",
-                    "semantic_class": "information",
-                    "provenance": ["fixture:review"],
-                    "applicability": {},
-                    "uncertainty": [],
-                    "corrections": [],
-                    "owner_ref": "owner:runtime-local",
-                    "body": {"kind": "review", "verdict": "accepted"},
-                }
-                with self.store.transaction(write=True) as database:
-                    self.store.put_record_in_transaction(database, review_record)
+        self._save_review(
+            record_id="review:project-owner",
+            runtime_id=self.project_runtime_id,
+            owner_ref="owner:runtime-local",
+        )
+        self._save_review(
+            record_id="review:target-owner",
+            runtime_id=route.target.runtime_id,
+            owner_ref=self.child.owner_ref,
+        )
         record = {
             "id": route.reviewed_handoff_ref,
             "runtime_id": self.project_runtime_id,
@@ -333,11 +423,11 @@ class MessageLifecycleTests(MessagingFixture):
             "retry_key": f"save-{route.reviewed_handoff_ref}",
             "scope": "project-common",
             "semantic_class": "information",
-            "provenance": ["review:accepted"],
+            "provenance": list(route.authority_refs),
             "applicability": {},
             "uncertainty": [],
             "corrections": [],
-            "owner_ref": "owner:runtime-local",
+            "owner_ref": handoff_owner_ref,
             "body": {
                 "kind": "reviewed-cross-replica-handoff",
                 "verdict": "accepted",
@@ -357,13 +447,39 @@ class MessageLifecycleTests(MessagingFixture):
         with self.store.transaction(write=True) as database:
             self.store.put_record_in_transaction(database, record)
 
+    def _save_review(
+        self,
+        *,
+        record_id: str,
+        runtime_id: str,
+        owner_ref: str,
+        expected_revision: int = 0,
+    ) -> None:
+        review_record = {
+            "id": record_id,
+            "runtime_id": runtime_id,
+            "expected_revision": expected_revision,
+            "retry_key": f"save-{record_id}-{expected_revision}",
+            "scope": "project-common",
+            "semantic_class": "information",
+            "provenance": ["fixture:review"],
+            "applicability": {},
+            "uncertainty": [],
+            "corrections": [],
+            "owner_ref": owner_ref,
+            "body": {"kind": "review", "verdict": "accepted"},
+        }
+        with self.store.transaction(write=True) as database:
+            self.store.put_record_in_transaction(database, review_record)
+
 
 class ExternalOwner:
     owner_ref = "owner:external"
 
-    def __init__(self) -> None:
+    def __init__(self, edit_response: str = "pending") -> None:
         self.entities: dict[str, OwnerRecord] = {}
         self.edit_calls: list[tuple[str, str, dict[str, object], str]] = []
+        self.edit_response = edit_response
 
     def prepare_create(self, request: OwnerCreateRequest) -> OwnerCreateRequest:
         return request
@@ -385,7 +501,7 @@ class ExternalOwner:
         retry_key: str,
     ) -> str:
         self.edit_calls.append((entity_id, expected_version, change, retry_key))
-        return "pending"
+        return self.edit_response
 
 
 class AuthorityTests(MessagingFixture):
@@ -397,6 +513,7 @@ class AuthorityTests(MessagingFixture):
             lease_seconds=30,
             max_attempts=2,
             owners={self.local_owner.owner_ref: self.local_owner},
+            clock=self.clock,
         )
 
     def record(
@@ -644,8 +761,44 @@ class AuthorityTests(MessagingFixture):
         self.assertEqual(owner.edit_calls, [])
         self.assertIsNone(self.raw_head("shared-record"))
 
-    def test_external_edit_request_remains_pending_until_exact_version_reconciles(self) -> None:
+    def test_reparented_external_target_reports_owner_limit_not_stale_parent(self) -> None:
         owner = ExternalOwner()
+        external = self.registry.register_entity(
+            entity_id="entity-external",
+            parent_runtime_id=self.parent.runtime.runtime_id,
+            owner=owner,
+            retry_key="create-external",
+        )
+        service = MessageService(
+            self.store,
+            self.registry,
+            owners={owner.owner_ref: owner},
+            clock=self.clock,
+        )
+        command = self.command(
+            target=external.runtime,
+            record=self.record(
+                runtime_id=external.runtime.runtime_id,
+                owner_ref=owner.owner_ref,
+            ),
+        )
+        service.enqueue(command)
+        self.registry.reparent(
+            external.runtime.runtime_id,
+            self.project_runtime_id,
+            self.registry.structural_revision(),
+        )
+        self.assertIsNotNone(service.claim_next("worker-one"))
+
+        receipt = service.apply_local(command.message_id, "worker-one")
+
+        self.assertEqual(receipt.state, MessageState.REFUSED)
+        self.assertIn(receipt.refusal_reason, {"needs-owner", "unsupported"})
+        self.assertNotEqual(receipt.refusal_reason, "stale-parent")
+        self.assertEqual(owner.edit_calls, [])
+
+    def test_external_edit_request_remains_pending_until_exact_version_reconciles(self) -> None:
+        owner = ExternalOwner(edit_response="external-version-2")
         external = self.registry.register_entity(
             entity_id="entity-external",
             parent_runtime_id=self.project_runtime_id,
@@ -656,6 +809,7 @@ class AuthorityTests(MessagingFixture):
             self.store,
             self.registry,
             owners={owner.owner_ref: owner},
+            clock=self.clock,
         )
         record = self.record(
             runtime_id=external.runtime.runtime_id,
@@ -681,19 +835,65 @@ class AuthorityTests(MessagingFixture):
         self.assertEqual(pending.state, MessageState.PENDING)
         self.assertEqual(len(owner.edit_calls), 1)
         self.assertIsNone(self.raw_head("shared-record"))
-        still_pending = service.reconcile_external(request.message_id, owner)
+        still_pending = service.reconcile_external(request.message_id)
         self.assertEqual(still_pending.state, MessageState.PENDING)
+        impostor = ExternalOwner()
+        impostor.entities["entity-external"] = OwnerRecord(
+            "entity-external", impostor.owner_ref, "external-version-2"
+        )
+        with self.assertRaises(TypeError):
+            service.reconcile_external(  # type: ignore[call-arg]
+                request.message_id,
+                impostor,
+            )
         owner.entities["entity-external"] = OwnerRecord(
             "entity-external", owner.owner_ref, "external-version-2"
         )
 
-        resolved = service.reconcile_external(request.message_id, owner)
+        resolved = service.reconcile_external(request.message_id)
 
         self.assertEqual(resolved.state, MessageState.RESOLVED)
         self.assertEqual(
             dict(resolved.result or {}),
             {"owner_version": "external-version-2", "status": "applied"},
         )
+        self.assertIsNone(self.raw_head("shared-record"))
+
+    def test_cross_store_local_owner_is_rejected_at_construction(self) -> None:
+        other_store = RuntimeStore(
+            self.root / "other-runtime-v2.db",
+            project_id="project-one",
+            replica_id="replica-one",
+        )
+        other_store.initialize_empty_for_migration()
+        other_owner = LocalOwnerAdapter(other_store)
+
+        with self.assertRaisesRegex(ValueError, "same RuntimeStore"):
+            MessageService(
+                self.store,
+                self.registry,
+                owners={other_owner.owner_ref: other_owner},
+                clock=self.clock,
+            )
+
+    def test_local_owner_store_identity_is_rechecked_at_effect_boundary(self) -> None:
+        command = self.command()
+        self.enqueue_claim(command)
+        other_store = RuntimeStore(
+            self.root / "changed-runtime-v2.db",
+            project_id="project-one",
+            replica_id="replica-one",
+        )
+        other_store.initialize_empty_for_migration()
+        original_store = self.local_owner.store
+        object.__setattr__(self.local_owner, "store", other_store)
+        try:
+            receipt = self.service.apply_local(command.message_id, "worker-one")
+        finally:
+            object.__setattr__(self.local_owner, "store", original_store)
+
+        self.assertEqual(receipt.state, MessageState.REFUSED)
+        self.assertEqual(receipt.refusal_reason, "needs-owner")
         self.assertIsNone(self.raw_head("shared-record"))
 
 

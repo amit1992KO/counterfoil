@@ -7,7 +7,7 @@ import json
 import math
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -169,6 +169,10 @@ def _timestamp(value: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class MessageService:
     """Own durable mailbox transitions for exactly one project replica."""
 
@@ -180,6 +184,7 @@ class MessageService:
         lease_seconds: float = 30.0,
         max_attempts: int = 5,
         owners: Mapping[str, OwnerAdapter] | None = None,
+        clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         if not isinstance(store, RuntimeStore) or not isinstance(registry, RuntimeRegistry):
             raise ValueError("MessageService requires RuntimeStore and RuntimeRegistry")
@@ -193,14 +198,19 @@ class MessageService:
             raise ValueError("lease_seconds must be positive")
         if type(max_attempts) is not int or max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
+        if not callable(clock):
+            raise ValueError("clock must be callable")
         self.store = store
         self.registry = registry
         self.lease_seconds = float(lease_seconds)
         self.max_attempts = max_attempts
+        self._clock = clock
         supplied_owners = {} if owners is None else dict(owners)
         for owner_ref, owner in supplied_owners.items():
             if owner_ref != owner.owner_ref or not isinstance(owner, OwnerAdapter):
                 raise ValueError("owners must map exact owner refs to OwnerAdapter values")
+            if isinstance(owner, LocalOwnerAdapter) and owner.store is not self.store:
+                raise ValueError("Local owner must share the same RuntimeStore")
         self.owners = MappingProxyType(supplied_owners)
         with self.store.transaction(write=True) as database:
             for statement in _MESSAGE_SCHEMA:
@@ -216,6 +226,12 @@ class MessageService:
                 "runtime_mailbox_by_state_lease",
             }.issubset(indexes):
                 raise ValueError("Runtime mailbox schema is incomplete or incompatible")
+
+    def _is_current_project_owner(self, owner_ref: object) -> bool:
+        if not isinstance(owner_ref, str):
+            return False
+        owner = self.owners.get(owner_ref)
+        return owner is not None and supports_atomic_parent_fence(owner, self.store)
 
     def enqueue(self, envelope: MessageEnvelope) -> MessageReceipt:
         """Durably enqueue only ordinary same-project, same-replica traffic."""
@@ -236,8 +252,6 @@ class MessageService:
         self,
         envelope: MessageEnvelope,
         routing: CrossReplicaEnvelope,
-        *,
-        now_at: datetime | None = None,
     ) -> MessageReceipt:
         """Import traffic only after resolving exact reviewed evidence in this store."""
         self._validate_envelope(envelope)
@@ -252,9 +266,9 @@ class MessageService:
             raise ValueError("Same-replica traffic must use ordinary enqueue")
         if routing.digest != _digest(envelope.as_dict()):
             raise ValueError("Imported message digest mismatch")
-        observed = now_at or datetime.now(UTC)
-        if observed.tzinfo is None:
-            raise ValueError("Import observation time must include a timezone")
+        observed = self._clock()
+        if not isinstance(observed, datetime) or observed.tzinfo is None:
+            raise ValueError("Trusted import clock must return a timezone-aware datetime")
         if _timestamp(routing.expiry) <= observed.astimezone(UTC):
             raise ValueError("Reviewed import envelope is expired")
         target = self._registered_endpoint(envelope.target, envelope.target_entity_id, "target")
@@ -449,7 +463,7 @@ class MessageService:
         """Apply a local-owner effect and its receipt in one immediate transaction."""
         message_id = _identifier(message_id, "message_id")
         lease_owner = _identifier(lease_owner, "lease_owner")
-        external: tuple[MessageEnvelope, RuntimeEntity, OwnerAdapter, str, str] | None = None
+        external: tuple[MessageEnvelope, RuntimeEntity, OwnerAdapter, str] | None = None
         with self.store.transaction(write=True) as database:
             observed = time.time() if now_at is None else now_at
             if (
@@ -499,27 +513,23 @@ class MessageService:
             expected_structure = payload.get("expected_structural_revision")
             if type(expected_structure) is not int or expected_structure < 0:
                 return self._refuse_in_transaction(database, row, "policy-refused")
-            current_structure = self.registry.structural_revision_in_transaction(database)
-            if envelope.kind is MessageKind.COMMAND:
-                if (
-                    target.parent_runtime_id != source.address.runtime_id
-                    or expected_structure != current_structure
-                ):
-                    return self._refuse_in_transaction(database, row, "stale-parent")
-            elif envelope.kind is not MessageKind.EDIT_REQUEST:
-                return self._refuse_in_transaction(database, row, "unsupported")
             owner_ref = record.get("owner_ref")
             if not isinstance(owner_ref, str) or owner_ref != target.owner_ref:
                 return self._refuse_in_transaction(database, row, "policy-refused")
             owner = self.owners.get(owner_ref)
-            if not isinstance(owner, LocalOwnerAdapter):
-                if envelope.kind is MessageKind.COMMAND:
-                    reason = (
-                        "needs-owner"
-                        if owner is not None and not supports_atomic_parent_fence(owner)
-                        else "unsupported"
-                    )
-                    return self._refuse_in_transaction(database, row, reason)
+            atomic_owner = owner is not None and supports_atomic_parent_fence(owner, self.store)
+            if envelope.kind is MessageKind.COMMAND and not atomic_owner:
+                reason = "needs-owner" if owner is not None else "unsupported"
+                return self._refuse_in_transaction(database, row, reason)
+            if envelope.kind not in {MessageKind.COMMAND, MessageKind.EDIT_REQUEST}:
+                return self._refuse_in_transaction(database, row, "unsupported")
+            current_structure = self.registry.structural_revision_in_transaction(database)
+            if envelope.kind is MessageKind.COMMAND and (
+                target.parent_runtime_id != source.address.runtime_id
+                or expected_structure != current_structure
+            ):
+                return self._refuse_in_transaction(database, row, "stale-parent")
+            if not atomic_owner:
                 if owner is None:
                     return self._refuse_in_transaction(database, row, "unsupported")
                 expected_owner = payload.get("expected_owner_version")
@@ -544,7 +554,6 @@ class MessageService:
                     target,
                     owner,
                     expected_owner,
-                    resulting_owner,
                 )
             else:
                 scope_value = record.get("scope")
@@ -597,11 +606,11 @@ class MessageService:
                     refusal_reason=None,
                 )
         assert external is not None
-        envelope, target, owner, expected_owner, resulting_owner = external
+        envelope, target, owner, expected_owner = external
         record = envelope.as_dict()["payload"]["record"]
         assert isinstance(record, dict)
         try:
-            response = owner.request_edit(
+            owner.request_edit(
                 entity_id=target.entity_id,
                 expected_version=expected_owner,
                 change=record,
@@ -609,12 +618,6 @@ class MessageService:
             )
         except Exception:
             return self.get(message_id)
-        if response == "pending":
-            return self.get(message_id)
-        if response == resulting_owner:
-            return self._complete_external(message_id, resulting_owner)
-        if response in {"needs-owner", "unsupported", "policy-refused"}:
-            return self._finish_external_refusal(message_id, response)
         return self.get(message_id)
 
     @staticmethod
@@ -769,19 +772,22 @@ class MessageService:
     def reconcile_external(
         self,
         message_id: str,
-        owner: OwnerAdapter,
     ) -> MessageReceipt:
         """Resolve an uncertain external request only from the owner's exact version."""
         message_id = _identifier(message_id, "message_id")
-        if not isinstance(owner, OwnerAdapter):
-            raise ValueError("owner must implement OwnerAdapter")
         receipt = self.get(message_id)
         if receipt.state in _TERMINAL_STATES:
             return receipt
-        if not receipt.awaiting_external or receipt.external_owner_ref != owner.owner_ref:
-            raise ValueError("Message is not awaiting this external owner")
+        if not receipt.awaiting_external or receipt.external_owner_ref is None:
+            raise ValueError("Message is not awaiting an external owner")
+        owner = self.owners.get(receipt.external_owner_ref)
+        if owner is None or owner.owner_ref != receipt.external_owner_ref:
+            raise ValueError("Configured external owner is unavailable")
         target = self.registry.require_registered(receipt.envelope.target.runtime_id)
-        observed = owner.lookup_entity(target.entity_id)
+        try:
+            observed = owner.lookup_entity(target.entity_id)
+        except Exception:
+            return receipt
         if observed is None or observed.version == receipt.expected_owner_version:
             return receipt
         if observed.owner_ref != owner.owner_ref or observed.entity_id != target.entity_id:
@@ -930,15 +936,16 @@ class MessageService:
             ).fetchone()
             review_rows = []
             for authority_ref in routing.authority_refs:
-                if authority_ref == target.owner_ref:
-                    continue
                 review_rows.append(
                     (
                         authority_ref,
                         database.execute(
-                            "SELECT r.body, r.runtime_id FROM runtime_heads AS h "
+                            "SELECT r.body, r.runtime_id, a.owner_ref "
+                            "FROM runtime_heads AS h "
                             "JOIN runtime_records AS r "
-                            "ON r.id=h.id AND r.revision=h.revision WHERE h.id=?",
+                            "ON r.id=h.id AND r.revision=h.revision "
+                            "JOIN runtime_record_authority AS a "
+                            "ON a.id=r.id AND a.revision=r.revision WHERE h.id=?",
                             (authority_ref,),
                         ).fetchone(),
                     )
@@ -962,20 +969,36 @@ class MessageService:
             raise ValueError("Cross-replica import lacks an accepted review")
         if row["runtime_id"] != project_runtime_id:
             raise ValueError("Reviewed import handoff is not project-governed")
-        if target.owner_ref is None or target.owner_ref not in routing.authority_refs:
-            raise ValueError("Target owner authority is not pinned by the import")
+        if not self._is_current_project_owner(row["owner_ref"]):
+            raise ValueError("Reviewed import handoff authority is not project-owned")
+        if target.owner_ref is None:
+            raise ValueError("Reviewed import target owner authority is unresolved")
         provenance = json.loads(row["provenance"])
+        has_project_authority = False
+        has_target_authority = False
         for authority_ref, review_row in review_rows:
-            if review_row is None or review_row["runtime_id"] != project_runtime_id:
+            if review_row is None:
                 raise ValueError("Reviewed import review authority is unresolved")
             review = _decode_object(review_row["body"], "import review authority")
+            is_project_authority = review_row[
+                "runtime_id"
+            ] == project_runtime_id and self._is_current_project_owner(review_row["owner_ref"])
+            is_target_authority = (
+                review_row["runtime_id"] == target.address.runtime_id
+                and review_row["owner_ref"] == target.owner_ref
+            )
             if (
                 review.get("kind") != "review"
                 or review.get("verdict") not in {"accepted", "accepted-with-gaps"}
                 or not isinstance(provenance, list)
                 or authority_ref not in provenance
+                or not (is_project_authority or is_target_authority)
             ):
                 raise ValueError("Reviewed import review authority is invalid")
+            has_project_authority = has_project_authority or is_project_authority
+            has_target_authority = has_target_authority or is_target_authority
+        if not has_project_authority or not has_target_authority:
+            raise ValueError("Reviewed import review authority is incomplete")
         exact = (
             body["source"] == routing.source.as_dict()
             and body["target"] == routing.target.as_dict()
