@@ -31,17 +31,19 @@ from .runtime_contracts import (
     decode_cursor,
     encode_cursor,
 )
+from .runtime_cutover import (
+    CUTOVER_META_KEY,
+    CUTOVER_META_VALUE,
+    CUTOVER_RECEIPT_KEY,
+    CUTOVER_RECEIPT_SCHEMA,
+    valid_target_evidence,
+)
 from .runtime_records import validate_v2_record
 from .store import now
 
 _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
-_CUTOVER_META_KEY = "legacy_writer"
-_CUTOVER_META_VALUE = "disabled-by-runtime-v2-cutover"
-_CUTOVER_RECEIPT_KEY = "migration_receipt"
-_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
-
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE runtime_entities("
@@ -196,11 +198,14 @@ def _validate_cutover_receipt(value: object, project_id: str, replica_id: str) -
         "entity_created_at",
         "record_revisions",
         "edge_count",
+        "legacy_database_bytes",
+        "legacy_database_digest",
+        "target_evidence",
     }
     if (
         not isinstance(receipt, dict)
         or set(receipt) != expected_fields
-        or receipt.get("schema") != _CUTOVER_RECEIPT_SCHEMA
+        or receipt.get("schema") != CUTOVER_RECEIPT_SCHEMA
         or receipt.get("status") != "complete"
         or receipt.get("project_id") != project_id
         or receipt.get("replica_id") != replica_id
@@ -211,6 +216,13 @@ def _validate_cutover_receipt(value: object, project_id: str, replica_id: str) -
         or receipt["record_revisions"] < 0
         or type(receipt.get("edge_count")) is not int
         or receipt["edge_count"] < 0
+        or type(receipt.get("legacy_database_bytes")) is not int
+        or receipt["legacy_database_bytes"] < 0
+        or not isinstance(receipt.get("legacy_database_digest"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", receipt["legacy_database_digest"])
+        or not valid_target_evidence(receipt.get("target_evidence"))
+        or receipt["target_evidence"]["records"]["count"] != receipt["record_revisions"]
+        or receipt["target_evidence"]["edges"]["count"] != receipt["edge_count"]
         or not isinstance(receipt.get("plan_digest"), str)
         or not re.fullmatch(r"[0-9a-f]{64}", receipt["plan_digest"])
         or _canonical_json(receipt, "runtime cutover receipt") != value
@@ -386,11 +398,11 @@ class RuntimeStore:
             "project_id": self.project_id,
             "replica_id": self.replica_id,
         }
-        optional_cutover = metadata.pop(_CUTOVER_META_KEY, None)
-        optional_receipt = metadata.pop(_CUTOVER_RECEIPT_KEY, None)
+        optional_cutover = metadata.pop(CUTOVER_META_KEY, None)
+        optional_receipt = metadata.pop(CUTOVER_RECEIPT_KEY, None)
         if metadata != expected or (optional_cutover is None) != (optional_receipt is None):
             raise ValueError("Runtime database identity mismatch")
-        if optional_cutover is not None and optional_cutover != _CUTOVER_META_VALUE:
+        if optional_cutover is not None and optional_cutover != CUTOVER_META_VALUE:
             raise ValueError("Runtime database identity mismatch")
         if optional_receipt is not None:
             _validate_cutover_receipt(optional_receipt, self.project_id, self.replica_id)
@@ -518,7 +530,11 @@ class RuntimeStore:
         if head is not None and head["runtime_id"] != runtime_id:
             raise ValueError("A record cannot be revised under another runtime")
         revision = current_revision + 1
-        recorded_at = now()
+        if "recorded_at" in value and not self._migration_owner:
+            raise ValueError("recorded_at is assigned by RuntimeStore")
+        recorded_at = value.get("recorded_at") if self._migration_owner else None
+        if recorded_at is None:
+            recorded_at = now()
         cursor = db.execute(
             "INSERT INTO runtime_records("
             "id, revision, runtime_id, scope, semantic_class, provenance, applicability, "

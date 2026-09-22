@@ -12,6 +12,17 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+from .runtime_cutover import (
+    CUTOVER_META_KEY,
+    CUTOVER_META_VALUE,
+    CUTOVER_RECEIPT_KEY,
+    CUTOVER_RECEIPT_SCHEMA,
+    digest_bytes,
+    planned_target_from_legacy,
+    target_evidence_from_plan,
+    target_evidence_from_runtime,
+    valid_target_evidence,
+)
 from .store import now
 
 FIELDS = {
@@ -77,7 +88,6 @@ _RUNTIME_V2_INDEXES = frozenset(
         "runtime_invocations_by_runtime",
     }
 )
-_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
 _CUTOVER_META_KEYS = {
     "schema",
     "project_id",
@@ -85,6 +95,16 @@ _CUTOVER_META_KEYS = {
     "legacy_writer",
     "migration_receipt",
 }
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
 
 
 def validate_record(record: dict) -> None:
@@ -208,6 +228,85 @@ class PrimitiveStore:
                 "PrimitiveStore is the legacy v1 contract; v2 writes require RuntimeStore"
             )
 
+    def _legacy_cutover_evidence(
+        self, runtime_id: str
+    ) -> tuple[int, str, dict[str, dict[str, object]], tuple[str, ...]]:
+        if self.path.is_symlink():
+            raise ValueError("Symlink legacy database refused")
+        expected = self.path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(expected.st_mode) or stat.S_IMODE(expected.st_mode) != 0o600:
+            raise ValueError("Legacy database identity is invalid")
+        before = self.path.read_bytes()
+        connection = None
+        try:
+            connection = sqlite3.connect(
+                self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=10
+            )
+            connection.row_factory = sqlite3.Row
+            self._identity(connection)
+            database_path = Path(connection.execute("PRAGMA database_list").fetchone()[2])
+            opened = database_path.stat(follow_symlinks=False)
+            if (expected.st_dev, expected.st_ino) != (opened.st_dev, opened.st_ino):
+                raise ValueError("Legacy database identity changed")
+            records, edges = planned_target_from_legacy(connection, runtime_id)
+            target = target_evidence_from_plan(records, edges)
+            retry_keys = tuple(record["retry_key"] for record in records)
+        finally:
+            if connection is not None:
+                connection.close()
+        after = self.path.read_bytes()
+        current = self.path.stat(follow_symlinks=False)
+        if (expected.st_dev, expected.st_ino) != (
+            current.st_dev,
+            current.st_ino,
+        ) or before != after:
+            raise ValueError("Legacy database bytes changed during cutover verification")
+        return len(after), digest_bytes(after), target, retry_keys
+
+    @staticmethod
+    def _runtime_heads_cover_cutover(database: sqlite3.Connection, record_count: int) -> bool:
+        migrated = [
+            tuple(row)
+            for row in database.execute(
+                "SELECT sequence, id, revision, runtime_id "
+                "FROM runtime_records WHERE sequence <= ? ORDER BY sequence",
+                (record_count,),
+            )
+        ]
+        expected: dict[str, tuple[int, str, int]] = {}
+        for sequence, record_id, revision, runtime_id in migrated:
+            first_sequence = expected.get(record_id, (0, "", sequence))[2]
+            expected[record_id] = (revision, runtime_id, first_sequence)
+        if not expected:
+            return True
+        placeholders = ",".join("?" for _ in expected)
+        heads = [
+            tuple(row)
+            for row in database.execute(
+                "SELECT id, revision, runtime_id, scope, semantic_class, sequence "
+                f"FROM runtime_heads WHERE id IN ({placeholders}) ORDER BY id",
+                tuple(sorted(expected)),
+            )
+        ]
+        if [row[0] for row in heads] != sorted(expected):
+            return False
+        for record_id, revision, runtime_id, scope, semantic_class, sequence in heads:
+            migrated_revision, migrated_runtime, first_sequence = expected[record_id]
+            if (
+                revision < migrated_revision
+                or runtime_id != migrated_runtime
+                or sequence != first_sequence
+            ):
+                return False
+            record = database.execute(
+                "SELECT runtime_id, scope, semantic_class FROM runtime_records "
+                "WHERE id=? AND revision=?",
+                (record_id, revision),
+            ).fetchone()
+            if record is None or tuple(record) != (runtime_id, scope, semantic_class):
+                return False
+        return True
+
     def _has_durable_v2_cutover(self) -> bool:
         runtime = self.path.parent / "runtime-v2.db"
         if not runtime.exists() or runtime.is_symlink() or not runtime.is_file():
@@ -252,19 +351,15 @@ class PrimitiveStore:
                 "entity_created_at",
                 "record_revisions",
                 "edge_count",
+                "legacy_database_bytes",
+                "legacy_database_digest",
+                "target_evidence",
             }
             if (
                 not isinstance(receipt, dict)
                 or set(receipt) != receipt_fields
-                or json.dumps(
-                    receipt,
-                    allow_nan=False,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
-                != receipt_raw
-                or receipt.get("schema") != _CUTOVER_RECEIPT_SCHEMA
+                or _canonical_json(receipt) != receipt_raw
+                or receipt.get("schema") != CUTOVER_RECEIPT_SCHEMA
                 or receipt.get("status") != "complete"
                 or receipt.get("project_id") != self.project_id
                 or receipt.get("replica_id") != metadata.get("replica_id")
@@ -275,6 +370,13 @@ class PrimitiveStore:
                 or receipt["record_revisions"] < 0
                 or type(receipt.get("edge_count")) is not int
                 or receipt["edge_count"] < 0
+                or type(receipt.get("legacy_database_bytes")) is not int
+                or receipt["legacy_database_bytes"] < 0
+                or not isinstance(receipt.get("legacy_database_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt["legacy_database_digest"])
+                or not valid_target_evidence(receipt.get("target_evidence"))
+                or receipt["target_evidence"]["records"]["count"] != receipt["record_revisions"]
+                or receipt["target_evidence"]["edges"]["count"] != receipt["edge_count"]
                 or not isinstance(receipt.get("plan_digest"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", receipt["plan_digest"])
             ):
@@ -308,15 +410,25 @@ class PrimitiveStore:
             authority_count = connection.execute(
                 "SELECT COUNT(*) FROM runtime_record_authority"
             ).fetchone()[0]
-            foreign_records = connection.execute(
-                "SELECT COUNT(*) FROM runtime_records WHERE runtime_id != ?",
-                (receipt["runtime_id"],),
-            ).fetchone()[0]
-            foreign_edges = connection.execute(
-                "SELECT COUNT(*) FROM runtime_edges WHERE runtime_id != ?",
-                (receipt["runtime_id"],),
-            ).fetchone()[0]
-        except (OSError, sqlite3.DatabaseError, json.JSONDecodeError, UnicodeError):
+            legacy_bytes, legacy_digest, expected_target, retry_keys = (
+                self._legacy_cutover_evidence(receipt["runtime_id"])
+            )
+            actual_target = target_evidence_from_runtime(
+                connection,
+                record_count=receipt["record_revisions"],
+                edge_count=receipt["edge_count"],
+                retry_keys=retry_keys,
+            )
+            heads_cover_cutover = self._runtime_heads_cover_cutover(
+                connection, receipt["record_revisions"]
+            )
+        except (
+            OSError,
+            sqlite3.DatabaseError,
+            json.JSONDecodeError,
+            UnicodeError,
+            ValueError,
+        ):
             return False
         finally:
             if connection is not None:
@@ -326,15 +438,19 @@ class PrimitiveStore:
             and metadata.get("project_id") == self.project_id
             and isinstance(metadata.get("replica_id"), str)
             and bool(IDENTIFIER.fullmatch(metadata["replica_id"]))
-            and metadata.get("legacy_writer") == "disabled-by-runtime-v2-cutover"
+            and metadata.get(CUTOVER_META_KEY) == CUTOVER_META_VALUE
             and set(metadata) == _CUTOVER_META_KEYS
+            and metadata.get(CUTOVER_RECEIPT_KEY) == receipt_raw
             and entities == [expected_entity]
-            and record_count == receipt["record_revisions"]
-            and edge_count == receipt["edge_count"]
-            and retry_count == record_count
-            and authority_count == record_count
-            and foreign_records == 0
-            and foreign_edges == 0
+            and receipt["legacy_database_bytes"] == legacy_bytes
+            and receipt["legacy_database_digest"] == legacy_digest
+            and receipt["target_evidence"] == expected_target
+            and receipt["target_evidence"] == actual_target
+            and heads_cover_cutover
+            and record_count >= receipt["record_revisions"]
+            and edge_count >= receipt["edge_count"]
+            and retry_count >= receipt["record_revisions"]
+            and authority_count >= receipt["record_revisions"]
         )
 
     def initialize(self) -> None:

@@ -256,7 +256,9 @@ omissions, not silently skipped. An incomplete session directory or a session wh
 project path no longer resolves also blocks; a resolvable different project is safely
 excluded. Apply holds the project/state/session locks through the final manifest publication.
 Recovery verifies every published record and edge prefix against that plan, including each
-retry receipt's exact canonical result, authority, legacy metadata, and stored timestamp.
+retry receipt's exact canonical result, authority, legacy metadata, and the revision timestamp
+independently pinned from the legacy source's `created_at`; changing the record and retry copy
+together still fails recovery.
 It resumes the complete logical target and rechecks replica/session pins immediately before
 the manifest pointer. The shared session lock covers cooperative session creation and update;
 direct hostile filesystem mutation remains outside the trusted-local-host boundary.
@@ -271,8 +273,11 @@ cutover, a separately validated marker in the complete v2 database keeps the leg
 writer disabled even if the manifest is later missing, symlinked, unreadable, or invalid;
 the marker is published only after complete record/edge verification and accompanies an
 exact canonical receipt bound to the plan, project, replica, runtime entity, and migrated
-counts. An empty initialized schema or metadata-only marker is not accepted as cutover
-evidence, so pre-cutover v1 projects stay writable.
+counts. The receipt also pins the exact legacy database bytes and canonical digests/counts for
+records, heads, authority rows, retries, and edges. The legacy writer recomputes both the v1
+mapping and the v2 target before accepting that evidence. An empty initialized schema or a
+self-declared metadata/entity/receipt combination is not accepted as cutover evidence, so
+pre-cutover v1 projects stay writable.
 
 Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
 

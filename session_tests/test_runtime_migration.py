@@ -513,6 +513,61 @@ class RuntimeMigrationTests(unittest.TestCase):
                         session_root=session_root,
                     )
 
+    def test_paired_record_and_retry_timestamp_tampering_fails_closed(self) -> None:
+        for number, boundary in enumerate(
+            (
+                "after-mapped-edge:learning-1@1:supported-by:evidence-1",
+                "after-cutover-receipt",
+            )
+        ):
+            with self.subTest(boundary=boundary):
+                selected = self._make_project(f"timestamp-tamper-{number}")
+                session_root = self.root / f"timestamp-tamper-sessions-{number}"
+                preview = preview_runtime_migration(selected, session_root=session_root)
+
+                def interrupt(observed: str, expected: str = boundary) -> None:
+                    if observed == expected:
+                        raise OSError(f"injected {expected}")
+
+                with (
+                    patch(
+                        "astra_session.runtime_migration._publication_checkpoint",
+                        side_effect=interrupt,
+                    ),
+                    self.assertRaisesRegex(OSError, "injected"),
+                ):
+                    apply_runtime_migration(
+                        selected,
+                        preview["expected_digest"],
+                        session_root=session_root,
+                    )
+                runtime_path = selected / ".astra/state/runtime-v2.db"
+                with closing(sqlite3.connect(runtime_path)) as database, database:
+                    retry_key, result_json = database.execute(
+                        "SELECT retry_key, result_json FROM runtime_retries "
+                        "ORDER BY retry_key LIMIT 1"
+                    ).fetchone()
+                    result = json.loads(result_json)
+                    result["recorded_at"] = "2099-01-01T00:00:00+00:00"
+                    database.execute(
+                        "UPDATE runtime_records SET recorded_at=? WHERE id=? AND revision=?",
+                        (result["recorded_at"], result["id"], result["revision"]),
+                    )
+                    database.execute(
+                        "UPDATE runtime_retries SET result_json=? WHERE retry_key=?",
+                        (
+                            json.dumps(result, separators=(",", ":"), sort_keys=True),
+                            retry_key,
+                        ),
+                    )
+
+                with self.assertRaisesRegex(ValueError, "record|retry|target"):
+                    apply_runtime_migration(
+                        selected,
+                        preview["expected_digest"],
+                        session_root=session_root,
+                    )
+
     def test_replica_identity_is_directory_bound_pinned_and_rechecked_pre_manifest(
         self,
     ) -> None:
@@ -623,6 +678,28 @@ class RuntimeMigrationTests(unittest.TestCase):
                 )
                 manifest_path = selected / ".astra/project.json"
                 manifest = json.loads(manifest_path.read_text())
+                runtime_store = RuntimeStore(
+                    selected / ".astra/state/runtime-v2.db",
+                    manifest["project_id"],
+                    preview["replica_id"],
+                )
+                with runtime_store.transaction(write=True) as database:
+                    runtime_store.put_record_in_transaction(
+                        database,
+                        {
+                            "id": f"post-cutover-{number}",
+                            "runtime_id": preview["runtime_id"],
+                            "expected_revision": 0,
+                            "retry_key": f"post-cutover-{number}",
+                            "scope": "project-common",
+                            "semantic_class": "information",
+                            "provenance": [],
+                            "applicability": {},
+                            "uncertainty": [],
+                            "corrections": [],
+                            "body": {"kind": "post-cutover"},
+                        },
+                    )
                 manifest_path.unlink()
                 if replacement == "symlink":
                     target = self.root / f"foreign-manifest-{number}.json"
@@ -699,6 +776,84 @@ class RuntimeMigrationTests(unittest.TestCase):
         )
 
         self.assertEqual(saved["id"], "still-v1-with-forged-marker")
+
+    def test_forged_complete_empty_runtime_receipt_does_not_disable_v1(self) -> None:
+        manifest_path = self.project / ".astra/project.json"
+        manifest = json.loads(manifest_path.read_text())
+        replica = load_or_create_replica(self.project)
+        runtime_id = f"runtime:{replica.replica_id}"
+        created_at = "2026-09-22T00:00:00+00:00"
+        runtime_path = self.project / ".astra/state/runtime-v2.db"
+        RuntimeStore(
+            runtime_path,
+            manifest["project_id"],
+            replica.replica_id,
+            migration_owner=True,
+        ).initialize_empty_for_migration()
+        legacy_bytes = (self.project / ".astra/state/work.db").read_bytes()
+        empty_digest = hashlib.sha256(b"[]").hexdigest()
+        receipt = {
+            "schema": "astra-runtime-v2-cutover-receipt",
+            "status": "complete",
+            "plan_digest": "0" * 64,
+            "project_id": manifest["project_id"],
+            "replica_id": replica.replica_id,
+            "runtime_id": runtime_id,
+            "entity_created_at": created_at,
+            "record_revisions": 0,
+            "edge_count": 0,
+            "legacy_database_bytes": len(legacy_bytes),
+            "legacy_database_digest": hashlib.sha256(legacy_bytes).hexdigest(),
+            "target_evidence": {
+                surface: {"count": 0, "digest": empty_digest}
+                for surface in (
+                    "records",
+                    "heads",
+                    "authorities",
+                    "retries",
+                    "edges",
+                )
+            },
+        }
+        with closing(sqlite3.connect(runtime_path)) as database, database:
+            database.execute(
+                "INSERT INTO runtime_entities VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    runtime_id,
+                    manifest["project_id"],
+                    "project",
+                    '{"manifest":".astra/project.json"}',
+                    "active",
+                    created_at,
+                ),
+            )
+            database.executemany(
+                "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
+                (
+                    ("legacy_writer", "disabled-by-runtime-v2-cutover"),
+                    (
+                        "migration_receipt",
+                        json.dumps(receipt, separators=(",", ":"), sort_keys=True),
+                    ),
+                ),
+            )
+        manifest_path.unlink()
+        legacy_writer = PrimitiveStore(
+            self.project / ".astra/state/work.db", manifest["project_id"]
+        )
+
+        saved = legacy_writer.put(
+            {
+                "id": "still-v1-after-complete-forgery",
+                "kind": "work",
+                "expected_revision": 0,
+                "write_key": "still-v1-after-complete-forgery",
+                "body": {"outcome": "legacy", "acceptance": []},
+                "links": [],
+            }
+        )
+
+        self.assertEqual(saved["id"], "still-v1-after-complete-forgery")
 
     def test_primitive_store_refuses_v2_envelopes_before_cutover(self) -> None:
         v2_record = RuntimeV2ValidationTests().record()

@@ -23,6 +23,16 @@ from .project import (
     validate_method_document,
 )
 from .replica import load_replica
+from .runtime_cutover import (
+    CUTOVER_META_KEY,
+    CUTOVER_META_VALUE,
+    CUTOVER_RECEIPT_KEY,
+    CUTOVER_RECEIPT_SCHEMA,
+    load_legacy_rows,
+    mapped_record,
+    planned_edges,
+    target_evidence_from_plan,
+)
 from .runtime_records import validate_v2_record
 from .runtime_store import RuntimeStore
 from .store import (
@@ -40,12 +50,6 @@ _RUNTIME_DATABASE = ".astra/state/runtime-v2.db"
 _METHOD_VERSION = "3.0.0"
 _MAX_JOURNAL_BYTES = 20_000_000
 _MAX_SESSION_BYTES = 20_000_000
-_LEGACY_UNCERTAINTY = "Legacy status did not establish current truth or authority"
-_CUTOVER_META_KEY = "legacy_writer"
-_CUTOVER_META_VALUE = "disabled-by-runtime-v2-cutover"
-_CUTOVER_RECEIPT_KEY = "migration_receipt"
-_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
-
 _V2_WS05 = (
     "Record learning as classified, revisioned knowledge or experience with explicit "
     "provenance, applicability, uncertainty and corrections. Assess current evidence and "
@@ -122,42 +126,8 @@ def _legacy_rows(database: Path, project_id: str) -> list[dict[str, Any]]:
     PrimitiveStore(database, project_id).validate()
     uri = database.resolve().as_uri() + "?mode=ro"
     connection = sqlite3.connect(uri, uri=True)
-    connection.row_factory = sqlite3.Row
     try:
-        exact_records: dict[tuple[str, int], str] = {}
-        for write in connection.execute("SELECT result FROM writes ORDER BY rowid"):
-            try:
-                decoded = json.loads(write["result"])
-                key = (decoded["id"], decoded["revision"])
-            except (json.JSONDecodeError, KeyError, TypeError) as exc:
-                raise ValueError("Legacy write receipt is invalid") from exc
-            prior = exact_records.get(key)
-            if prior is not None and prior != write["result"]:
-                raise ValueError("Legacy write receipts disagree for one revision")
-            exact_records[key] = write["result"]
-        result: list[dict[str, Any]] = []
-        for row in connection.execute(
-            "SELECT id, revision, kind, body, links, created_at FROM records ORDER BY rowid"
-        ):
-            key = (row["id"], row["revision"])
-            record_json = exact_records.get(key)
-            if record_json is None:
-                raise ValueError("Legacy revision lacks its exact write receipt")
-            result.append(
-                {
-                    "id": row["id"],
-                    "revision": row["revision"],
-                    "kind": row["kind"],
-                    "body_json": row["body"],
-                    "body_digest": _digest_bytes(row["body"].encode("utf-8")),
-                    "links_json": row["links"],
-                    "links_digest": _digest_bytes(row["links"].encode("utf-8")),
-                    "record_json": record_json,
-                    "record_digest": _digest_bytes(record_json.encode("utf-8")),
-                    "created_at": row["created_at"],
-                }
-            )
-        return result
+        return load_legacy_rows(connection)
     finally:
         connection.close()
 
@@ -552,7 +522,7 @@ def _save_journal(path: Path, journal: dict[str, Any]) -> None:
 def _cutover_receipt(journal: dict[str, Any]) -> dict[str, Any]:
     manifest = json.loads(journal["files"][MANIFEST]["before"])
     return {
-        "schema": _CUTOVER_RECEIPT_SCHEMA,
+        "schema": CUTOVER_RECEIPT_SCHEMA,
         "status": "complete",
         "plan_digest": journal["expected_digest"],
         "project_id": journal["project_id"],
@@ -561,6 +531,11 @@ def _cutover_receipt(journal: dict[str, Any]) -> dict[str, Any]:
         "entity_created_at": manifest["created_at"],
         "record_revisions": len(journal["planned_records"]),
         "edge_count": len(journal["planned_edges"]),
+        "legacy_database_bytes": journal["source_versions"]["legacy_database_bytes"],
+        "legacy_database_digest": journal["source_versions"]["legacy_database_digest"],
+        "target_evidence": target_evidence_from_plan(
+            journal["planned_records"], journal["planned_edges"]
+        ),
     }
 
 
@@ -657,52 +632,11 @@ def _verify_journal(project: Path, journal: dict[str, Any], expected_digest: str
 
 
 def _mapped_record(row: dict[str, Any], runtime_id: str) -> dict[str, Any]:
-    body = json.loads(row["body_json"])
-    evidence = body.get("evidence", [])
-    provenance = (
-        list(dict.fromkeys(evidence))
-        if isinstance(evidence, list) and all(isinstance(item, str) for item in evidence)
-        else []
-    )
-    return {
-        "id": row["id"],
-        "runtime_id": runtime_id,
-        "expected_revision": row["revision"] - 1,
-        "retry_key": "migration:" + _digest({"id": row["id"], "revision": row["revision"]}),
-        "scope": "project-common",
-        "semantic_class": "knowledge" if row["kind"] == "learning" else "information",
-        "provenance": provenance,
-        "applicability": {},
-        "uncertainty": [_LEGACY_UNCERTAINTY],
-        "corrections": [],
-        "legacy": {
-            "schema": "v1",
-            "status": body.get("status"),
-            "body": body,
-            "source_body_bytes": row["body_json"],
-            "source_body_digest": row["body_digest"],
-            "source_record_bytes": row["record_json"],
-            "source_record_digest": row["record_digest"],
-        },
-        "body": {
-            "kind": row["kind"],
-            "source_record": f"{row['id']}@{row['revision']}",
-        },
-    }
+    return mapped_record(row, runtime_id)
 
 
 def _planned_edges(rows: list[dict[str, Any]], runtime_id: str) -> list[dict[str, Any]]:
-    return [
-        {
-            "runtime_id": runtime_id,
-            "source_ref": f"{row['id']}@{row['revision']}",
-            "target_ref": link["target"],
-            "kind": link["relation"],
-            "body": {"legacy_schema": "v1"},
-        }
-        for row in rows
-        for link in json.loads(row["links_json"])
-    ]
+    return planned_edges(rows, runtime_id)
 
 
 def _publish_file(project: Path, name: str, change: dict[str, Any]) -> None:
@@ -732,6 +666,7 @@ def _planned_record_projection(record: dict[str, Any]) -> dict[str, Any]:
         "corrections": value["corrections"],
         "legacy": value.get("legacy"),
         "body": value["body"],
+        "recorded_at": value.get("recorded_at"),
     }
 
 
@@ -748,12 +683,11 @@ def _stored_record_projection(row: sqlite3.Row) -> dict[str, Any]:
         "corrections": json.loads(row["corrections"]),
         "legacy": None if row["legacy"] is None else json.loads(row["legacy"]),
         "body": json.loads(row["body"]),
+        "recorded_at": row["recorded_at"],
     }
 
 
-def _expected_retry_result(
-    planned: dict[str, Any], stored: sqlite3.Row, authority: tuple[Any, ...]
-) -> str:
+def _expected_retry_result(planned: dict[str, Any], authority: tuple[Any, ...]) -> str:
     projected = _planned_record_projection(planned)
     result = {
         key: projected[key]
@@ -770,7 +704,7 @@ def _expected_retry_result(
             "body",
         )
     }
-    result["recorded_at"] = stored["recorded_at"]
+    result["recorded_at"] = projected["recorded_at"]
     for key, value in zip(
         ("agent_id", "invocation_id", "owner_ref"), authority[2:], strict=True
     ):
@@ -846,8 +780,8 @@ def _verify_runtime_prefix(
 
         expected_receipt = _canonical(receipt).decode("utf-8")
         cutover_published = (
-            metadata.get(_CUTOVER_META_KEY) == _CUTOVER_META_VALUE
-            and metadata.get(_CUTOVER_RECEIPT_KEY) == expected_receipt
+            metadata.get(CUTOVER_META_KEY) == CUTOVER_META_VALUE
+            and metadata.get(CUTOVER_RECEIPT_KEY) == expected_receipt
         )
         if cursor.get("cutover"):
             if not cutover_published:
@@ -856,8 +790,8 @@ def _verify_runtime_prefix(
             cursor.update(phase="cutover", cutover=True)
             changed = True
         elif (
-            metadata.get(_CUTOVER_META_KEY) is not None
-            or metadata.get(_CUTOVER_RECEIPT_KEY) is not None
+            metadata.get(CUTOVER_META_KEY) is not None
+            or metadata.get(CUTOVER_RECEIPT_KEY) is not None
         ):
             raise RevisionConflict("Published runtime cutover receipt is incomplete")
 
@@ -925,7 +859,6 @@ def _verify_runtime_prefix(
                 _digest(validate_v2_record(record)),
                 _expected_retry_result(
                     record,
-                    stored,
                     authority_by_record[(stored["id"], stored["revision"])],
                 ),
             )
@@ -1029,9 +962,9 @@ def _resume(project: Path, journal_path: Path, journal: dict[str, Any]) -> dict:
             db.executemany(
                 "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
                 (
-                    (_CUTOVER_META_KEY, _CUTOVER_META_VALUE),
+                    (CUTOVER_META_KEY, CUTOVER_META_VALUE),
                     (
-                        _CUTOVER_RECEIPT_KEY,
+                        CUTOVER_RECEIPT_KEY,
                         _canonical(_cutover_receipt(journal)).decode("utf-8"),
                     ),
                 ),
