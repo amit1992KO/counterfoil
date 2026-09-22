@@ -58,6 +58,7 @@ _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
 _MAX_PROJECTION_CANDIDATES = 10_000
+_MAX_PROJECTION_SOURCE_BYTES = 64_000_000
 _PROJECTION_SCHEMA_MIGRATION = "projection-search"
 _PROJECTION_SCHEMA_VERSION = "2"
 _COMPACT_RECEIPT_SCHEMA = "normalized-receipt-v2"
@@ -306,10 +307,9 @@ def _canonical_json(value: object, label: str) -> str:
     return encoded
 
 
-def _unbounded_digest(value: object, label: str) -> str:
-    """Hash bounded-count aggregate metadata without applying a single-row body cap."""
+def _unbounded_canonical_bytes(value: object, label: str) -> bytes:
     try:
-        encoded = json.dumps(
+        return json.dumps(
             value,
             allow_nan=False,
             ensure_ascii=False,
@@ -318,7 +318,11 @@ def _unbounded_digest(value: object, label: str) -> str:
         ).encode("utf-8")
     except (RecursionError, TypeError, ValueError, UnicodeError) as exc:
         raise ValueError(f"{label} must contain finite JSON values") from exc
-    return hashlib.sha256(encoded).hexdigest()
+
+
+def _unbounded_digest(value: object, label: str) -> str:
+    """Hash bounded-count aggregate metadata without applying a single-row body cap."""
+    return hashlib.sha256(_unbounded_canonical_bytes(value, label)).hexdigest()
 
 
 def _ordered_values_digest(values: Sequence[object], label: str) -> str:
@@ -1811,7 +1815,24 @@ class RuntimeReadView:
             "parent_runtime_id": entity["parent_runtime_id"],
             "structure_revision": structure_revision,
         }
-        rows = database.execute(
+        source_byte_count = 0
+
+        def account_source(value: object) -> None:
+            nonlocal source_byte_count
+            candidate_bytes = len(
+                _unbounded_canonical_bytes(value, "projection candidate source")
+            )
+            if source_byte_count + candidate_bytes > _MAX_PROJECTION_SOURCE_BYTES:
+                raise ValueError(
+                    "projection operation source-byte limit exceeded; "
+                    "this per-operation limit does not reduce project capacity"
+                )
+            source_byte_count += candidate_bytes
+
+        account_source(identity)
+        rows: list[sqlite3.Row] = []
+        records: list[dict[str, Any]] = []
+        for row in database.execute(
             "SELECT h.sequence AS page_sequence, r.*, a.agent_id, a.invocation_id, "
             "a.owner_ref FROM runtime_heads h INDEXED BY runtime_heads_by_runtime "
             "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
@@ -1822,10 +1843,13 @@ class RuntimeReadView:
                 *scope_parameters,
                 _MAX_PROJECTION_CANDIDATES + 1,
             ),
-        ).fetchall()
-        if len(rows) > _MAX_PROJECTION_CANDIDATES:
-            raise ValueError("Projection candidate work limit exceeded")
-        records = [self._record(row) for row in rows]
+        ):
+            if len(rows) == _MAX_PROJECTION_CANDIDATES:
+                raise ValueError("Projection candidate work limit exceeded")
+            record = self._record(row)
+            account_source(record)
+            rows.append(row)
+            records.append(record)
         parent_rows: Sequence[sqlite3.Row] = ()
         parent_records: list[dict[str, Any]] = []
         parent_runtime_id = entity["parent_runtime_id"]
@@ -1875,7 +1899,9 @@ class RuntimeReadView:
                 )
             )
             if parent_is_applicable:
-                raw_parent_rows = database.execute(
+                raw_parent_count = 0
+                applicable_rows: list[sqlite3.Row] = []
+                for row in database.execute(
                     "SELECT h.sequence AS page_sequence, r.*, a.agent_id, a.invocation_id, "
                     "a.owner_ref FROM runtime_heads h INDEXED BY runtime_heads_by_runtime "
                     "JOIN runtime_records r ON r.id=h.id AND r.revision=h.revision "
@@ -1887,27 +1913,39 @@ class RuntimeReadView:
                         *scope_parameters,
                         _MAX_PROJECTION_CANDIDATES + 1,
                     ),
-                ).fetchall()
-                if len(raw_parent_rows) > _MAX_PROJECTION_CANDIDATES:
-                    raise ValueError("Parent contract candidate work limit exceeded")
-                applicable_rows: list[sqlite3.Row] = []
-                for row in raw_parent_rows:
+                ):
+                    raw_parent_count += 1
+                    if raw_parent_count > _MAX_PROJECTION_CANDIDATES:
+                        raise ValueError("Parent contract candidate work limit exceeded")
                     record = self._record(row)
                     policy = record.get("applicability", {}).get("projection", {})
                     if policy.get("category") == "identity-contract":
+                        account_source(record)
                         applicable_rows.append(row)
                         parent_records.append(record)
                 parent_rows = tuple(applicable_rows)
-        messages = database.execute(
+        messages: list[sqlite3.Row] = []
+        for row in database.execute(
             "SELECT sequence, message_id, envelope_json, digest, state, updated_at "
             "FROM runtime_mailbox INDEXED BY runtime_mailbox_by_target_state "
             "WHERE target_runtime_id=? AND state IN ('pending', 'processing') "
             "ORDER BY sequence, message_id LIMIT ?",
             (self.address.runtime_id, _MAX_PROJECTION_CANDIDATES + 1),
-        ).fetchall()
-        if len(messages) > _MAX_PROJECTION_CANDIDATES:
-            raise ValueError("Unresolved message work limit exceeded")
-        contracts = database.execute(
+        ):
+            if len(messages) == _MAX_PROJECTION_CANDIDATES:
+                raise ValueError("Unresolved message work limit exceeded")
+            account_source(
+                {
+                    "sequence": row["sequence"],
+                    "message_id": row["message_id"],
+                    "envelope": _decode_body(row["envelope_json"], "message envelope"),
+                    "state": row["state"],
+                    "updated_at": row["updated_at"],
+                }
+            )
+            messages.append(row)
+        contracts: list[sqlite3.Row] = []
+        for row in database.execute(
             "SELECT c.rowid AS source_sequence, c.source_kind, c.source_id, c.revision, "
             "c.digest, c.content_text FROM runtime_projection_contract_heads h "
             "JOIN runtime_projection_contracts c ON c.runtime_id=h.runtime_id "
@@ -1915,7 +1953,9 @@ class RuntimeReadView:
             "AND c.revision=h.revision WHERE h.runtime_id=? "
             "ORDER BY c.source_kind, c.source_id",
             (self.address.runtime_id,),
-        ).fetchall()
+        ):
+            account_source(row["content_text"])
+            contracts.append(row)
 
         def fence_digest(items: object, label: str) -> str:
             return _unbounded_digest(items, label)
@@ -2018,6 +2058,7 @@ class RuntimeReadView:
         return {
             "identity": identity,
             "identity_digest": identity_digest,
+            "source_byte_count": source_byte_count,
             "records": tuple(records),
             "parent_records": tuple(parent_records),
             "messages": tuple(dict(row) for row in messages),

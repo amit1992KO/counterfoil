@@ -20,6 +20,9 @@ from .runtime_contracts import (
 )
 from .runtime_store import RuntimeReadView
 
+_MAX_PROJECTION_SKILLS = 10_000
+_MAX_PROJECTION_SKILL_BYTES = 8_000_000
+
 
 class ProjectionBlocked(ValueError):
     """A durable blocked receipt exists, but launch-required bytes do not fit."""
@@ -136,7 +139,15 @@ def _exact_omission_summary(candidates: list[dict[str, Any]]) -> dict[str, objec
         candidate["input"] for candidate in candidates if not candidate["input"].selected
     ]
     omission_rows = [item.as_dict() for item in omitted]
-    pending_uses = sorted({item.use_name for item in omitted if item.use_name is not None})
+    pending_uses = sorted(
+        {
+            item.use_name
+            for item in omitted
+            if item.boundary is RequirementBoundary.USE_REQUIRED
+            and item.reason_code == "omitted-use-required-overflow"
+            and item.use_name is not None
+        }
+    )
     return {
         "omission_count": len(omitted),
         "omission_digest": _digest(omission_rows),
@@ -331,10 +342,6 @@ class ProjectionBuilder:
             for boundary in RequirementBoundary
         }
         use_counts: dict[str, int] = {}
-        for candidate in candidates:
-            use_name = candidate["input"].use_name
-            if use_name is not None:
-                use_counts[use_name] = use_counts.get(use_name, 0) + 1
 
         def sizing_summary() -> dict[str, object]:
             return {
@@ -355,10 +362,6 @@ class ProjectionBuilder:
                 continue
             omission_count -= 1
             boundary_counts[current.boundary] -= 1
-            if current.use_name is not None:
-                use_counts[current.use_name] -= 1
-                if use_counts[current.use_name] == 0:
-                    del use_counts[current.use_name]
             selected_input: ProjectionInput = candidate["selected_input"]
             block = _encode_selected_block(candidate, selected_input)
             block_bytes = len(block.encode("utf-8"))
@@ -370,7 +373,10 @@ class ProjectionBuilder:
             if prospective_bytes > request.input_byte_budget:
                 omission_count += 1
                 boundary_counts[current.boundary] += 1
-                if current.use_name is not None:
+                if (
+                    current.boundary is RequirementBoundary.USE_REQUIRED
+                    and current.use_name is not None
+                ):
                     use_counts[current.use_name] = use_counts.get(current.use_name, 0) + 1
                 overflow = {
                     RequirementBoundary.LAUNCH_REQUIRED: "omitted-launch-required-overflow",
@@ -399,6 +405,8 @@ class ProjectionBuilder:
             or len(prompt.encode("utf-8")) > request.input_byte_budget
         )
         skills: dict[str, SkillEvidence] = {}
+        skill_sizes: dict[str, int] = {}
+        skill_byte_count = 2  # Exact canonical JSON array brackets.
         for candidate in candidates:
             if candidate["pin"].source_kind is not ProjectionSourceKind.RECORD:
                 continue
@@ -407,12 +415,31 @@ class ProjectionBuilder:
                 continue
             for skill_id in declared:
                 if isinstance(skill_id, str):
-                    skills[skill_id] = SkillEvidence(
+                    evidence = SkillEvidence(
                         skill_id,
                         declared=(
                             f"evidence:{candidate['pin'].source_id}@{candidate['pin'].revision}"
                         ),
                     )
+                    encoded_size = len(_canonical(evidence.as_dict()).encode("utf-8"))
+                    prior_size = skill_sizes.get(skill_id)
+                    if prior_size is None:
+                        if len(skills) == _MAX_PROJECTION_SKILLS:
+                            raise ValueError(
+                                "projection operation skill-count limit exceeded; "
+                                "this per-operation limit does not reduce project capacity"
+                            )
+                        next_byte_count = skill_byte_count + encoded_size + int(bool(skills))
+                    else:
+                        next_byte_count = skill_byte_count - prior_size + encoded_size
+                    if next_byte_count > _MAX_PROJECTION_SKILL_BYTES:
+                        raise ValueError(
+                            "projection operation skill-byte limit exceeded; "
+                            "this per-operation limit does not reduce project capacity"
+                        )
+                    skills[skill_id] = evidence
+                    skill_sizes[skill_id] = encoded_size
+                    skill_byte_count = next_byte_count
         built = view.persist_projection(
             request,
             prompt,

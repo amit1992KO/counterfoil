@@ -266,6 +266,82 @@ class ProjectionTests(ProjectionFixture):
         expected = [item.as_dict() for item in built.receipt.inputs if not item.selected]
         self.assertEqual(paged, expected)
 
+    def test_projection_source_bytes_enforce_exact_per_operation_boundary(self) -> None:
+        self.put(self.record("bounded-source", value="source" * 100))
+        snapshot = self.view.capture_projection_snapshot()
+        exact = snapshot["source_byte_count"]
+
+        with patch.object(runtime_store_module, "_MAX_PROJECTION_SOURCE_BYTES", exact):
+            built = ProjectionBuilder().build(self.view, self.request())
+        with (
+            patch.object(
+                runtime_store_module,
+                "_MAX_PROJECTION_SOURCE_BYTES",
+                exact - 1,
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "projection operation source-byte limit.*project capacity",
+            ),
+        ):
+            ProjectionBuilder().build(self.view, self.request())
+
+        self.assertEqual(self.view.get_projection(built.receipt.projection_id), built)
+        with self.store.transaction() as database:
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM runtime_projections").fetchone()[0],
+                1,
+            )
+
+    def test_projection_skills_enforce_exact_count_and_byte_boundaries(self) -> None:
+        record = self.record("bounded-skills")
+        record["applicability"]["declared_skills"] = [  # type: ignore[index]
+            "skill-one",
+            "skill-two",
+            "skill-three",
+        ]
+        self.put(record)
+        baseline = ProjectionBuilder().build(self.view, self.request())
+        exact_bytes = len(
+            json.dumps(
+                [item.as_dict() for item in baseline.receipt.skill_evidence],
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        )
+
+        with (
+            patch.object(projection_module, "_MAX_PROJECTION_SKILLS", 3),
+            patch.object(
+                projection_module,
+                "_MAX_PROJECTION_SKILL_BYTES",
+                exact_bytes,
+            ),
+        ):
+            self.assertEqual(ProjectionBuilder().build(self.view, self.request()), baseline)
+        with (
+            patch.object(projection_module, "_MAX_PROJECTION_SKILLS", 2),
+            self.assertRaisesRegex(
+                ValueError,
+                "projection operation skill-count limit.*project capacity",
+            ),
+        ):
+            ProjectionBuilder().build(self.view, self.request())
+        with (
+            patch.object(
+                projection_module,
+                "_MAX_PROJECTION_SKILL_BYTES",
+                exact_bytes - 1,
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "projection operation skill-byte limit.*project capacity",
+            ),
+        ):
+            ProjectionBuilder().build(self.view, self.request())
+
     def test_compact_receipt_rejects_missing_normalized_input_row(self) -> None:
         self.put(self.record("first"))
         self.put(self.record("second"))
@@ -679,7 +755,15 @@ class ProjectionTests(ProjectionFixture):
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
-        pending_uses = sorted({item.use_name for item in omitted if item.use_name is not None})
+        pending_uses = sorted(
+            {
+                item.use_name
+                for item in omitted
+                if item.boundary is RequirementBoundary.USE_REQUIRED
+                and item.reason_code == "omitted-use-required-overflow"
+                and item.use_name is not None
+            }
+        )
         expected_uses = json.dumps(
             pending_uses,
             ensure_ascii=False,
@@ -690,6 +774,52 @@ class ProjectionTests(ProjectionFixture):
         self.assertEqual(
             summary["pending_use_digest"], hashlib.sha256(expected_uses).hexdigest()
         )
+
+    def test_pending_use_summary_includes_only_applicable_overflow(self) -> None:
+        selected = self.record(
+            "selected-use",
+            boundary=RequirementBoundary.USE_REQUIRED,
+            use_name="selected-use",
+            relevance=100,
+            value="small",
+        )
+        overflow = self.record(
+            "overflow-use",
+            boundary=RequirementBoundary.USE_REQUIRED,
+            use_name="overflow-use",
+            relevance=10,
+            value="x" * 20_000,
+        )
+        not_applicable = self.record(
+            "other-work-use",
+            boundary=RequirementBoundary.USE_REQUIRED,
+            use_name="other-work-use",
+            relevance=1,
+            value="x" * 20_000,
+        )
+        not_applicable["applicability"]["projection"]["work_refs"] = [  # type: ignore[index]
+            "work-two"
+        ]
+        self.put(selected)
+        self.put(overflow)
+        self.put(not_applicable)
+
+        built = ProjectionBuilder().build(self.view, self.request(5_000))
+        summary = json.loads(
+            next(
+                line.removeprefix("omissions=")
+                for line in built.prompt.splitlines()
+                if line.startswith("omissions=")
+            )
+        )
+        reasons = {item.pin.source_id: item.reason_code for item in built.receipt.inputs}
+
+        self.assertEqual(reasons["selected-use"], "selected-priority")
+        self.assertEqual(reasons["overflow-use"], "omitted-use-required-overflow")
+        self.assertEqual(reasons["other-work-use"], "omitted-not-applicable")
+        self.assertEqual(summary["pending_use_count"], 1)
+        expected = json.dumps(["overflow-use"], separators=(",", ":"), sort_keys=True).encode()
+        self.assertEqual(summary["pending_use_digest"], hashlib.sha256(expected).hexdigest())
 
     def test_migrated_launch_uses_persisted_projection_and_legacy_prompt_is_unchanged(
         self,
