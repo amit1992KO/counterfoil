@@ -26,6 +26,30 @@ def _reference(value: object, label: str) -> str:
     return value
 
 
+def _change(value: Mapping[str, object]) -> dict[str, object]:
+    if not isinstance(value, Mapping):
+        raise ValueError("Owner edit change must be a JSON object")
+    try:
+        encoded = json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        decoded = json.loads(encoded)
+    except (RecursionError, TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError("Owner edit change must contain finite JSON values") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("Owner edit change must be a JSON object")
+    return decoded
+
+
+def supports_atomic_parent_fence(owner: OwnerAdapter) -> bool:
+    """Only the same-store local owner can share Astra's structural transaction."""
+    return isinstance(owner, LocalOwnerAdapter)
+
+
 @dataclass(frozen=True)
 class OwnerCreateRequest:
     entity_id: str
@@ -109,7 +133,13 @@ class ExternalOwnerAdapter:
         change: Mapping[str, object],
         retry_key: str,
     ) -> str:
-        return self.edit(entity_id, expected_version, change, retry_key)
+        result = self.edit(
+            _identifier(entity_id, "entity_id"),
+            _reference(expected_version, "expected owner version"),
+            _change(change),
+            _identifier(retry_key, "retry_key"),
+        )
+        return _reference(result, "owner edit result")
 
 
 @dataclass(frozen=True)
@@ -143,6 +173,10 @@ class ReadOnlyOwnerAdapter:
         change: Mapping[str, object],
         retry_key: str,
     ) -> str:
+        _identifier(entity_id, "entity_id")
+        _reference(expected_version, "expected owner version")
+        _change(change)
+        _identifier(retry_key, "retry_key")
         raise ValueError("External owner discovery does not grant mutation authority")
 
 
@@ -242,6 +276,10 @@ class LocalOwnerAdapter:
         change: Mapping[str, object],
         retry_key: str,
     ) -> str:
+        _identifier(entity_id, "entity_id")
+        _reference(expected_version, "expected owner version")
+        _change(change)
+        _identifier(retry_key, "retry_key")
         return "unsupported"
 
 
@@ -252,4 +290,5 @@ __all__ = [
     "OwnerCreateRequest",
     "OwnerRecord",
     "ReadOnlyOwnerAdapter",
+    "supports_atomic_parent_fence",
 ]

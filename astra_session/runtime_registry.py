@@ -159,6 +159,11 @@ class RuntimeRegistry:
         with self.store.transaction() as database:
             return self._revision_in_transaction(database)
 
+    def structural_revision_in_transaction(self, database: sqlite3.Connection) -> int:
+        """Resolve the structural fence inside a caller-owned store transaction."""
+        self.store._require_transaction_identity(database)
+        return self._revision_in_transaction(database)
+
     def _decode_entity(self, row: sqlite3.Row, structural_revision: int) -> RuntimeEntity:
         try:
             owner = json.loads(row["owner_json"])
@@ -709,6 +714,17 @@ class RuntimeRegistry:
         with self.store.transaction() as database:
             row = self._require_terminal_runtime(database, runtime_id, "runtime")
             return self._decode_entity(row, self._revision_in_transaction(database))
+
+    def require_registered_in_transaction(
+        self,
+        database: sqlite3.Connection,
+        runtime_id: str,
+    ) -> RuntimeEntity:
+        """Resolve one terminal runtime under the caller's current structural lock."""
+        self.store._require_transaction_identity(database)
+        runtime_id = _identifier(runtime_id, "runtime_id")
+        row = self._require_terminal_runtime(database, runtime_id, "runtime")
+        return self._decode_entity(row, self._revision_in_transaction(database))
 
     def _validate_owner_record(
         self, request: OwnerCreateRequest, owner_record: OwnerRecord

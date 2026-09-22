@@ -77,6 +77,16 @@ _SCHEMA = (
     "CREATE TABLE runtime_messages("
     "sequence INTEGER PRIMARY KEY AUTOINCREMENT, runtime_id TEXT NOT NULL, "
     "message_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL, recorded_at TEXT NOT NULL)",
+    "CREATE TABLE runtime_mailbox("
+    "sequence INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, "
+    "retry_key TEXT NOT NULL UNIQUE, target_runtime_id TEXT NOT NULL, "
+    "envelope_json TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, "
+    "attempt_count INTEGER NOT NULL DEFAULT 0, lease_owner TEXT, lease_expires_at REAL, "
+    "result_json TEXT, refusal_reason TEXT, import_handoff_ref TEXT, "
+    "awaiting_external INTEGER NOT NULL DEFAULT 0, external_owner_ref TEXT, "
+    "expected_owner_version TEXT, resulting_owner_version TEXT, "
+    "created_at TEXT NOT NULL, delivered_at TEXT, acknowledged_at TEXT, "
+    "resolved_at TEXT, failed_at TEXT, updated_at TEXT NOT NULL)",
     "CREATE INDEX runtime_heads_by_runtime ON runtime_heads(runtime_id, sequence, id)",
     "CREATE INDEX runtime_heads_by_scope ON runtime_heads(runtime_id, scope, sequence, id)",
     "CREATE INDEX runtime_history_by_record ON runtime_records(id, sequence)",
@@ -84,6 +94,10 @@ _SCHEMA = (
     "CREATE INDEX runtime_edges_by_runtime ON runtime_edges(runtime_id, sequence)",
     "CREATE INDEX runtime_edges_by_kind ON runtime_edges(runtime_id, kind, sequence)",
     "CREATE INDEX runtime_messages_by_runtime ON runtime_messages(runtime_id, sequence)",
+    "CREATE INDEX runtime_mailbox_by_target_state "
+    "ON runtime_mailbox(target_runtime_id, state, sequence)",
+    "CREATE INDEX runtime_mailbox_by_state_lease "
+    "ON runtime_mailbox(state, lease_expires_at, sequence)",
     "CREATE INDEX runtime_invocations_by_runtime "
     "ON runtime_invocations(runtime_id, invocation_id)",
 )
