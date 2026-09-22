@@ -77,6 +77,14 @@ _RUNTIME_V2_INDEXES = frozenset(
         "runtime_invocations_by_runtime",
     }
 )
+_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
+_CUTOVER_META_KEYS = {
+    "schema",
+    "project_id",
+    "replica_id",
+    "legacy_writer",
+    "migration_receipt",
+}
 
 
 def validate_record(record: dict) -> None:
@@ -230,7 +238,85 @@ class PrimitiveStore:
                 return False
             if not all(("index", name) in objects for name in _RUNTIME_V2_INDEXES):
                 return False
-        except (OSError, sqlite3.DatabaseError):
+            receipt_raw = metadata.get("migration_receipt")
+            if not isinstance(receipt_raw, str):
+                return False
+            receipt = json.loads(receipt_raw)
+            receipt_fields = {
+                "schema",
+                "status",
+                "plan_digest",
+                "project_id",
+                "replica_id",
+                "runtime_id",
+                "entity_created_at",
+                "record_revisions",
+                "edge_count",
+            }
+            if (
+                not isinstance(receipt, dict)
+                or set(receipt) != receipt_fields
+                or json.dumps(
+                    receipt,
+                    allow_nan=False,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                )
+                != receipt_raw
+                or receipt.get("schema") != _CUTOVER_RECEIPT_SCHEMA
+                or receipt.get("status") != "complete"
+                or receipt.get("project_id") != self.project_id
+                or receipt.get("replica_id") != metadata.get("replica_id")
+                or receipt.get("runtime_id") != f"runtime:{metadata.get('replica_id')}"
+                or not isinstance(receipt.get("entity_created_at"), str)
+                or not receipt["entity_created_at"]
+                or type(receipt.get("record_revisions")) is not int
+                or receipt["record_revisions"] < 0
+                or type(receipt.get("edge_count")) is not int
+                or receipt["edge_count"] < 0
+                or not isinstance(receipt.get("plan_digest"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt["plan_digest"])
+            ):
+                return False
+            entities = [
+                tuple(row)
+                for row in connection.execute(
+                    "SELECT runtime_id, entity_id, kind, owner_json, state, created_at "
+                    "FROM runtime_entities ORDER BY runtime_id"
+                )
+            ]
+            expected_entity = (
+                receipt["runtime_id"],
+                self.project_id,
+                "project",
+                json.dumps(
+                    {"manifest": ".astra/project.json"},
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                "active",
+                receipt["entity_created_at"],
+            )
+            record_count = connection.execute(
+                "SELECT COUNT(*) FROM runtime_records"
+            ).fetchone()[0]
+            edge_count = connection.execute("SELECT COUNT(*) FROM runtime_edges").fetchone()[0]
+            retry_count = connection.execute("SELECT COUNT(*) FROM runtime_retries").fetchone()[
+                0
+            ]
+            authority_count = connection.execute(
+                "SELECT COUNT(*) FROM runtime_record_authority"
+            ).fetchone()[0]
+            foreign_records = connection.execute(
+                "SELECT COUNT(*) FROM runtime_records WHERE runtime_id != ?",
+                (receipt["runtime_id"],),
+            ).fetchone()[0]
+            foreign_edges = connection.execute(
+                "SELECT COUNT(*) FROM runtime_edges WHERE runtime_id != ?",
+                (receipt["runtime_id"],),
+            ).fetchone()[0]
+        except (OSError, sqlite3.DatabaseError, json.JSONDecodeError, UnicodeError):
             return False
         finally:
             if connection is not None:
@@ -241,7 +327,14 @@ class PrimitiveStore:
             and isinstance(metadata.get("replica_id"), str)
             and bool(IDENTIFIER.fullmatch(metadata["replica_id"]))
             and metadata.get("legacy_writer") == "disabled-by-runtime-v2-cutover"
-            and set(metadata) == {"schema", "project_id", "replica_id", "legacy_writer"}
+            and set(metadata) == _CUTOVER_META_KEYS
+            and entities == [expected_entity]
+            and record_count == receipt["record_revisions"]
+            and edge_count == receipt["edge_count"]
+            and retry_count == record_count
+            and authority_count == record_count
+            and foreign_records == 0
+            and foreign_edges == 0
         )
 
     def initialize(self) -> None:

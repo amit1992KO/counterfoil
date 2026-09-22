@@ -43,6 +43,8 @@ _MAX_SESSION_BYTES = 20_000_000
 _LEGACY_UNCERTAINTY = "Legacy status did not establish current truth or authority"
 _CUTOVER_META_KEY = "legacy_writer"
 _CUTOVER_META_VALUE = "disabled-by-runtime-v2-cutover"
+_CUTOVER_RECEIPT_KEY = "migration_receipt"
+_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
 
 _V2_WS05 = (
     "Record learning as classified, revisioned knowledge or experience with explicit "
@@ -231,6 +233,9 @@ def _session_inventory(
             omissions.append({"surface": "saved-session", "path": relative, "reason": "unsafe"})
             continue
         if not path.exists() and not path.is_symlink():
+            omissions.append(
+                {"surface": "saved-session", "path": relative, "reason": "incomplete"}
+            )
             continue
         if path.is_symlink() or not path.is_file():
             omissions.append({"surface": "saved-session", "path": relative, "reason": "unsafe"})
@@ -260,6 +265,22 @@ def _session_inventory(
         try:
             saved_project = Path(value["project"]).expanduser().resolve(strict=True)
         except (OSError, ValueError):
+            omissions.append(
+                {
+                    "surface": "saved-session",
+                    "path": relative,
+                    "reason": "unresolved-project",
+                }
+            )
+            continue
+        if not saved_project.is_dir():
+            omissions.append(
+                {
+                    "surface": "saved-session",
+                    "path": relative,
+                    "reason": "unresolved-project",
+                }
+            )
             continue
         if saved_project != project:
             continue
@@ -418,8 +439,8 @@ def _preview(project: Path, session_root: Path | None = None) -> dict[str, Any]:
     omissions.extend(session_omissions)
     if session_omissions:
         conflicts.append(
-            "Malformed, unreadable, or unsafe saved session files require explicit recovery "
-            "before cutover"
+            "Incomplete, malformed, unreadable, unsafe, or unresolved saved session files "
+            "require explicit recovery before cutover"
         )
     runtime_id = f"runtime:{replica_id}" if replica_id is not None else None
     planned_records = (
@@ -481,6 +502,7 @@ def _preview(project: Path, session_root: Path | None = None) -> dict[str, Any]:
                 f"edge:{edge['source_ref']}:{edge['kind']}:{edge['target_ref']}"
                 for edge in planned_edges
             ],
+            "cutover-receipt",
             manifest["method_file"],
             manifest["guide_file"],
             MANIFEST,
@@ -508,6 +530,7 @@ def _journal_from_preview(preview: dict[str, Any]) -> dict[str, Any]:
             "database": False,
             "record_index": 0,
             "edge_index": 0,
+            "cutover": False,
             "method": False,
             "guide": False,
             "manifest": False,
@@ -524,6 +547,21 @@ def _save_journal(path: Path, journal: dict[str, Any]) -> None:
         raise ValueError("Runtime migration journal exceeds the 20 MB bound")
     atomic_json(path, journal)
     _sync_directory(path.parent)
+
+
+def _cutover_receipt(journal: dict[str, Any]) -> dict[str, Any]:
+    manifest = json.loads(journal["files"][MANIFEST]["before"])
+    return {
+        "schema": _CUTOVER_RECEIPT_SCHEMA,
+        "status": "complete",
+        "plan_digest": journal["expected_digest"],
+        "project_id": journal["project_id"],
+        "replica_id": journal["replica_id"],
+        "runtime_id": journal["runtime_id"],
+        "entity_created_at": manifest["created_at"],
+        "record_revisions": len(journal["planned_records"]),
+        "edge_count": len(journal["planned_edges"]),
+    }
 
 
 def _verify_replica(project: Path, journal: dict[str, Any]) -> None:
@@ -607,7 +645,8 @@ def _verify_journal(project: Path, journal: dict[str, Any], expected_digest: str
     sessions, omissions = _session_inventory(project, Path(session_root))
     if omissions:
         raise RevisionConflict(
-            "Saved-session files became malformed, unreadable, or unsafe; preserve the journal"
+            "Saved-session files became incomplete, malformed, unreadable, unsafe, or "
+            "unresolved; preserve the journal"
         )
     if sessions != journal.get("sessions") or session_root_generation(
         Path(session_root)
@@ -712,6 +751,36 @@ def _stored_record_projection(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _expected_retry_result(
+    planned: dict[str, Any], stored: sqlite3.Row, authority: tuple[Any, ...]
+) -> str:
+    projected = _planned_record_projection(planned)
+    result = {
+        key: projected[key]
+        for key in (
+            "id",
+            "revision",
+            "runtime_id",
+            "scope",
+            "semantic_class",
+            "provenance",
+            "applicability",
+            "uncertainty",
+            "corrections",
+            "body",
+        )
+    }
+    result["recorded_at"] = stored["recorded_at"]
+    for key, value in zip(
+        ("agent_id", "invocation_id", "owner_ref"), authority[2:], strict=True
+    ):
+        if value is not None:
+            result[key] = value
+    if projected["legacy"] is not None:
+        result["legacy"] = projected["legacy"]
+    return _canonical(result).decode("utf-8")
+
+
 def _verify_runtime_prefix(
     store: RuntimeStore,
     journal_path: Path,
@@ -752,31 +821,49 @@ def _verify_runtime_prefix(
     with store.transaction() as db:
         metadata = dict(db.execute("SELECT key, value FROM runtime_meta"))
         entity_rows = db.execute(
-            "SELECT runtime_id, entity_id, kind, owner_json, state FROM runtime_entities "
+            "SELECT runtime_id, entity_id, kind, owner_json, state, created_at "
+            "FROM runtime_entities "
             "ORDER BY runtime_id"
         ).fetchall()
+        receipt = _cutover_receipt(journal)
         expected_entity = (
             journal["runtime_id"],
             journal["project_id"],
             "project",
             _canonical({"manifest": MANIFEST}).decode("utf-8"),
             "active",
+            receipt["entity_created_at"],
         )
-        database_published = metadata.get(_CUTOVER_META_KEY) == _CUTOVER_META_VALUE and [
-            tuple(row) for row in entity_rows
-        ] == [expected_entity]
+        database_published = [tuple(row) for row in entity_rows] == [expected_entity]
         if cursor.get("database"):
             if not database_published:
                 raise RevisionConflict("Published runtime database identity changed")
         elif database_published:
             cursor.update(phase="database", database=True)
             changed = True
-        elif entity_rows or metadata.get(_CUTOVER_META_KEY) is not None:
+        elif entity_rows:
             raise RevisionConflict("Published runtime database identity is incomplete")
+
+        expected_receipt = _canonical(receipt).decode("utf-8")
+        cutover_published = (
+            metadata.get(_CUTOVER_META_KEY) == _CUTOVER_META_VALUE
+            and metadata.get(_CUTOVER_RECEIPT_KEY) == expected_receipt
+        )
+        if cursor.get("cutover"):
+            if not cutover_published:
+                raise RevisionConflict("Published runtime cutover receipt changed")
+        elif cutover_published:
+            cursor.update(phase="cutover", cutover=True)
+            changed = True
+        elif (
+            metadata.get(_CUTOVER_META_KEY) is not None
+            or metadata.get(_CUTOVER_RECEIPT_KEY) is not None
+        ):
+            raise RevisionConflict("Published runtime cutover receipt is incomplete")
 
         stored_rows = db.execute(
             "SELECT id, revision, runtime_id, scope, semantic_class, provenance, "
-            "applicability, uncertainty, corrections, legacy, body, sequence "
+            "applicability, uncertainty, corrections, legacy, body, sequence, recorded_at "
             "FROM runtime_records ORDER BY sequence"
         ).fetchall()
         actual_records = [_stored_record_projection(row) for row in stored_rows]
@@ -825,17 +912,26 @@ def _verify_runtime_prefix(
         ]
         if heads != [expected_heads[key] for key in sorted(expected_heads)]:
             raise RevisionConflict("Published runtime heads changed")
-        retries = [
+        retry_rows = [
             tuple(row)
             for row in db.execute(
-                "SELECT retry_key, digest FROM runtime_retries ORDER BY retry_key"
+                "SELECT retry_key, digest, result_json FROM runtime_retries ORDER BY retry_key"
             )
         ]
+        authority_by_record = {(row[0], row[1]): row for row in authority}
         expected_retries = sorted(
-            (record["retry_key"], _digest(validate_v2_record(record)))
-            for record in planned_records[:record_index]
+            (
+                record["retry_key"],
+                _digest(validate_v2_record(record)),
+                _expected_retry_result(
+                    record,
+                    stored,
+                    authority_by_record[(stored["id"], stored["revision"])],
+                ),
+            )
+            for record, stored in zip(planned_records[:record_index], stored_rows, strict=True)
         )
-        if retries != expected_retries:
+        if retry_rows != expected_retries:
             raise RevisionConflict("Published runtime retry receipts changed")
 
         edge_rows = db.execute(
@@ -898,12 +994,8 @@ def _resume(project: Path, journal_path: Path, journal: dict[str, Any]) -> dict:
                     "project",
                     _canonical({"manifest": MANIFEST}).decode("utf-8"),
                     "active",
-                    now(),
+                    manifest["created_at"],
                 ),
-            )
-            db.execute(
-                "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
-                (_CUTOVER_META_KEY, _CUTOVER_META_VALUE),
             )
         journal["cursor"].update(phase="database", database=True)
         _save_journal(journal_path, journal)
@@ -931,6 +1023,23 @@ def _resume(project: Path, journal_path: Path, journal: dict[str, Any]) -> dict:
             f"after-mapped-edge:{edge['source_ref']}:{edge['kind']}:{edge['target_ref']}"
         )
 
+    _verify_runtime_prefix(store, journal_path, journal, require_complete=True)
+    if not journal["cursor"].get("cutover"):
+        with store.transaction(write=True) as db:
+            db.executemany(
+                "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
+                (
+                    (_CUTOVER_META_KEY, _CUTOVER_META_VALUE),
+                    (
+                        _CUTOVER_RECEIPT_KEY,
+                        _canonical(_cutover_receipt(journal)).decode("utf-8"),
+                    ),
+                ),
+            )
+        journal["cursor"].update(phase="cutover", cutover=True)
+        _save_journal(journal_path, journal)
+        _publication_checkpoint("after-cutover-receipt")
+
     method_name = manifest["method_file"]
     guide_name = manifest["guide_file"]
     if not journal["cursor"].get("method"):
@@ -946,6 +1055,8 @@ def _resume(project: Path, journal_path: Path, journal: dict[str, Any]) -> dict:
     if not journal["cursor"].get("manifest"):
         _verify_replica(project, journal)
         _verify_runtime_prefix(store, journal_path, journal, require_complete=True)
+        if not journal["cursor"].get("cutover"):
+            raise RevisionConflict("Runtime migration cutover receipt is incomplete")
         if not journal["cursor"].get("method") or not journal["cursor"].get("guide"):
             raise RevisionConflict("Runtime migration policy target is incomplete")
         _publish_file(project, MANIFEST, journal["files"][MANIFEST])

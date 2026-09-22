@@ -24,6 +24,7 @@ from astra_session.runtime_migration import (
     preview_runtime_migration,
 )
 from astra_session.runtime_records import validate_v2_record
+from astra_session.runtime_store import RuntimeStore
 from astra_session.store import Store
 
 
@@ -250,6 +251,7 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(len(preview["planned_records"]), 3)
         self.assertEqual(len(preview["planned_edges"]), 1)
         self.assertIn("edge:learning-1@1:supported-by:evidence-1", preview["publication_order"])
+        self.assertIn("cutover-receipt", preview["publication_order"])
         replica_raw = (self.project / ".astra/state/replica.json").read_bytes()
         self.assertEqual(preview["replica"]["bytes"], replica_raw.decode("utf-8"))
         self.assertEqual(preview["replica"]["size"], len(replica_raw))
@@ -298,6 +300,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                 "uncertainty, corrections, legacy FROM runtime_records "
                 "ORDER BY sequence"
             ).fetchall()
+            metadata = dict(db.execute("SELECT key, value FROM runtime_meta"))
         self.assertEqual(
             [(row[0], row[1]) for row in rows],
             [
@@ -322,6 +325,12 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[-1][4]), {})
         self.assertIn("did not establish", json.loads(rows[-1][5])[0])
         self.assertEqual(json.loads(rows[-1][6]), [])
+        receipt = json.loads(metadata["migration_receipt"])
+        self.assertEqual(receipt["status"], "complete")
+        self.assertEqual(receipt["plan_digest"], preview["expected_digest"])
+        self.assertEqual(receipt["runtime_id"], preview["runtime_id"])
+        self.assertEqual(receipt["record_revisions"], 3)
+        self.assertEqual(receipt["edge_count"], 1)
         self.assertEqual(self._source_digests(Path.cwd()), sources)
         upgrade = method_upgrade.preview_upgrade(self.project)
         self.assertFalse(upgrade["ready"])
@@ -349,6 +358,7 @@ class RuntimeMigrationTests(unittest.TestCase):
             "after-mapped-head:evidence-1@2",
             "after-mapped-head:learning-1@1",
             "after-mapped-edge:learning-1@1:supported-by:evidence-1",
+            "after-cutover-receipt",
             "after-method",
             "after-guide",
             "after-manifest",
@@ -409,6 +419,30 @@ class RuntimeMigrationTests(unittest.TestCase):
                     self.assertIn("sessions", journal)
                     self.assertIn("files", journal)
                     self.assertIn("cursor", journal)
+                    with closing(
+                        sqlite3.connect(selected / ".astra/state/runtime-v2.db")
+                    ) as runtime_db:
+                        runtime_metadata = dict(
+                            runtime_db.execute("SELECT key, value FROM runtime_meta")
+                        )
+                    if boundary in {
+                        "after-runtime-database",
+                        "after-mapped-head:evidence-1@1",
+                        "after-mapped-head:evidence-1@2",
+                        "after-mapped-head:learning-1@1",
+                        "after-mapped-edge:learning-1@1:supported-by:evidence-1",
+                    }:
+                        self.assertNotIn("legacy_writer", runtime_metadata)
+                        self.assertNotIn("migration_receipt", runtime_metadata)
+                    else:
+                        self.assertEqual(
+                            runtime_metadata["legacy_writer"],
+                            "disabled-by-runtime-v2-cutover",
+                        )
+                        self.assertEqual(
+                            json.loads(runtime_metadata["migration_receipt"])["status"],
+                            "complete",
+                        )
                     with self.assertRaisesRegex(ValueError, "migration"):
                         project.load_project(selected)
                     with self.assertRaisesRegex(ValueError, "migration"):
@@ -438,6 +472,12 @@ class RuntimeMigrationTests(unittest.TestCase):
                 (
                     "after-guide",
                     "DELETE FROM runtime_records WHERE id='evidence-1' AND revision=1",
+                ),
+                (
+                    "after-guide",
+                    "UPDATE runtime_retries SET result_json='{}' "
+                    "WHERE retry_key=(SELECT retry_key FROM runtime_retries ORDER BY retry_key "
+                    "LIMIT 1)",
                 ),
             )
         ):
@@ -625,26 +665,23 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         self.assertEqual(saved["id"], "still-v1")
 
-    def test_metadata_only_database_is_not_durable_cutover_evidence(self) -> None:
+    def test_empty_runtime_schema_and_marker_are_not_durable_cutover_evidence(self) -> None:
         manifest_path = self.project / ".astra/project.json"
         manifest = json.loads(manifest_path.read_text())
         replica = load_or_create_replica(self.project)
         runtime_path = self.project / ".astra/state/runtime-v2.db"
+        RuntimeStore(
+            runtime_path,
+            manifest["project_id"],
+            replica.replica_id,
+            migration_owner=True,
+        ).initialize_empty_for_migration()
         with closing(sqlite3.connect(runtime_path)) as database:
             with database:
                 database.execute(
-                    "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-                )
-                database.executemany(
                     "INSERT INTO runtime_meta(key, value) VALUES (?, ?)",
-                    (
-                        ("schema", "2"),
-                        ("project_id", manifest["project_id"]),
-                        ("replica_id", replica.replica_id),
-                        ("legacy_writer", "disabled-by-runtime-v2-cutover"),
-                    ),
+                    ("legacy_writer", "disabled-by-runtime-v2-cutover"),
                 )
-        runtime_path.chmod(0o600)
         manifest_path.unlink()
         legacy_writer = PrimitiveStore(
             self.project / ".astra/state/work.db", manifest["project_id"]
@@ -768,6 +805,64 @@ class RuntimeMigrationTests(unittest.TestCase):
                 "reason": "unreadable",
             },
             preview["omissions"],
+        )
+
+    def test_incomplete_and_stale_session_directories_are_blocking_omissions(self) -> None:
+        incomplete = self.state_root / "sessions/incomplete"
+        incomplete.mkdir(parents=True)
+        stale = self.state_root / "sessions/stale/session.json"
+        stale.parent.mkdir(parents=True)
+        stale.write_text(
+            json.dumps(
+                {
+                    "id": "stale",
+                    "project": str(self.root / "deleted-project"),
+                    "method_revision": 1,
+                }
+            )
+        )
+        not_a_project = self.root / "not-a-project"
+        not_a_project.write_text("not a directory")
+        invalid = self.state_root / "sessions/not-directory/session.json"
+        invalid.parent.mkdir(parents=True)
+        invalid.write_text(
+            json.dumps(
+                {
+                    "id": "not-directory",
+                    "project": str(not_a_project),
+                    "method_revision": 1,
+                }
+            )
+        )
+        unrelated_project = self.root / "unrelated-project"
+        unrelated_project.mkdir()
+        unrelated = self.state_root / "sessions/unrelated/session.json"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.write_text(
+            json.dumps(
+                {
+                    "id": "unrelated",
+                    "project": str(unrelated_project),
+                    "method_revision": 1,
+                }
+            )
+        )
+
+        preview = preview_runtime_migration(self.project)
+
+        self.assertFalse(preview["ready"])
+        session_omissions = {
+            (omission["path"], omission["reason"])
+            for omission in preview["omissions"]
+            if omission["surface"] == "saved-session"
+        }
+        self.assertEqual(
+            session_omissions,
+            {
+                ("sessions/incomplete/session.json", "incomplete"),
+                ("sessions/not-directory/session.json", "unresolved-project"),
+                ("sessions/stale/session.json", "unresolved-project"),
+            },
         )
 
     def test_session_mutation_waits_until_manifest_publication_finishes(self) -> None:

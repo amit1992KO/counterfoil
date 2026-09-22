@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import tempfile
@@ -38,6 +39,8 @@ _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
 _CUTOVER_META_KEY = "legacy_writer"
 _CUTOVER_META_VALUE = "disabled-by-runtime-v2-cutover"
+_CUTOVER_RECEIPT_KEY = "migration_receipt"
+_CUTOVER_RECEIPT_SCHEMA = "astra-runtime-v2-cutover-receipt"
 
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -177,6 +180,42 @@ def _decode_body(value: str, label: str = "stored JSON") -> Any:
         return json.loads(value)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{label} is invalid") from exc
+
+
+def _validate_cutover_receipt(value: object, project_id: str, replica_id: str) -> None:
+    if not isinstance(value, str):
+        raise ValueError("Runtime database cutover receipt is invalid")
+    receipt = _decode_body(value, "runtime cutover receipt")
+    expected_fields = {
+        "schema",
+        "status",
+        "plan_digest",
+        "project_id",
+        "replica_id",
+        "runtime_id",
+        "entity_created_at",
+        "record_revisions",
+        "edge_count",
+    }
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != expected_fields
+        or receipt.get("schema") != _CUTOVER_RECEIPT_SCHEMA
+        or receipt.get("status") != "complete"
+        or receipt.get("project_id") != project_id
+        or receipt.get("replica_id") != replica_id
+        or receipt.get("runtime_id") != f"runtime:{replica_id}"
+        or not isinstance(receipt.get("entity_created_at"), str)
+        or not receipt["entity_created_at"]
+        or type(receipt.get("record_revisions")) is not int
+        or receipt["record_revisions"] < 0
+        or type(receipt.get("edge_count")) is not int
+        or receipt["edge_count"] < 0
+        or not isinstance(receipt.get("plan_digest"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", receipt["plan_digest"])
+        or _canonical_json(receipt, "runtime cutover receipt") != value
+    ):
+        raise ValueError("Runtime database cutover receipt is invalid")
 
 
 def _database_identity(path: Path) -> tuple[int, int]:
@@ -348,8 +387,13 @@ class RuntimeStore:
             "replica_id": self.replica_id,
         }
         optional_cutover = metadata.pop(_CUTOVER_META_KEY, None)
-        if metadata != expected or optional_cutover not in {None, _CUTOVER_META_VALUE}:
+        optional_receipt = metadata.pop(_CUTOVER_RECEIPT_KEY, None)
+        if metadata != expected or (optional_cutover is None) != (optional_receipt is None):
             raise ValueError("Runtime database identity mismatch")
+        if optional_cutover is not None and optional_cutover != _CUTOVER_META_VALUE:
+            raise ValueError("Runtime database identity mismatch")
+        if optional_receipt is not None:
+            _validate_cutover_receipt(optional_receipt, self.project_id, self.replica_id)
 
     def save_invocation_in_transaction(
         self,
