@@ -1,5 +1,11 @@
 # Provider capability ownership
 
+Evergreen runtime identity, scoped projections, record/message continuity, invocation
+attribution and receipts are Astra-owned primitives. They do not replace provider-native
+sessions, history, streaming, approvals, authentication, tools, subagents, compaction,
+checkpoints or permissions. The default runtime path opens a local terminal for an operator to
+invoke an already authenticated subscription CLI; it does not run an API or provider process.
+
 This document is the deletion gate for provider integration work. Astra adapts
 provider-native behavior; it does not implement a second provider session, history,
 event stream, approval engine, authentication flow, tool runner, subagent manager,

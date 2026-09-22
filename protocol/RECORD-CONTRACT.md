@@ -1,7 +1,8 @@
 # Record exchange contract
 
-This is the separate reference-kernel contract shipped alongside application 0.3.1,
-not the installed application primitive schema. The default legacy mode and opt-in [claims-v1 contract](../docs/GROUNDING-INCREMENT.md), have distinct record shapes. The latter includes source, claim, assessment, criterion,
+This is the separate reference-kernel **legacy v1** contract shipped alongside the portable
+kernel, not the installed v2 runtime primitive schema. The default legacy mode and opt-in
+[claims-v1 contract](../docs/GROUNDING-INCREMENT.md), have distinct record shapes. The latter includes source, claim, assessment, criterion,
 check, adjudication and delivery. Work contracts are immutable;
 material dependencies cannot cross between legacy and claims-v1 work.
 
@@ -25,9 +26,9 @@ Each proposed body contains exactly these top-level fields:
 | `payload` | JSON object | Kind-specific content |
 
 Allowed roles are `raw_history`, `working_context`, `persistent_state`, `knowledge`,
-and `artifact`. Multiple roles are supported. The reference restricts the Knowledge
-role to learning records whose promotion metadata is present; the full conceptual
-model permits richer role composition than this subset implements.
+and `artifact`. Multiple roles are supported. **Legacy v1 only:** the reference restricts
+the Knowledge role to learning records whose promotion metadata is present; runtime-v2 uses
+classified primitives and has no generic promotion lifecycle.
 
 The host adds `revision` and `recorded_at`. A proposal does not control those fields.
 The host supplies `expected` (zero for creation), a persistent logical `key`, and
@@ -49,7 +50,7 @@ do not govern validity; material edges drive recovery and cannot form an identit
 | `artifact` | Text or content reference, acceptance information, historical completion as needed | The reference does not verify external file contents automatically |
 | `action` | `shape.operation`, `shape.target`, `shape.parameters`, material dependencies | Fully named simulated operation; real resource/precondition policies remain a host concern |
 | `frontier` | Cue, next inquiry, exploration limit and reconsideration conditions as needed | Provisional context remains visible in the derived agenda |
-| `learning` | Explicit `promoted`; when promoted, evidence, conditions, `validation_basis`, `authority`, `defeaters` | Candidate and reusable authority remain separate; evidence quality remains a judgment |
+| `learning` | **Legacy v1 only:** explicit `promoted`; when promoted, evidence, conditions, `validation_basis`, `authority`, `defeaters` | Historical candidate and reusable authority remain separate; v2 uses classified primitives |
 | `domain` | Domain contract content or versioned reference | Domain semantics are not automatically validated by the reference |
 | `authorization` | Generated only through trusted host `authorize()` | Exact action revision/shape/context, actor label, expiry; local caller authentication assumed |
 
@@ -58,10 +59,10 @@ do not govern validity; material edges drive recovery and cannot form an identit
 have explicit conditions. A report of inconclusiveness must describe the limit rather
 than assert the unresolved claim; the kernel cannot inspect prose for that distinction.
 
-Promoted learning can be `grounded` or `bounded`; `contested`, `deprecated`, and
-`superseded` preserve a history of promotion while blocking present use. A candidate has
-no Knowledge role and cannot gain authority from a `promoted` flag combined with an
-explicitly ungrounded status.
+In legacy v1, promoted learning can be `grounded` or `bounded`; `contested`, `deprecated`,
+and `superseded` preserve a history of promotion while blocking present use. A legacy
+candidate has no Knowledge role and cannot gain authority from a `promoted` flag combined
+with an explicitly ungrounded status. These fields are not runtime-v2 state.
 
 ## Use evaluation
 

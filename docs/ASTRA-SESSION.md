@@ -1,5 +1,10 @@
 # Astra 0.7.0 — one command, a method owned by each project
 
+The current Evergreen runtime operator contract is collected in
+[Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md). It defines one logical,
+lazy runtime per Evergreen entity over one replica-local store; the store and per-operation
+page limits do not cap project knowledge.
+
 For a visual tour of the current terminal screens, begin with the
 [illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
 
@@ -209,7 +214,8 @@ cards remain valid and are not rewritten to add navigation.
 Other existing local stores can be bound by project-relative paths in the manifest. Their
 write workflows stay authoritative. Astra does not introspect remote databases or migrate
 unknown schemas automatically. Each project retains its own method and learning; no central
-cross-project knowledge pool or automatic global learning promotion is created.
+cross-project knowledge pool or automatic global learning promotion is created; that phrase is
+legacy-v1 terminology, not a runtime-v2 lifecycle.
 
 Method files can travel with the repository. Private runtime records are local to the
 checkout and ignored by Git. SSH into the same checkout sees the same database; another
