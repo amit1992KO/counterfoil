@@ -54,7 +54,7 @@ class OwnerRecord:
 
 @runtime_checkable
 class OwnerAdapter(Protocol):
-    """An explicit owner API; discovery alone never satisfies this protocol."""
+    """Explicit owner API with retry-key-idempotent create commit semantics."""
 
     owner_ref: str
 
@@ -62,7 +62,9 @@ class OwnerAdapter(Protocol):
 
     def lookup_entity(self, entity_id: str) -> OwnerRecord | None: ...
 
-    def commit_create(self, request: OwnerCreateRequest) -> OwnerRecord: ...
+    def commit_create(self, request: OwnerCreateRequest) -> OwnerRecord:
+        """MUST be idempotent: one authoritative record for each request retry key."""
+        ...
 
     def request_edit(
         self,

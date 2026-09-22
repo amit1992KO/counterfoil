@@ -739,16 +739,23 @@ def load_runtime_registry(project: Path) -> RuntimeRegistry:
     expected_runtime_id = f"runtime:{replica.replica_id}"
     if contract["runtime_id"] != expected_runtime_id:
         raise ValueError("Runtime contract project identity is not canonical")
-    store = RuntimeStore(
-        safe_path(selected, contract["database"]),
-        manifest["project_id"],
-        replica.replica_id,
-    )
-    registry = RuntimeRegistry(store)
-    root = registry.project_runtime()
-    if root.address.runtime_id != expected_runtime_id:
-        raise ValueError("Runtime database project identity is not canonical")
-    return registry
+    state = safe_path(selected, ".astra/state")
+    with state_directory_lock(state):
+        legacy = PrimitiveStore(
+            safe_path(selected, contract["legacy_database"]), manifest["project_id"]
+        )
+        if not legacy.has_durable_v2_cutover():
+            raise ValueError("Runtime registry requires validated durable cutover evidence")
+        store = RuntimeStore(
+            safe_path(selected, contract["database"]),
+            manifest["project_id"],
+            replica.replica_id,
+        )
+        registry = RuntimeRegistry(store)
+        root = registry.project_runtime()
+        if root.address.runtime_id != expected_runtime_id:
+            raise ValueError("Runtime database project identity is not canonical")
+        return registry
 
 
 def _same_configuration(project: Path, manifest: dict, supplied: dict | None) -> None:

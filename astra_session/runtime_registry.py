@@ -6,6 +6,9 @@ import base64
 import hashlib
 import json
 import sqlite3
+import threading
+import time
+import uuid
 from dataclasses import dataclass
 
 from .owner_adapters import (
@@ -21,6 +24,7 @@ from .store import now
 
 _MAX_PAGE_SIZE = 1_000
 _DEFAULT_TRAVERSAL_BUDGET = 1_024
+_DEFAULT_REGISTRATION_LEASE_SECONDS = 30.0
 
 _REGISTRY_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS runtime_registry_state("
@@ -30,6 +34,10 @@ _REGISTRY_SCHEMA = (
     "runtime_id TEXT NOT NULL UNIQUE, parent_runtime_id TEXT NOT NULL, "
     "owner_ref TEXT NOT NULL, owner_identity TEXT, owner_version TEXT, "
     "state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS runtime_registration_claims("
+    "retry_key TEXT PRIMARY KEY, claimant_id TEXT NOT NULL, "
+    "generation INTEGER NOT NULL, lease_expires_at REAL NOT NULL, "
+    "updated_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS runtime_structure_by_parent "
     "ON runtime_structure(parent_runtime_id, child_runtime_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS runtime_one_project_entity "
@@ -80,6 +88,12 @@ class ChildrenPage:
     structural_revision: int
 
 
+@dataclass(frozen=True)
+class _RegistrationClaim:
+    claimant_id: str
+    generation: int
+
+
 def _encode_cursor(runtime_id: str) -> str:
     return base64.urlsafe_b64encode(runtime_id.encode("utf-8")).decode("ascii").rstrip("=")
 
@@ -107,13 +121,23 @@ class RuntimeRegistry:
         store: RuntimeStore,
         *,
         traversal_budget: int = _DEFAULT_TRAVERSAL_BUDGET,
+        registration_lease_seconds: float = _DEFAULT_REGISTRATION_LEASE_SECONDS,
     ) -> None:
         if not isinstance(store, RuntimeStore):
             raise ValueError("RuntimeRegistry requires a RuntimeStore")
         if type(traversal_budget) is not int or traversal_budget < 1:
             raise ValueError("traversal_budget must be a positive integer")
+        if (
+            type(registration_lease_seconds) not in {int, float}
+            or registration_lease_seconds <= 0
+        ):
+            raise ValueError("registration_lease_seconds must be positive")
         self.store = store
         self.traversal_budget = traversal_budget
+        self.registration_lease_seconds = float(registration_lease_seconds)
+        self._claimant_id = f"claim:{uuid.uuid4()}"
+        self._attempt_guard = threading.Lock()
+        self._active_external_retries: set[str] = set()
         with self.store.transaction(write=True) as database:
             for statement in _REGISTRY_SCHEMA:
                 database.execute(statement)
@@ -197,20 +221,45 @@ class RuntimeRegistry:
         with self.store.transaction() as database:
             return self._entity_by_clause(database, "entity_id", entity_id)
 
-    def _require_active_runtime(
-        self, database: sqlite3.Connection, runtime_id: str, label: str
+    def _require_terminal_runtime(
+        self,
+        database: sqlite3.Connection,
+        runtime_id: str,
+        label: str,
+        *,
+        allow_tombstoned: bool = False,
     ) -> sqlite3.Row:
+        subject = "Runtime" if label == "runtime" else f"{label.capitalize()} runtime"
+        unknown = "Unknown runtime" if label == "runtime" else f"Unknown {label} runtime"
         row = database.execute(
-            "SELECT e.runtime_id, e.kind, e.state, "
-            "COALESCE(s.tombstoned, 0) AS tombstoned, s.parent_runtime_id "
+            "SELECT e.*, s.parent_runtime_id, "
+            "COALESCE(s.tombstoned, 0) AS tombstoned, "
+            "r.state AS registration_state "
             "FROM runtime_entities AS e LEFT JOIN runtime_structure AS s "
-            "ON s.child_runtime_id=e.runtime_id WHERE e.runtime_id=?",
+            "ON s.child_runtime_id=e.runtime_id "
+            "LEFT JOIN runtime_registrations AS r ON r.runtime_id=e.runtime_id "
+            "WHERE e.runtime_id=?",
             (runtime_id,),
         ).fetchone()
         if row is None:
-            raise ValueError(f"Unknown {label} runtime")
-        if row["state"] == "tombstoned" or row["tombstoned"]:
-            raise ValueError(f"{label.capitalize()} runtime is tombstoned")
+            pending = database.execute(
+                "SELECT 1 FROM runtime_registrations WHERE runtime_id=?", (runtime_id,)
+            ).fetchone()
+            if pending is not None:
+                raise ValueError(f"{subject} registration is incomplete")
+            raise ValueError(unknown)
+        tombstoned = bool(row["tombstoned"] or row["state"] == "tombstoned")
+        if row["kind"] == "project":
+            if row["parent_runtime_id"] is not None or tombstoned:
+                raise ValueError("Canonical project runtime is missing or invalid")
+            return row
+        if (
+            row["registration_state"] != RegistrationState.RUNTIME_REGISTERED.value
+            or row["parent_runtime_id"] is None
+        ):
+            raise ValueError(f"{subject} registration is incomplete")
+        if tombstoned and not allow_tombstoned:
+            raise ValueError(f"{subject} is tombstoned")
         return row
 
     def _check_expected_revision(
@@ -249,7 +298,7 @@ class RuntimeRegistry:
             if current == child_runtime_id or current in seen:
                 raise ValueError("Structural cycle refused")
             seen.add(current)
-            row = self._require_active_runtime(database, current, "parent")
+            row = self._require_terminal_runtime(database, current, "parent")
             current = row["parent_runtime_id"]
 
     def register_entity(
@@ -269,27 +318,32 @@ class RuntimeRegistry:
         runtime_id = runtime_id_for(self.store.project_id, entity_id)
         request = OwnerCreateRequest(entity_id, runtime_id, owner_ref, retry_key)
         with self.store.transaction(write=True) as database:
-            database.execute(
-                "INSERT OR IGNORE INTO runtime_registrations "
-                "VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
-                (
-                    retry_key,
-                    entity_id,
-                    runtime_id,
-                    parent_runtime_id,
-                    owner_ref,
-                    RegistrationState.PREPARED.value,
-                    now(),
-                    now(),
-                ),
-            )
             row = database.execute(
                 "SELECT * FROM runtime_registrations "
                 "WHERE retry_key=? OR entity_id=? OR runtime_id=?",
                 (retry_key, entity_id, runtime_id),
             ).fetchone()
-            assert row is not None
-            self._validate_registration_request(row, request, parent_runtime_id)
+            if row is None:
+                self._require_terminal_runtime(database, parent_runtime_id, "parent")
+                timestamp = now()
+                database.execute(
+                    "INSERT INTO runtime_registrations "
+                    "VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
+                    (
+                        retry_key,
+                        entity_id,
+                        runtime_id,
+                        parent_runtime_id,
+                        owner_ref,
+                        RegistrationState.PREPARED.value,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            else:
+                self._validate_registration_request(row, request, parent_runtime_id)
+                if row["state"] != RegistrationState.RUNTIME_REGISTERED.value:
+                    self._require_terminal_runtime(database, parent_runtime_id, "parent")
         _registration_checkpoint("after-prepared")
         return self.reconcile_registration(retry_key, owner)
 
@@ -322,6 +376,125 @@ class RuntimeRegistry:
             raise ValueError("Registration retry key was used for different content")
         raise ValueError("Evergreen entity already has a different registration")
 
+    def _claim_external_reconciliation(
+        self, database: sqlite3.Connection, retry_key: str
+    ) -> tuple[sqlite3.Row, _RegistrationClaim | None]:
+        registration = database.execute(
+            "SELECT * FROM runtime_registrations WHERE retry_key=?", (retry_key,)
+        ).fetchone()
+        if registration is None:
+            raise ValueError("Unknown registration retry key")
+        if registration["state"] not in {
+            RegistrationState.PREPARED.value,
+            RegistrationState.OWNER_UNCERTAIN.value,
+        }:
+            return registration, None
+        self._require_terminal_runtime(database, registration["parent_runtime_id"], "parent")
+        observed_at = time.time()
+        claim = database.execute(
+            "SELECT * FROM runtime_registration_claims WHERE retry_key=?", (retry_key,)
+        ).fetchone()
+        if claim is None:
+            generation = 1
+            database.execute(
+                "INSERT INTO runtime_registration_claims VALUES (?, ?, ?, ?, ?)",
+                (
+                    retry_key,
+                    self._claimant_id,
+                    generation,
+                    observed_at + self.registration_lease_seconds,
+                    now(),
+                ),
+            )
+        elif claim["claimant_id"] == self._claimant_id:
+            generation = claim["generation"]
+            database.execute(
+                "UPDATE runtime_registration_claims "
+                "SET lease_expires_at=?, updated_at=? WHERE retry_key=?",
+                (observed_at + self.registration_lease_seconds, now(), retry_key),
+            )
+        elif claim["lease_expires_at"] <= observed_at:
+            generation = claim["generation"] + 1
+            changed = database.execute(
+                "UPDATE runtime_registration_claims "
+                "SET claimant_id=?, generation=?, lease_expires_at=?, updated_at=? "
+                "WHERE retry_key=? AND generation=? AND lease_expires_at=?",
+                (
+                    self._claimant_id,
+                    generation,
+                    observed_at + self.registration_lease_seconds,
+                    now(),
+                    retry_key,
+                    claim["generation"],
+                    claim["lease_expires_at"],
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("Registration reconciliation claim conflict")
+        else:
+            raise ValueError("Registration reconciliation is already claimed")
+        return registration, _RegistrationClaim(self._claimant_id, generation)
+
+    def _start_external_attempt(self, retry_key: str) -> None:
+        with self._attempt_guard:
+            if retry_key in self._active_external_retries:
+                raise ValueError("Registration reconciliation is already claimed")
+            self._active_external_retries.add(retry_key)
+
+    def _finish_external_attempt(self, retry_key: str) -> None:
+        with self._attempt_guard:
+            self._active_external_retries.discard(retry_key)
+
+    def _claim_is_current(
+        self,
+        database: sqlite3.Connection,
+        retry_key: str,
+        claim: _RegistrationClaim,
+    ) -> bool:
+        row = database.execute(
+            "SELECT claimant_id, generation FROM runtime_registration_claims WHERE retry_key=?",
+            (retry_key,),
+        ).fetchone()
+        return row is not None and tuple(row) == (claim.claimant_id, claim.generation)
+
+    def _confirm_external_owner(
+        self,
+        retry_key: str,
+        claim: _RegistrationClaim,
+        owner_record: OwnerRecord,
+    ) -> None:
+        with self.store.transaction(write=True) as database:
+            registration = database.execute(
+                "SELECT * FROM runtime_registrations WHERE retry_key=?", (retry_key,)
+            ).fetchone()
+            if registration is None:
+                raise ValueError("Registration disappeared during owner reconciliation")
+            if self._claim_is_current(database, retry_key, claim):
+                if registration["state"] != RegistrationState.OWNER_UNCERTAIN.value:
+                    raise ValueError("Registration changed during owner reconciliation")
+                self._confirm_owner(database, retry_key, owner_record)
+                return
+            confirmed = (
+                registration["owner_identity"],
+                registration["owner_version"],
+            )
+            observed = (owner_record.entity_id, owner_record.version)
+            if (
+                registration["state"]
+                in {
+                    RegistrationState.OWNER_CONFIRMED.value,
+                    RegistrationState.RUNTIME_REGISTERED.value,
+                }
+                and confirmed == observed
+            ):
+                return
+            if registration["state"] in {
+                RegistrationState.OWNER_CONFIRMED.value,
+                RegistrationState.RUNTIME_REGISTERED.value,
+            }:
+                raise ValueError("Owner result conflicts with confirmed owner identity/version")
+            raise ValueError("Registration reconciliation lease was lost")
+
     def reconcile_registration(self, retry_key: str, owner: OwnerAdapter) -> EntityRegistration:
         retry_key = _identifier(retry_key, "retry_key")
         if not isinstance(owner, OwnerAdapter):
@@ -343,9 +516,6 @@ class RuntimeRegistry:
             return self._registration(row)
 
         if state is RegistrationState.PREPARED:
-            prepared = owner.prepare_create(request)
-            if prepared != request:
-                raise ValueError("Owner changed the deterministic create request")
             if isinstance(owner, LocalOwnerAdapter):
                 if (
                     owner.store.path != self.store.path
@@ -355,51 +525,75 @@ class RuntimeRegistry:
                     raise ValueError("Local owner must share this RuntimeStore")
                 with self.store.transaction(write=True) as database:
                     current = database.execute(
-                        "SELECT state FROM runtime_registrations WHERE retry_key=?",
+                        "SELECT state, parent_runtime_id FROM runtime_registrations "
+                        "WHERE retry_key=?",
                         (retry_key,),
                     ).fetchone()
                     if current is None or current["state"] != RegistrationState.PREPARED.value:
                         raise ValueError("Registration changed during local owner commit")
+                    self._require_terminal_runtime(
+                        database, current["parent_runtime_id"], "parent"
+                    )
+                    prepared = owner.prepare_create(request)
+                    if prepared != request:
+                        raise ValueError("Owner changed the deterministic create request")
                     owner_record = owner.commit_create_in_transaction(database, request)
                     self._validate_owner_record(request, owner_record)
                     self._confirm_owner(database, retry_key, owner_record)
                 _registration_checkpoint("after-owner-confirmed")
                 state = RegistrationState.OWNER_CONFIRMED
-            else:
+        if not isinstance(owner, LocalOwnerAdapter) and state in {
+            RegistrationState.PREPARED,
+            RegistrationState.OWNER_UNCERTAIN,
+        }:
+            self._start_external_attempt(retry_key)
+            try:
                 with self.store.transaction(write=True) as database:
-                    database.execute(
-                        "UPDATE runtime_registrations SET state=?, updated_at=? "
-                        "WHERE retry_key=? AND state=?",
-                        (
-                            RegistrationState.OWNER_UNCERTAIN.value,
-                            now(),
-                            retry_key,
-                            RegistrationState.PREPARED.value,
-                        ),
+                    registration, claim = self._claim_external_reconciliation(
+                        database, retry_key
                     )
-                state = RegistrationState.OWNER_UNCERTAIN
-
-        if state is RegistrationState.OWNER_UNCERTAIN:
-            _registration_checkpoint("before-owner-commit")
-            owner_record = owner.lookup_entity(request.entity_id)
-            if owner_record is None:
-                owner_record = owner.commit_create(request)
-                _registration_checkpoint("after-owner-commit")
-            self._validate_owner_record(request, owner_record)
-            with self.store.transaction(write=True) as database:
-                current = database.execute(
-                    "SELECT state FROM runtime_registrations WHERE retry_key=?",
-                    (retry_key,),
-                ).fetchone()
-                if current is None or current["state"] not in {
-                    RegistrationState.OWNER_UNCERTAIN.value,
-                    RegistrationState.OWNER_CONFIRMED.value,
+                    state = RegistrationState(registration["state"])
+                if state is RegistrationState.RUNTIME_REGISTERED:
+                    self.require_registered(request.runtime_id)
+                    return self._registration(registration)
+                if state in {
+                    RegistrationState.PREPARED,
+                    RegistrationState.OWNER_UNCERTAIN,
                 }:
-                    raise ValueError("Registration changed during owner reconciliation")
-                if current["state"] == RegistrationState.OWNER_UNCERTAIN.value:
-                    self._confirm_owner(database, retry_key, owner_record)
-            _registration_checkpoint("after-owner-confirmed")
-            state = RegistrationState.OWNER_CONFIRMED
+                    assert claim is not None
+                    if state is RegistrationState.PREPARED:
+                        prepared = owner.prepare_create(request)
+                        if prepared != request:
+                            raise ValueError("Owner changed the deterministic create request")
+                        with self.store.transaction(write=True) as database:
+                            if not self._claim_is_current(database, retry_key, claim):
+                                raise ValueError("Registration reconciliation lease was lost")
+                            changed = database.execute(
+                                "UPDATE runtime_registrations SET state=?, updated_at=? "
+                                "WHERE retry_key=? AND state=?",
+                                (
+                                    RegistrationState.OWNER_UNCERTAIN.value,
+                                    now(),
+                                    retry_key,
+                                    RegistrationState.PREPARED.value,
+                                ),
+                            )
+                            if changed.rowcount != 1:
+                                raise ValueError(
+                                    "Registration changed during owner preparation"
+                                )
+                        state = RegistrationState.OWNER_UNCERTAIN
+                    _registration_checkpoint("before-owner-commit")
+                    owner_record = owner.lookup_entity(request.entity_id)
+                    if owner_record is None:
+                        owner_record = owner.commit_create(request)
+                        _registration_checkpoint("after-owner-commit")
+                    self._validate_owner_record(request, owner_record)
+                    self._confirm_external_owner(retry_key, claim, owner_record)
+                    _registration_checkpoint("after-owner-confirmed")
+                    state = RegistrationState.OWNER_CONFIRMED
+            finally:
+                self._finish_external_attempt(retry_key)
 
         if state is RegistrationState.OWNER_CONFIRMED:
             with self.store.transaction(write=True) as database:
@@ -408,6 +602,7 @@ class RuntimeRegistry:
                 ).fetchone()
                 if row is None:
                     raise ValueError("Registration disappeared during reconciliation")
+                self._require_terminal_runtime(database, row["parent_runtime_id"], "parent")
                 self._publish_runtime(database, row)
             _registration_checkpoint("after-runtime-insertion")
             with self.store.transaction(write=True) as database:
@@ -424,6 +619,10 @@ class RuntimeRegistry:
                 row = database.execute(
                     "SELECT * FROM runtime_registrations WHERE retry_key=?", (retry_key,)
                 ).fetchone()
+                database.execute(
+                    "DELETE FROM runtime_registration_claims WHERE retry_key=?",
+                    (retry_key,),
+                )
             _registration_checkpoint("after-runtime-registered")
         assert row is not None
         result = self._registration(row)
@@ -486,7 +685,7 @@ class RuntimeRegistry:
             ):
                 raise ValueError("Partial or conflicting runtime publication")
             return
-        self._require_active_runtime(database, row["parent_runtime_id"], "parent")
+        self._require_terminal_runtime(database, row["parent_runtime_id"], "parent")
         current = self._revision_in_transaction(database)
         revision = self._advance_revision(database, current)
         database.execute(
@@ -508,24 +707,8 @@ class RuntimeRegistry:
     def require_registered(self, runtime_id: str) -> RuntimeEntity:
         runtime_id = _identifier(runtime_id, "runtime_id")
         with self.store.transaction() as database:
-            entity = self._entity_by_clause(database, "runtime_id", runtime_id)
-            if entity is not None and entity.kind == "project":
-                return entity
-            registration = database.execute(
-                "SELECT state, parent_runtime_id FROM runtime_registrations WHERE runtime_id=?",
-                (runtime_id,),
-            ).fetchone()
-        if (
-            entity is None
-            or registration is None
-            or registration["state"] != RegistrationState.RUNTIME_REGISTERED.value
-            or entity.parent_runtime_id is None
-            or entity.parent_runtime_id != registration["parent_runtime_id"]
-        ):
-            raise ValueError("Runtime registration is incomplete")
-        if entity.tombstoned:
-            raise ValueError("Runtime is tombstoned")
-        return entity
+            row = self._require_terminal_runtime(database, runtime_id, "runtime")
+            return self._decode_entity(row, self._revision_in_transaction(database))
 
     def _validate_owner_record(
         self, request: OwnerCreateRequest, owner_record: OwnerRecord
@@ -565,7 +748,7 @@ class RuntimeRegistry:
         if type(limit) is not int or not 1 <= limit <= _MAX_PAGE_SIZE:
             raise ValueError(f"limit must be between 1 and {_MAX_PAGE_SIZE}")
         with self.store.transaction() as database:
-            self._require_active_runtime(database, parent_runtime_id, "parent")
+            self._require_terminal_runtime(database, parent_runtime_id, "parent")
             revision = self._revision_in_transaction(database)
             rows = database.execute(
                 "SELECT e.*, s.parent_runtime_id, s.tombstoned "
@@ -595,7 +778,7 @@ class RuntimeRegistry:
         parent_runtime_id = _identifier(parent_runtime_id, "parent_runtime_id")
         with self.store.transaction(write=True) as database:
             current = self._check_expected_revision(database, expected_structural_revision)
-            child = self._require_active_runtime(database, child_runtime_id, "child")
+            child = self._require_terminal_runtime(database, child_runtime_id, "child")
             if child["kind"] == "project":
                 raise ValueError("Canonical project runtime cannot be reparented")
             self._validate_parent_chain(database, child_runtime_id, parent_runtime_id)
@@ -621,19 +804,22 @@ class RuntimeRegistry:
         runtime_id = _identifier(runtime_id, "runtime_id")
         with self.store.transaction(write=True) as database:
             current = self._check_expected_revision(database, expected_structural_revision)
-            row = database.execute(
-                "SELECT e.kind, e.state, s.tombstoned FROM runtime_entities AS e "
-                "LEFT JOIN runtime_structure AS s ON s.child_runtime_id=e.runtime_id "
-                "WHERE e.runtime_id=?",
-                (runtime_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("Unknown runtime")
+            row = self._require_terminal_runtime(
+                database, runtime_id, "runtime", allow_tombstoned=True
+            )
             if row["kind"] == "project":
                 raise ValueError("Canonical project runtime cannot be tombstoned")
             current_tombstone = bool(row["tombstoned"] or row["state"] == "tombstoned")
             if current_tombstone == tombstoned:
                 raise ValueError("Runtime tombstone state is unchanged")
+            if tombstoned:
+                pending_child = database.execute(
+                    "SELECT retry_key FROM runtime_registrations "
+                    "WHERE parent_runtime_id=? AND state<>? LIMIT 1",
+                    (runtime_id, RegistrationState.RUNTIME_REGISTERED.value),
+                ).fetchone()
+                if pending_child is not None:
+                    raise ValueError("Runtime is the parent of a nonterminal registration")
             if not tombstoned:
                 edge = database.execute(
                     "SELECT parent_runtime_id FROM runtime_structure WHERE child_runtime_id=?",

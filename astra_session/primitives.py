@@ -209,7 +209,7 @@ class PrimitiveStore:
             raise ValueError(
                 "Runtime migration is incomplete; legacy writes are disabled until recovery"
             )
-        if self._has_durable_v2_cutover():
+        if self.has_durable_v2_cutover():
             raise ValueError(
                 "Runtime v2 cutover is durable; PrimitiveStore remains legacy read-only"
             )
@@ -307,7 +307,8 @@ class PrimitiveStore:
                 return False
         return True
 
-    def _has_durable_v2_cutover(self) -> bool:
+    def has_durable_v2_cutover(self) -> bool:
+        """Verify the exact durable v2 receipt while permitting later valid growth."""
         runtime = self.path.parent / "runtime-v2.db"
         if not runtime.exists() or runtime.is_symlink() or not runtime.is_file():
             return False
