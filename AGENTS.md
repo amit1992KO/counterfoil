@@ -43,6 +43,7 @@ Preserve them byte for byte; proposed implementation decisions belong elsewhere.
 - `examples/owner-declarations/prepare_example.py`: executable neutral nested-owner configuration, CLI listing and observer verification.
 - `examples/review-pilot/prepare_demo.py`: creates a fresh temporary synthetic review project and private session; prints the inspector command without starting a server or model.
 - `examples/tui-screenshots/capture.py`: reproduces current README/TUI SVGs `08`–`13` from temporary synthetic projects, including provider-off setup diffs; no guide, provider or apply action is run.
+- `handoff/`: PA Core architecture and capability-request-flow handoff packages (Markdown, browsable HTML pages, SHA-256 manifests, zipped copies). Design specifications that reuse the WS00–WS05 lenses; not Astra application code or operating instructions.
 - `outputs/`: ignored local demonstration and verification evidence. Historical case material is preserved in the external archive and is not active configuration or instructions.
 
 Python uses type annotations, frozen dataclasses, and Ruff. Run
