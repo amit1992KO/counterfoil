@@ -443,9 +443,11 @@ class Store:
             raise ValueError("Provide a change reason of 1–2000 characters")
 
         if self.read(session_id).get("method_source") == "project":
+            # Refresh project/runtime policy before taking the session-record lock.
+            # Launches use project -> runtime-state -> session-record ordering.
+            current = self.for_launch(session_id)
 
             def draft(value: dict) -> dict:
-                current = self.for_launch(session_id)
                 if current["method_revision"] != expected or value.get("method_draft"):
                     raise RevisionConflict(
                         "Project changed or a draft exists. "

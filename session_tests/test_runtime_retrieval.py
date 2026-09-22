@@ -461,7 +461,7 @@ class RuntimeRetrievalTests(ProjectionFixture):
             )
         self.assertEqual(
             [tuple(row) for row in markers],
-            [("projection-search", "1")],
+            [("projection-search", "2")],
         )
         self.assertEqual(indexed["revision"], 1)
         self.assertEqual(retained, original)

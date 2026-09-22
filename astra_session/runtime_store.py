@@ -59,7 +59,9 @@ _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
 _MAX_PROJECTION_CANDIDATES = 10_000
 _PROJECTION_SCHEMA_MIGRATION = "projection-search"
-_PROJECTION_SCHEMA_VERSION = "1"
+_PROJECTION_SCHEMA_VERSION = "2"
+_COMPACT_RECEIPT_SCHEMA = "normalized-receipt-v2"
+_NORMALIZED_SKILLS_SCHEMA = "normalized-skills-v2"
 
 
 def _projection_checkpoint(boundary: str) -> None:
@@ -83,6 +85,11 @@ _PROJECTION_SCHEMA = (
     "source_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, "
     "boundary TEXT NOT NULL, use_name TEXT, selected INTEGER NOT NULL, "
     "reason_code TEXT NOT NULL, reason_text TEXT NOT NULL, relevance INTEGER NOT NULL, "
+    "PRIMARY KEY(projection_id, ordinal))",
+    "CREATE TABLE IF NOT EXISTS runtime_projection_skills("
+    "projection_id TEXT NOT NULL, ordinal INTEGER NOT NULL, skill_id TEXT NOT NULL, "
+    "declared TEXT NOT NULL, available TEXT NOT NULL, loaded TEXT NOT NULL, "
+    "called TEXT NOT NULL, applied TEXT NOT NULL, outcome_observed TEXT NOT NULL, "
     "PRIMARY KEY(projection_id, ordinal))",
     "CREATE TABLE IF NOT EXISTS runtime_context_supplements("
     "supplement_id TEXT PRIMARY KEY, projection_id TEXT NOT NULL, invocation_id TEXT NOT NULL, "
@@ -115,6 +122,8 @@ _PROJECTION_SCHEMA = (
     "source_kind, source_id, revision)",
     "CREATE INDEX IF NOT EXISTS runtime_projection_inputs_by_use "
     "ON runtime_projection_inputs(projection_id, boundary, use_name, selected, ordinal)",
+    "CREATE INDEX IF NOT EXISTS runtime_projection_skills_by_projection "
+    "ON runtime_projection_skills(projection_id, ordinal)",
     "CREATE INDEX IF NOT EXISTS runtime_supplements_by_use "
     "ON runtime_context_supplements(invocation_id, projection_id, use_name, "
     "requirement_set_digest, created_at)",
@@ -202,6 +211,7 @@ _PROJECTION_REQUIRED_TABLES = frozenset(
     {
         "runtime_projections",
         "runtime_projection_inputs",
+        "runtime_projection_skills",
         "runtime_context_supplements",
         "runtime_read_grants",
         "runtime_head_search",
@@ -216,6 +226,7 @@ _PROJECTION_REQUIRED_INDEXES = frozenset(
         "runtime_projections_by_runtime",
         "runtime_projection_inputs_by_source",
         "runtime_projection_inputs_by_use",
+        "runtime_projection_skills_by_projection",
         "runtime_supplements_by_use",
         "runtime_read_grants_by_target",
         "runtime_records_by_kind",
@@ -293,6 +304,101 @@ def _canonical_json(value: object, label: str) -> str:
     if len(encoded.encode("utf-8")) > _MAX_JSON_BYTES:
         raise ValueError(f"{label} exceeds the {_MAX_JSON_BYTES}-byte limit")
     return encoded
+
+
+def _unbounded_digest(value: object, label: str) -> str:
+    """Hash bounded-count aggregate metadata without applying a single-row body cap."""
+    try:
+        encoded = json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    except (RecursionError, TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"{label} must contain finite JSON values") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _ordered_values_digest(values: Sequence[object], label: str) -> str:
+    """Hash one canonical ordered JSON array without materializing the aggregate."""
+    digest = hashlib.sha256()
+    digest.update(b"[")
+    for ordinal, value in enumerate(values):
+        if ordinal:
+            digest.update(b",")
+        digest.update(_canonical_json(value, label).encode("utf-8"))
+    digest.update(b"]")
+    return digest.hexdigest()
+
+
+def _projection_identity_digest(
+    request: ProjectionRequest,
+    principal: InvocationPrincipal,
+    status: str,
+    prompt_digest: str,
+    inputs: tuple[ProjectionInput, ...],
+    fences: tuple[ProjectionSnapshotFence, ...],
+    skills: tuple[SkillEvidence, ...],
+    unknown_surfaces: tuple[str, ...],
+) -> str:
+    """Hash exact normalized projection content without one monolithic JSON value."""
+    digest = hashlib.sha256(b"astra-projection-identity-v2\0")
+    header = _canonical_json(
+        {
+            "request": request.as_dict(),
+            "principal": principal.as_dict(),
+            "status": status,
+            "prompt_digest": prompt_digest,
+            "input_count": len(inputs),
+            "fence_count": len(fences),
+            "skill_count": len(skills),
+            "unknown_surfaces": list(unknown_surfaces),
+        },
+        "projection identity header",
+    ).encode("utf-8")
+    digest.update(len(header).to_bytes(8, "big"))
+    digest.update(header)
+    for kind, items in (("input", inputs), ("fence", fences), ("skill", skills)):
+        for item in items:
+            encoded = _canonical_json(
+                {"kind": kind, "value": item.as_dict()},
+                "projection identity component",
+            ).encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _legacy_projection_identity_digest(
+    request: ProjectionRequest,
+    principal: InvocationPrincipal,
+    status: str,
+    prompt_digest: str,
+    inputs: tuple[ProjectionInput, ...],
+    fences: tuple[ProjectionSnapshotFence, ...],
+) -> str:
+    """Reproduce the v1 ID so exact retries do not alias across the v2 cutover."""
+    value = {
+        "request": request.as_dict(),
+        "invocation_principal": principal.as_dict(),
+        "status": status,
+        "prompt_digest": prompt_digest,
+        "inputs": [item.as_dict() for item in inputs],
+        "snapshot_fences": [item.as_dict() for item in fences],
+    }
+    try:
+        encoded = json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    except (RecursionError, TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError("legacy projection identity is invalid") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _page_limit(limit: object) -> int:
@@ -671,10 +777,11 @@ class RuntimeStore:
                 else None
             )
         if marker is not None:
-            if marker["version"] != _PROJECTION_SCHEMA_VERSION:
+            if marker["version"] not in {"1", _PROJECTION_SCHEMA_VERSION}:
                 raise ValueError("Runtime projection schema version is unsupported")
-            self._projection_schema_ready = True
-            return
+            if marker["version"] == _PROJECTION_SCHEMA_VERSION:
+                self._projection_schema_ready = True
+                return
         with self.transaction(write=True) as database:
             database.execute(_PROJECTION_SCHEMA[0])
             marker = database.execute(
@@ -682,11 +789,10 @@ class RuntimeStore:
                 (_PROJECTION_SCHEMA_MIGRATION,),
             ).fetchone()
             if marker is not None:
-                if marker["version"] != _PROJECTION_SCHEMA_VERSION:
+                if marker["version"] not in {"1", _PROJECTION_SCHEMA_VERSION}:
                     raise ValueError("Runtime projection schema version is unsupported")
-            else:
-                for statement in _PROJECTION_SCHEMA[1:]:
-                    database.execute(statement)
+            for statement in _PROJECTION_SCHEMA[1:]:
+                database.execute(statement)
             expected_columns = {
                 "runtime_schema_migrations": ("name", "version", "applied_at"),
                 "runtime_projections": (
@@ -724,6 +830,17 @@ class RuntimeStore:
                     "reason_code",
                     "reason_text",
                     "relevance",
+                ),
+                "runtime_projection_skills": (
+                    "projection_id",
+                    "ordinal",
+                    "skill_id",
+                    "declared",
+                    "available",
+                    "loaded",
+                    "called",
+                    "applied",
+                    "outcome_observed",
                 ),
                 "runtime_context_supplements": (
                     "supplement_id",
@@ -800,6 +917,38 @@ class RuntimeStore:
                 database.execute(
                     "INSERT INTO runtime_schema_migrations VALUES (?, ?, ?)",
                     (_PROJECTION_SCHEMA_MIGRATION, _PROJECTION_SCHEMA_VERSION, now()),
+                )
+            elif marker["version"] == "1":
+                for projection in database.execute(
+                    "SELECT projection_id, skill_evidence_json FROM runtime_projections"
+                ).fetchall():
+                    saved = _decode_body(
+                        projection["skill_evidence_json"], "projection skill evidence"
+                    )
+                    if not isinstance(saved, list):
+                        raise ValueError("Legacy projection skill evidence is invalid")
+                    for ordinal, value in enumerate(saved):
+                        skill = SkillEvidence.from_dict(value)
+                        database.execute(
+                            "INSERT INTO runtime_projection_skills VALUES "
+                            "(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                projection["projection_id"],
+                                ordinal,
+                                skill.skill_id,
+                                skill.declared,
+                                skill.available,
+                                skill.loaded,
+                                skill.called,
+                                skill.applied,
+                                skill.outcome_observed,
+                            ),
+                        )
+                _projection_checkpoint("before-projection-schema-v2-marker")
+                database.execute(
+                    "UPDATE runtime_schema_migrations SET version=?, applied_at=? "
+                    "WHERE name=? AND version='1'",
+                    (_PROJECTION_SCHEMA_VERSION, now(), _PROJECTION_SCHEMA_MIGRATION),
                 )
         self._projection_schema_ready = True
 
@@ -1769,7 +1918,7 @@ class RuntimeReadView:
         ).fetchall()
 
         def fence_digest(items: object, label: str) -> str:
-            return hashlib.sha256(_canonical_json(items, label).encode("utf-8")).hexdigest()
+            return _unbounded_digest(items, label)
 
         identity_digest = fence_digest(identity, "runtime identity")
         fences = [
@@ -1857,6 +2006,14 @@ class RuntimeReadView:
                         "projection parent contract membership",
                     ),
                 )
+            )
+        dynamic_candidate_count = (
+            len(records) + len(parent_records) + len(messages) + len(contracts)
+        )
+        if dynamic_candidate_count > _MAX_PROJECTION_CANDIDATES:
+            raise ValueError(
+                "Projection dynamic candidate membership exceeds the "
+                f"{_MAX_PROJECTION_CANDIDATES}-item limit"
             )
         return {
             "identity": identity,
@@ -1968,6 +2125,169 @@ class RuntimeReadView:
             )
         return False
 
+    def _projection_receipt_in_transaction(
+        self,
+        database: sqlite3.Connection,
+        row: sqlite3.Row,
+    ) -> ProjectionReceipt:
+        """Reconstruct one exact receipt from its bounded header and normalized rows."""
+        input_rows = database.execute(
+            "SELECT * FROM runtime_projection_inputs WHERE projection_id=? ORDER BY ordinal",
+            (row["projection_id"],),
+        ).fetchall()
+        inputs: list[ProjectionInput] = []
+        for ordinal, input_row in enumerate(input_rows):
+            if input_row["ordinal"] != ordinal or input_row["selected"] not in {0, 1}:
+                raise ValueError("Stored projection input rows are invalid")
+            inputs.append(
+                ProjectionInput(
+                    pin=AttributedInputPin(
+                        RuntimeAddress(
+                            input_row["source_project_id"],
+                            input_row["source_replica_id"],
+                            input_row["source_runtime_id"],
+                        ),
+                        ProjectionSourceKind(input_row["source_kind"]),
+                        input_row["source_id"],
+                        input_row["revision"],
+                        input_row["digest"],
+                    ),
+                    boundary=RequirementBoundary(input_row["boundary"]),
+                    use_name=input_row["use_name"],
+                    selected=bool(input_row["selected"]),
+                    reason_code=input_row["reason_code"],
+                    reason_text=input_row["reason_text"],
+                    relevance=input_row["relevance"],
+                )
+            )
+        skill_rows = database.execute(
+            "SELECT * FROM runtime_projection_skills WHERE projection_id=? ORDER BY ordinal",
+            (row["projection_id"],),
+        ).fetchall()
+        skills: list[SkillEvidence] = []
+        for ordinal, skill_row in enumerate(skill_rows):
+            if skill_row["ordinal"] != ordinal:
+                raise ValueError("Stored projection skill rows are invalid")
+            skills.append(
+                SkillEvidence(
+                    skill_id=skill_row["skill_id"],
+                    declared=skill_row["declared"],
+                    available=skill_row["available"],
+                    loaded=skill_row["loaded"],
+                    called=skill_row["called"],
+                    applied=skill_row["applied"],
+                    outcome_observed=skill_row["outcome_observed"],
+                )
+            )
+        stored_skills = _decode_body(row["skill_evidence_json"], "projection skill evidence")
+        unknown = _decode_body(row["unknown_surfaces_json"], "unknown surfaces")
+        if not isinstance(unknown, list) or any(not isinstance(item, str) for item in unknown):
+            raise ValueError("Stored projection receipt detail is invalid")
+        header = _decode_body(row["receipt_json"], "projection receipt")
+        if not isinstance(header, dict):
+            raise ValueError("Stored projection receipt header is invalid")
+        storage_schema = header.pop("storage_schema", None)
+        input_count = header.pop("input_count", None)
+        inputs_digest = header.pop("inputs_digest", None)
+        if storage_schema is None:
+            legacy = ProjectionReceipt.from_dict(header)
+            if legacy.inputs != tuple(inputs):
+                raise ValueError("Stored projection input rows do not match legacy receipt")
+            if not isinstance(stored_skills, list):
+                raise ValueError("Legacy projection skill evidence is invalid")
+            legacy_skills = tuple(SkillEvidence.from_dict(item) for item in stored_skills)
+            if (
+                legacy.skill_evidence != legacy_skills
+                or legacy_skills != tuple(skills)
+                or legacy.unknown_surfaces != tuple(unknown)
+            ):
+                raise ValueError("Stored projection skill rows do not match legacy receipt")
+        else:
+            if (
+                storage_schema != _COMPACT_RECEIPT_SCHEMA
+                or type(input_count) is not int
+                or input_count != len(inputs)
+                or inputs_digest
+                != _ordered_values_digest(
+                    [item.as_dict() for item in inputs], "projection input digest"
+                )
+                or not isinstance(stored_skills, dict)
+                or stored_skills.get("schema") != _NORMALIZED_SKILLS_SCHEMA
+                or stored_skills.get("count") != len(skills)
+                or stored_skills.get("digest")
+                != _ordered_values_digest(
+                    [item.as_dict() for item in skills], "projection skill digest"
+                )
+            ):
+                raise ValueError("Stored projection normalized input rows are invalid")
+        header.update(
+            {
+                "record_pins": [
+                    {
+                        "record_id": item.pin.source_id,
+                        "revision": item.pin.revision,
+                        "digest": item.pin.digest,
+                    }
+                    for item in inputs
+                    if item.selected and item.pin.source_kind is ProjectionSourceKind.RECORD
+                ],
+                "inputs": [item.as_dict() for item in inputs],
+                "skill_evidence": [item.as_dict() for item in skills],
+                "unknown_surfaces": unknown,
+            }
+        )
+        receipt = ProjectionReceipt.from_dict(header)
+        request = _decode_body(row["request_json"], "projection request")
+        if receipt.request is None:
+            raise ValueError("Stored projection request is unavailable")
+        saved_invocation = database.execute(
+            "SELECT runtime_id, principal_json FROM runtime_invocations WHERE invocation_id=?",
+            (row["invocation_id"],),
+        ).fetchone()
+        if saved_invocation is None or saved_invocation["runtime_id"] != row["runtime_id"]:
+            raise ValueError("Stored projection invocation is unavailable")
+        principal = InvocationPrincipal.from_dict(
+            _decode_body(saved_invocation["principal_json"], "invocation principal")
+        )
+        expected_v2 = "projection:" + _projection_identity_digest(
+            receipt.request,
+            principal,
+            receipt.status,
+            receipt.digest,
+            receipt.inputs,
+            receipt.snapshot_fences,
+            receipt.skill_evidence,
+            receipt.unknown_surfaces,
+        )
+        expected_v1 = "projection:" + _legacy_projection_identity_digest(
+            receipt.request,
+            principal,
+            receipt.status,
+            receipt.digest,
+            receipt.inputs,
+            receipt.snapshot_fences,
+        )
+        if (
+            receipt.projection_id != row["projection_id"]
+            or receipt.runtime.runtime_id != row["runtime_id"]
+            or receipt.invocation_id != row["invocation_id"]
+            or receipt.agent_id != row["agent_id"]
+            or receipt.work_ref != row["work_ref"]
+            or receipt.input_byte_budget != row["input_byte_budget"]
+            or receipt.structural_revision != row["structural_revision"]
+            or receipt.status != row["status"]
+            or receipt.byte_count != row["byte_count"]
+            or receipt.digest != row["digest"]
+            or receipt.request is None
+            or receipt.request.as_dict() != request
+            or receipt.runtime.project_id != self._store.project_id
+            or receipt.runtime.replica_id != self._store.replica_id
+            or receipt.created_at != row["created_at"]
+            or receipt.projection_id not in {expected_v1, expected_v2}
+        ):
+            raise ValueError("Stored projection receipt header does not match its row")
+        return receipt
+
     def persist_projection(
         self,
         request: ProjectionRequest,
@@ -1999,18 +2319,24 @@ class RuntimeReadView:
         prompt_bytes = prompt.encode("utf-8")
         digest = hashlib.sha256(prompt_bytes).hexdigest()
         request_json = _canonical_json(request.as_dict(), "projection request")
-        id_preimage = _canonical_json(
-            {
-                "request": request.as_dict(),
-                "invocation_principal": self.principal.as_dict(),
-                "status": status,
-                "prompt_digest": digest,
-                "inputs": [item.as_dict() for item in inputs],
-                "snapshot_fences": [item.as_dict() for item in snapshot_fences],
-            },
-            "projection identity",
+        projection_id = "projection:" + _projection_identity_digest(
+            request,
+            self.principal,
+            status,
+            digest,
+            inputs,
+            snapshot_fences,
+            skill_evidence,
+            unknown_surfaces,
         )
-        projection_id = "projection:" + hashlib.sha256(id_preimage.encode("utf-8")).hexdigest()
+        legacy_projection_id = "projection:" + _legacy_projection_identity_digest(
+            request,
+            self.principal,
+            status,
+            digest,
+            inputs,
+            snapshot_fences,
+        )
         created_at = now()
         structural_revision = next(
             (
@@ -2054,9 +2380,28 @@ class RuntimeReadView:
             unknown_surfaces=unknown_surfaces,
             created_at=created_at,
         )
-        receipt_json = _canonical_json(receipt.as_dict(), "projection receipt")
+        receipt_header = receipt.as_dict()
+        receipt_header.update(
+            record_pins=[],
+            inputs=[],
+            skill_evidence=[],
+            storage_schema=_COMPACT_RECEIPT_SCHEMA,
+            input_count=len(inputs),
+            inputs_digest=_ordered_values_digest(
+                [item.as_dict() for item in inputs], "projection input digest"
+            ),
+        )
+        receipt_json = _canonical_json(receipt_header, "projection receipt header")
         skills_json = _canonical_json(
-            [item.as_dict() for item in skill_evidence], "projection skill evidence"
+            {
+                "schema": _NORMALIZED_SKILLS_SCHEMA,
+                "count": len(skill_evidence),
+                "digest": _ordered_values_digest(
+                    [item.as_dict() for item in skill_evidence],
+                    "projection skill digest",
+                ),
+            },
+            "projection skill evidence descriptor",
         )
         unknown_json = _canonical_json(list(unknown_surfaces), "unknown surfaces")
         with self._store.transaction(write=True) as database:
@@ -2077,22 +2422,30 @@ class RuntimeReadView:
             ) or not self._snapshot_fences_are_current(database, snapshot_fences):
                 raise ValueError("Projection input changed before publication")
             prior = database.execute(
-                "SELECT prompt_text, digest, request_json, receipt_json "
+                "SELECT * "
                 "FROM runtime_projections "
-                "WHERE projection_id=?",
-                (projection_id,),
-            ).fetchone()
-            if prior is not None:
+                "WHERE projection_id IN (?, ?) ORDER BY projection_id",
+                (projection_id, legacy_projection_id),
+            ).fetchall()
+            if len(prior) > 1:
+                raise ValueError("Projection identity has conflicting legacy and v2 aliases")
+            if prior:
+                prior_row = prior[0]
+                prior_receipt = self._projection_receipt_in_transaction(database, prior_row)
+                prior_content = prior_receipt.as_dict()
+                intended_content = receipt.as_dict()
+                prior_content.pop("created_at")
+                intended_content.pop("created_at")
+                prior_content.pop("projection_id")
+                intended_content.pop("projection_id")
                 if (
-                    prior["prompt_text"] != prompt
-                    or prior["digest"] != digest
-                    or prior["request_json"] != request_json
+                    prior_row["prompt_text"] != prompt
+                    or prior_row["digest"] != digest
+                    or prior_row["request_json"] != request_json
+                    or prior_content != intended_content
                 ):
                     raise ValueError("Projection identity was already used differently")
-                return BuiltProjection(
-                    prompt,
-                    ProjectionReceipt.from_dict(_decode_body(prior["receipt_json"])),
-                )
+                return BuiltProjection(prompt, prior_receipt)
             database.execute(
                 "INSERT INTO runtime_projections VALUES "
                 "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2139,6 +2492,21 @@ class RuntimeReadView:
                         item.relevance,
                     ),
                 )
+            for ordinal, skill in enumerate(skill_evidence):
+                database.execute(
+                    "INSERT INTO runtime_projection_skills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        projection_id,
+                        ordinal,
+                        skill.skill_id,
+                        skill.declared,
+                        skill.available,
+                        skill.loaded,
+                        skill.called,
+                        skill.applied,
+                        skill.outcome_observed,
+                    ),
+                )
             _projection_checkpoint("after-projection-inputs")
         return BuiltProjection(prompt, receipt)
 
@@ -2149,18 +2517,70 @@ class RuntimeReadView:
             raise ValueError("Invalid projection digest")
         with self._store.transaction() as database:
             row = database.execute(
-                "SELECT prompt_text, digest, byte_count, receipt_json FROM runtime_projections "
-                "WHERE projection_id=? AND invocation_id=?",
+                "SELECT * FROM runtime_projections WHERE projection_id=? AND invocation_id=?",
                 (projection_id, self.principal.invocation_id),
             ).fetchone()
-        if row is None:
-            raise ValueError("Unknown projection receipt")
-        prompt = row["prompt_text"]
-        observed = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        if observed != row["digest"] or (digest is not None and digest != observed):
-            raise ValueError("Projection prompt digest mismatch")
-        receipt = ProjectionReceipt.from_dict(_decode_body(row["receipt_json"]))
+            if row is None:
+                raise ValueError("Unknown projection receipt")
+            prompt = row["prompt_text"]
+            prompt_bytes = prompt.encode("utf-8")
+            observed = hashlib.sha256(prompt_bytes).hexdigest()
+            if (
+                observed != row["digest"]
+                or len(prompt_bytes) != row["byte_count"]
+                or (digest is not None and digest != observed)
+            ):
+                raise ValueError("Projection prompt digest mismatch")
+            receipt = self._projection_receipt_in_transaction(database, row)
         return BuiltProjection(prompt, receipt)
+
+    @contextmanager
+    def guard_projection_launch(
+        self,
+        expected: BuiltProjection,
+    ) -> Iterator[BuiltProjection]:
+        """Freeze cooperative runtime writes from one exact validation through handoff."""
+        if not isinstance(expected, BuiltProjection):
+            raise ValueError("Runtime launch guard requires an exact built projection")
+        self._store.ensure_projection_schema()
+        with state_directory_lock(self._store.path.parent, write=False):
+            with self._store.transaction() as database:
+                row = database.execute(
+                    "SELECT * FROM runtime_projections "
+                    "WHERE projection_id=? AND invocation_id=?",
+                    (
+                        expected.receipt.projection_id,
+                        self.principal.invocation_id,
+                    ),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Runtime launch projection is stale or unavailable")
+                prompt = row["prompt_text"]
+                prompt_bytes = prompt.encode("utf-8")
+                if (
+                    hashlib.sha256(prompt_bytes).hexdigest() != row["digest"]
+                    or len(prompt_bytes) != row["byte_count"]
+                    or row["digest"] != expected.receipt.digest
+                ):
+                    raise ValueError("Runtime launch projection is stale or corrupt")
+                persisted = BuiltProjection(
+                    prompt,
+                    self._projection_receipt_in_transaction(database, row),
+                )
+                if (
+                    persisted != expected
+                    or not self._snapshot_fences_are_current(
+                        database, persisted.receipt.snapshot_fences
+                    )
+                    or any(
+                        not self._pin_is_current(database, item.pin)
+                        for item in persisted.receipt.inputs
+                    )
+                ):
+                    raise ValueError(
+                        "Runtime launch projection is stale; build a fresh projection"
+                    )
+            yield persisted
 
     def projection_is_fresh(self, projection_id: str) -> bool:
         built = self.get_projection(projection_id)
@@ -2168,6 +2588,68 @@ class RuntimeReadView:
             return self._snapshot_fences_are_current(
                 database, built.receipt.snapshot_fences
             ) and all(self._pin_is_current(database, item.pin) for item in built.receipt.inputs)
+
+    def projection_inputs(
+        self,
+        projection_id: str,
+        cursor: str | None,
+        limit: int,
+        *,
+        omitted_only: bool = False,
+    ) -> RuntimePage:
+        """Page exact normalized receipt inputs without a legacy row-count cap."""
+        self._store.ensure_projection_schema()
+        projection_id = _identifier(projection_id, "projection_id")
+        after = decode_cursor(cursor)
+        limit = _page_limit(limit)
+        if type(omitted_only) is not bool:
+            raise ValueError("omitted_only must be a boolean")
+        selected_sql = " AND selected=0" if omitted_only else ""
+        with self._store.transaction() as database:
+            if (
+                database.execute(
+                    "SELECT 1 FROM runtime_projections "
+                    "WHERE projection_id=? AND invocation_id=?",
+                    (projection_id, self.principal.invocation_id),
+                ).fetchone()
+                is None
+            ):
+                raise ValueError("Unknown projection receipt")
+            rows = database.execute(
+                "SELECT * FROM runtime_projection_inputs "
+                f"WHERE projection_id=? AND ordinal>=?{selected_sql} "
+                "ORDER BY ordinal LIMIT ?",
+                (projection_id, after, limit + 1),
+            ).fetchall()
+        visible = rows[:limit]
+        items = tuple(
+            ProjectionInput(
+                pin=AttributedInputPin(
+                    RuntimeAddress(
+                        row["source_project_id"],
+                        row["source_replica_id"],
+                        row["source_runtime_id"],
+                    ),
+                    ProjectionSourceKind(row["source_kind"]),
+                    row["source_id"],
+                    row["revision"],
+                    row["digest"],
+                ),
+                boundary=RequirementBoundary(row["boundary"]),
+                use_name=row["use_name"],
+                selected=bool(row["selected"]),
+                reason_code=row["reason_code"],
+                reason_text=row["reason_text"],
+                relevance=row["relevance"],
+            ).as_dict()
+            for row in visible
+        )
+        has_more = len(rows) > limit
+        return RuntimePage(
+            items=items,
+            next_cursor=(encode_cursor(visible[-1]["ordinal"] + 1) if has_more else None),
+            complete=not has_more,
+        )
 
     def latest_projection(self, invocation_id: str) -> BuiltProjection:
         self._store.ensure_projection_schema()
@@ -2392,13 +2874,12 @@ class RuntimeReadView:
         use_name = _identifier(use_name, "use_name")
         with self._store.transaction() as database:
             row = database.execute(
-                "SELECT receipt_json FROM runtime_projections "
-                "WHERE projection_id=? AND invocation_id=?",
+                "SELECT * FROM runtime_projections WHERE projection_id=? AND invocation_id=?",
                 (projection_id, self.principal.invocation_id),
             ).fetchone()
             if row is None:
                 raise ValueError("Unknown projection receipt")
-            receipt = ProjectionReceipt.from_dict(_decode_body(row["receipt_json"]))
+            receipt = self._projection_receipt_in_transaction(database, row)
             expected = tuple(
                 item.pin
                 for item in receipt.inputs

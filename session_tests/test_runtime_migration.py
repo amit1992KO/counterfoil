@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -16,12 +17,13 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+import astra_session.launch as launch_module
 from astra_session import method_upgrade, project
 from astra_session.cli import main
 from astra_session.launch import launch
 from astra_session.primitives import PrimitiveStore
 from astra_session.replica import load_or_create_replica
-from astra_session.runtime_contracts import InvocationPrincipal
+from astra_session.runtime_contracts import InvocationPrincipal, ProjectionSourceKind
 from astra_session.runtime_migration import (
     apply_runtime_migration,
     preview_runtime_migration,
@@ -121,6 +123,235 @@ class RuntimeV2ValidationTests(unittest.TestCase):
 
 
 class RuntimeMigrationTests(unittest.TestCase):
+    def test_migrated_launch_holds_runtime_read_guard_through_process_creation(
+        self,
+    ) -> None:
+        preview = preview_runtime_migration(self.project)
+        apply_runtime_migration(self.project, preview["expected_digest"])
+        state = self.project / ".astra/state"
+        observations: list[tuple[str, bool]] = []
+
+        def observe(label: str) -> None:
+            directory = os.open(state, os.O_RDONLY | os.O_NOFOLLOW)
+            guarded = False
+            try:
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    guarded = True
+                else:
+                    fcntl.flock(directory, fcntl.LOCK_UN)
+            finally:
+                os.close(directory)
+            observations.append((label, guarded))
+
+        original_budget = launch_module._context_budget
+        original_snapshot = launch_module._persist_instruction_snapshot
+        original_update = self.bound_store.update
+        original_popen = launch_module.subprocess.Popen
+
+        def budget(*args: object, **kwargs: object) -> object:
+            observe("context")
+            return original_budget(*args, **kwargs)
+
+        def snapshot(*args: object, **kwargs: object) -> object:
+            observe("snapshot")
+            return original_snapshot(*args, **kwargs)
+
+        def update(*args: object, **kwargs: object) -> object:
+            observe("session")
+            return original_update(*args, **kwargs)
+
+        def popen(*args: object, **kwargs: object) -> object:
+            observe("process")
+            return original_popen(*args, **kwargs)
+
+        with (
+            patch(
+                "astra_session.launch._resolved_provider_command",
+                return_value=[sys.executable, "-c", "pass"],
+            ),
+            patch("astra_session.launch._context_budget", side_effect=budget),
+            patch(
+                "astra_session.launch._persist_instruction_snapshot",
+                side_effect=snapshot,
+            ),
+            patch.object(self.bound_store, "update", side_effect=update),
+            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(launch(self.bound_store, self.bound["id"], "codex"), 0)
+
+        observed: dict[str, bool] = {}
+        for label, guarded in observations:
+            observed.setdefault(label, guarded)
+        self.assertTrue(observed["context"])
+        self.assertTrue(observed["snapshot"])
+        self.assertTrue(observed["session"])
+        self.assertTrue(observed["process"])
+
+    def test_runtime_writer_waits_until_native_process_creation_returns(self) -> None:
+        preview = preview_runtime_migration(self.project)
+        apply_runtime_migration(self.project, preview["expected_digest"])
+        registry = project.load_runtime_registry(self.project)
+        address = registry.project_runtime().address
+        attempted = threading.Event()
+        completed = threading.Event()
+        writer: threading.Thread | None = None
+
+        def write_contract() -> None:
+            attempted.set()
+            registry.store.save_projection_contract_source(
+                address,
+                ProjectionSourceKind.METHOD,
+                "project-method",
+                '{"changed":"after-process-handoff"}',
+            )
+            completed.set()
+
+        original_budget = launch_module._context_budget
+
+        def budget(*args: object, **kwargs: object) -> object:
+            nonlocal writer
+            writer = threading.Thread(target=write_contract)
+            writer.start()
+            return original_budget(*args, **kwargs)
+
+        class Child:
+            pid = os.getpid()
+
+            @staticmethod
+            def wait() -> int:
+                return 0
+
+        def popen(*args: object, **kwargs: object) -> Child:
+            self.assertTrue(attempted.wait(2))
+            self.assertFalse(completed.is_set())
+            return Child()
+
+        with (
+            patch(
+                "astra_session.launch._resolved_provider_command",
+                return_value=[sys.executable, "-c", "pass"],
+            ),
+            patch("astra_session.launch._context_budget", side_effect=budget),
+            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(launch(self.bound_store, self.bound["id"], "gemini"), 0)
+
+        self.assertIsNotNone(writer)
+        writer.join(2)
+        self.assertFalse(writer.is_alive())
+        self.assertTrue(completed.is_set())
+        receipt = self.bound_store.read(self.bound["id"])["launches"][0]
+        principal = InvocationPrincipal.from_dict(
+            {
+                key: self.bound_store.for_launch(self.bound["id"])["runtime_invocation"][key]
+                for key in ("agent_id", "invocation_id", "permitted_scopes", "owner_refs")
+            }
+        )
+        view = registry.store.for_invocation(address, principal)
+        self.assertFalse(view.projection_is_fresh(receipt["runtime_projection_id"]))
+
+    def test_popen_failure_releases_runtime_guard_and_retains_failed_receipt(self) -> None:
+        preview = preview_runtime_migration(self.project)
+        apply_runtime_migration(self.project, preview["expected_digest"])
+        registry = project.load_runtime_registry(self.project)
+        address = registry.project_runtime().address
+        attempted = threading.Event()
+        completed = threading.Event()
+        writer: threading.Thread | None = None
+        original_budget = launch_module._context_budget
+
+        def write_contract() -> None:
+            attempted.set()
+            registry.store.save_projection_contract_source(
+                address,
+                ProjectionSourceKind.MANIFEST,
+                "project-manifest",
+                '{"changed":"after-failed-handoff"}',
+            )
+            completed.set()
+
+        def budget(*args: object, **kwargs: object) -> object:
+            nonlocal writer
+            writer = threading.Thread(target=write_contract)
+            writer.start()
+            return original_budget(*args, **kwargs)
+
+        def popen(*args: object, **kwargs: object) -> object:
+            self.assertTrue(attempted.wait(2))
+            self.assertFalse(completed.is_set())
+            raise OSError("injected process creation failure")
+
+        with (
+            patch(
+                "astra_session.launch._resolved_provider_command",
+                return_value=[sys.executable, "-c", "pass"],
+            ),
+            patch("astra_session.launch._context_budget", side_effect=budget),
+            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(OSError, "injected process"),
+        ):
+            launch(self.bound_store, self.bound["id"], "gemini")
+
+        self.assertIsNotNone(writer)
+        writer.join(2)
+        self.assertFalse(writer.is_alive())
+        self.assertTrue(completed.is_set())
+        receipt = self.bound_store.read(self.bound["id"])["launches"][0]
+        self.assertEqual(receipt["status"], "launch-failed")
+        self.assertTrue(Path(receipt["instruction_snapshot"]).is_file())
+        self.assertFalse(receipt["instructions_supplied"])
+
+    def test_projection_stale_before_guard_entry_creates_no_launch_artifacts(self) -> None:
+        preview = preview_runtime_migration(self.project)
+        apply_runtime_migration(self.project, preview["expected_digest"])
+        registry = project.load_runtime_registry(self.project)
+        address = registry.project_runtime().address
+        original_build = launch_module.ProjectionBuilder.build
+        popen_calls = 0
+
+        def build(*args: object, **kwargs: object) -> object:
+            built = original_build(*args, **kwargs)
+            registry.store.save_projection_contract_source(
+                address,
+                ProjectionSourceKind.METHOD,
+                "project-method",
+                '{"changed":"before-guard-entry"}',
+            )
+            return built
+
+        def popen(*args: object, **kwargs: object) -> object:
+            nonlocal popen_calls
+            popen_calls += 1
+            raise AssertionError("stale launch must not create a process")
+
+        snapshots = self.bound_store.directory(self.bound["id"]) / "launch-snapshots"
+        before = set(snapshots.glob("*")) if snapshots.exists() else set()
+        with (
+            patch.object(
+                launch_module.ProjectionBuilder,
+                "build",
+                autospec=True,
+                side_effect=build,
+            ),
+            patch(
+                "astra_session.launch._resolved_provider_command",
+                return_value=[sys.executable, "-c", "pass"],
+            ),
+            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            self.assertRaisesRegex(ValueError, "stale"),
+        ):
+            launch(self.bound_store, self.bound["id"], "gemini")
+
+        after = set(snapshots.glob("*")) if snapshots.exists() else set()
+        self.assertEqual(popen_calls, 0)
+        self.assertEqual(self.bound_store.read(self.bound["id"])["launches"], [])
+        self.assertEqual(after, before)
+
     def test_first_post_migration_launch_creates_runtime_authority_and_projection(
         self,
     ) -> None:

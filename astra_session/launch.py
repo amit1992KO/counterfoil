@@ -11,14 +11,15 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .context_budget import measure_launch_context
 from .lifecycle import context_inventory
-from .project import SETUP_PENDING, safe_path
+from .project import SETUP_PENDING, project_lock, safe_path
 from .projection import ProjectionBuilder
 from .providers import NATIVE_PROVIDERS, build_native_command
 from .runtime_contracts import (
@@ -151,7 +152,18 @@ def _prompt_for_launch(session: dict, attachment_id: str) -> tuple[str, BuiltPro
 
 def _assert_runtime_projection_fresh(session: dict, projection: BuiltProjection | None) -> None:
     """Recheck exact persisted pins immediately before launch preparation continues."""
+    with _runtime_projection_launch_guard(session, projection):
+        return
+
+
+@contextmanager
+def _runtime_projection_launch_guard(
+    session: dict,
+    projection: BuiltProjection | None,
+) -> Iterator[BuiltProjection | None]:
+    """Hold project then runtime-state shared locks through native process creation."""
     if projection is None:
+        yield None
         return
     from .project import load_runtime_registry
 
@@ -164,15 +176,14 @@ def _assert_runtime_projection_fresh(session: dict, projection: BuiltProjection 
             for key in ("agent_id", "invocation_id", "permitted_scopes", "owner_refs")
         }
     )
-    registry = load_runtime_registry(Path(session["project"]))
-    view = registry.store.for_invocation(projection.receipt.runtime, principal)
-    if view.principal != principal:
-        raise ValueError("Migrated launch declaration does not match saved authority")
-    persisted = view.get_projection(projection.receipt.projection_id, projection.receipt.digest)
-    if persisted != projection or not view.projection_is_fresh(
-        projection.receipt.projection_id
-    ):
-        raise ValueError("Runtime launch projection is stale; build a fresh projection")
+    selected = Path(session["project"])
+    with project_lock(selected, write=False):
+        registry = load_runtime_registry(selected)
+        view = registry.store.for_invocation(projection.receipt.runtime, principal)
+        if view.principal != principal:
+            raise ValueError("Migrated launch declaration does not match saved authority")
+        with view.guard_projection_launch(projection) as persisted:
+            yield persisted
 
 
 def provider_command(
@@ -651,83 +662,11 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         if projection is None
         else _resolved_provider_command(provider, session, provider_id, extra or [], prompt)
     )
-    _assert_runtime_projection_fresh(session, projection)
-    context_budget = _context_budget(session, prompt)
     launch_id = uuid.uuid4().hex[:12]
     started_at = now()
-    snapshot_path, prompt_digest, context_digest = _persist_instruction_snapshot(
-        store,
-        session_id,
-        launch_id,
-        provider,
-        started_at,
-        session,
-        prompt,
-        context_budget,
-        projection,
-    )
-    entry = {
-        "id": launch_id,
-        "provider": provider,
-        "provider_session_id": provider_id if provider == "claude" else None,
-        "started_at": started_at,
-        "ended_at": None,
-        "status": "starting",
-        "exit_code": None,
-        "method_revision": session["method_revision"],
-        "method_digest": _method_digest(session),
-        "method_source": session.get("method_source", "session"),
-        "project_id": session.get("project_id"),
-        **{key: session.get(key) for key in ("work_ref", "lane_ref", "worker_ref")},
-        "instructions_supplied": False,
-        "instruction_status": "prepared-in-native-argv",
-        "instruction_snapshot": str(snapshot_path),
-        "prompt_digest": prompt_digest,
-        "context_digest": context_digest,
-        "context_budget_digest": _json_digest(context_budget),
-        "context_budget_status": context_budget["prompt"]["allocation_status"],
-        "runtime_projection_id": (
-            None if projection is None else projection.receipt.projection_id
-        ),
-        "runtime_projection_digest": (
-            None if projection is None else projection.receipt.digest
-        ),
-        "pid": None,
-        "process_fingerprint": None,
-        "launcher_pid": os.getpid(),
-        "launcher_fingerprint": process_probe(os.getpid()).fingerprint,
-        "observation": (
-            "native-log-unlinked"
-            if provider in {"claude", "codex"}
-            else "native-log-unsupported"
-        ),
-        "log_support": (
-            "assigned-by-session-id"
-            if provider == "claude"
-            else "discoverable-by-unique-prompt"
-            if provider == "codex"
-            else "unsupported"
-        ),
-    }
-    store.update(session_id, lambda value: value["launches"].append(entry))
-    project_label = session.get("project_id") or Path(session["project"]).name
-    print(
-        f"Astra project {project_label}; method revision {session['method_revision']} "
-        f"digest {_method_digest(session)[:12]}; instructions prepared.",
-        file=sys.stderr,
-        flush=True,
-    )
-    if provider == "claude":
-        log = claude_log_path(session["project"], provider_id)
-        store.add_source(session_id, provider, log, launch_id=launch_id)
-        entry["observation"] = "native-log-path-assigned-by-session-id"
-    environment = dict(os.environ)
-    environment.update(
-        {
-            "ASTRA_SESSION_ID": session_id,
-            "ASTRA_METHOD_REVISION": str(session["method_revision"]),
-        }
-    )
+    entry: dict[str, object] = {}
+    snapshot_path: Path | None = None
+    starting_recorded = False
 
     def mark(**fields: object) -> None:
         def change(value: dict) -> None:
@@ -741,7 +680,89 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
     finished = threading.Event()
     watcher = None
     try:
-        process = subprocess.Popen(command, cwd=session["project"], env=environment)
+        with _runtime_projection_launch_guard(session, projection):
+            context_budget = _context_budget(session, prompt)
+            snapshot_path, prompt_digest, context_digest = _persist_instruction_snapshot(
+                store,
+                session_id,
+                launch_id,
+                provider,
+                started_at,
+                session,
+                prompt,
+                context_budget,
+                projection,
+            )
+            entry = {
+                "id": launch_id,
+                "provider": provider,
+                "provider_session_id": provider_id if provider == "claude" else None,
+                "started_at": started_at,
+                "ended_at": None,
+                "status": "starting",
+                "exit_code": None,
+                "method_revision": session["method_revision"],
+                "method_digest": _method_digest(session),
+                "method_source": session.get("method_source", "session"),
+                "project_id": session.get("project_id"),
+                **{key: session.get(key) for key in ("work_ref", "lane_ref", "worker_ref")},
+                "instructions_supplied": False,
+                "instruction_status": "prepared-in-native-argv",
+                "instruction_snapshot": str(snapshot_path),
+                "prompt_digest": prompt_digest,
+                "context_digest": context_digest,
+                "context_budget_digest": _json_digest(context_budget),
+                "context_budget_status": context_budget["prompt"]["allocation_status"],
+                "runtime_projection_id": (
+                    None if projection is None else projection.receipt.projection_id
+                ),
+                "runtime_projection_digest": (
+                    None if projection is None else projection.receipt.digest
+                ),
+                "pid": None,
+                "process_fingerprint": None,
+                "launcher_pid": os.getpid(),
+                "launcher_fingerprint": process_probe(os.getpid()).fingerprint,
+                "observation": (
+                    "native-log-unlinked"
+                    if provider in {"claude", "codex"}
+                    else "native-log-unsupported"
+                ),
+                "log_support": (
+                    "assigned-by-session-id"
+                    if provider == "claude"
+                    else "discoverable-by-unique-prompt"
+                    if provider == "codex"
+                    else "unsupported"
+                ),
+            }
+            store.update(session_id, lambda value: value["launches"].append(entry))
+            starting_recorded = True
+            project_label = session.get("project_id") or Path(session["project"]).name
+            print(
+                f"Astra project {project_label}; method revision "
+                f"{session['method_revision']} digest {_method_digest(session)[:12]}; "
+                "instructions prepared.",
+                file=sys.stderr,
+                flush=True,
+            )
+            if provider == "claude":
+                log = claude_log_path(session["project"], provider_id)
+                store.add_source(session_id, provider, log, launch_id=launch_id)
+                entry["observation"] = "native-log-path-assigned-by-session-id"
+            environment = dict(os.environ)
+            environment.update(
+                {
+                    "ASTRA_SESSION_ID": session_id,
+                    "ASTRA_METHOD_REVISION": str(session["method_revision"]),
+                }
+            )
+            process = subprocess.Popen(
+                command,
+                cwd=session["project"],
+                env=environment,
+                close_fds=True,
+            )
         mark(
             status="running",
             pid=process.pid,
@@ -788,12 +809,20 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
         mark(status="exited" if code == 0 else "failed", exit_code=code, ended_at=now())
         return code if code >= 0 else 128 - code
     except BaseException as exc:
-        mark(
-            status="launch-failed" if process is None else "interrupted",
-            ended_at=now() if process is None else None,
-            launcher_error_at=now(),
-            error=type(exc).__name__,
-        )
+        if starting_recorded:
+            try:
+                mark(
+                    status="launch-failed" if process is None else "interrupted",
+                    ended_at=now() if process is None else None,
+                    launcher_error_at=now(),
+                    error=type(exc).__name__,
+                )
+            except BaseException:
+                # Preserve the causal provider/preparation failure. A durable
+                # starting row remains available for local reconciliation.
+                pass
+        elif snapshot_path is not None:
+            snapshot_path.unlink(missing_ok=True)
         raise
     finally:
         finished.set()

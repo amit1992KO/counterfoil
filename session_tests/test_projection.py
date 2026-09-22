@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from astra_session import projection as projection_module
+from astra_session import runtime_store as runtime_store_module
 from astra_session.launch import (
     _assert_runtime_projection_fresh,
     _prompt_for_launch,
@@ -144,6 +145,313 @@ class ProjectionFixture(unittest.TestCase):
 
 
 class ProjectionTests(ProjectionFixture):
+    def test_launch_required_selection_precedes_optional_identity_contracts(self) -> None:
+        self.put(
+            self.record(
+                "optional-identity",
+                category="identity-contract",
+                boundary=RequirementBoundary.OPTIONAL,
+                relevance=1_000_000,
+                value="optional-first-would-crowd" + ("o" * 200),
+            )
+        )
+        self.put(
+            self.record(
+                "required-work",
+                category="work",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+                relevance=0,
+                value="required-must-fit" + ("r" * 300),
+            )
+        )
+
+        built = ProjectionBuilder().build(self.view, self.request(2_900))
+
+        self.assertEqual(built.receipt.status, "ready")
+        self.assertIn("required-must-fit", built.prompt)
+        self.assertNotIn("optional-first-would-crowd", built.prompt)
+        selected = {item.pin.source_id: item.selected for item in built.receipt.inputs}
+        self.assertTrue(selected["required-work"])
+        self.assertFalse(selected["optional-identity"])
+
+    def test_launch_required_exact_fit_succeeds_and_one_byte_below_blocks(self) -> None:
+        self.put(
+            self.record(
+                "required-work",
+                category="work",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+                value="required-must-fit" + ("r" * 300),
+            )
+        )
+
+        with self.assertRaises(ProjectionBlocked) as below:
+            ProjectionBuilder().build(self.view, self.request(2_807))
+        exact = ProjectionBuilder().build(self.view, self.request(2_808))
+
+        self.assertEqual(below.exception.receipt.status, "blocked")
+        self.assertEqual(exact.receipt.status, "ready")
+        self.assertEqual(exact.receipt.byte_count, 2_808)
+        self.assertIn("required-must-fit", exact.prompt)
+
+    def test_selection_renders_once_after_linear_candidate_fit_accounting(self) -> None:
+        with self.store.transaction(write=True) as database:
+            for number in range(200):
+                self.store.put_record_in_transaction(
+                    database,
+                    self.record(
+                        f"linear-{number:03d}",
+                        value="v" * 200,
+                        relevance=number,
+                    ),
+                )
+        with (
+            patch(
+                "astra_session.projection._render",
+                wraps=projection_module._render,
+            ) as render,
+            patch(
+                "astra_session.projection._encode_selected_block",
+                wraps=projection_module._encode_selected_block,
+            ) as encode,
+        ):
+            built = ProjectionBuilder().build(self.view, self.request(12_000))
+
+        self.assertEqual(render.call_count, 1)
+        self.assertEqual(encode.call_count, len(built.receipt.inputs))
+        self.assertLessEqual(built.receipt.byte_count, 12_000)
+
+    def test_exact_ten_thousand_record_candidates_persist_compact_exact_receipt(
+        self,
+    ) -> None:
+        with self.store.transaction(write=True) as database:
+            for number in range(10_000):
+                self.store.put_record_in_transaction(
+                    database,
+                    self.record(f"scale-{number:05d}", value=number),
+                )
+
+        built = ProjectionBuilder().build(self.view, self.request(4_000))
+        loaded = self.view.get_projection(
+            built.receipt.projection_id,
+            built.receipt.digest,
+        )
+
+        self.assertEqual(len(built.receipt.inputs), 10_001)
+        self.assertEqual(loaded, built)
+        with self.store.transaction() as database:
+            row = database.execute(
+                "SELECT length(CAST(receipt_json AS BLOB)) AS receipt_bytes "
+                "FROM runtime_projections WHERE projection_id=?",
+                (built.receipt.projection_id,),
+            ).fetchone()
+            input_count = database.execute(
+                "SELECT count(*) FROM runtime_projection_inputs WHERE projection_id=?",
+                (built.receipt.projection_id,),
+            ).fetchone()[0]
+        self.assertLessEqual(row["receipt_bytes"], 256_000)
+        self.assertEqual(input_count, 10_001)
+        cursor = None
+        paged: list[dict[str, object]] = []
+        while True:
+            page = self.view.projection_inputs(
+                built.receipt.projection_id,
+                cursor,
+                777,
+                omitted_only=True,
+            )
+            paged.extend(page.items)
+            if page.complete:
+                break
+            cursor = page.next_cursor
+        expected = [item.as_dict() for item in built.receipt.inputs if not item.selected]
+        self.assertEqual(paged, expected)
+
+    def test_compact_receipt_rejects_missing_normalized_input_row(self) -> None:
+        self.put(self.record("first"))
+        self.put(self.record("second"))
+        built = ProjectionBuilder().build(self.view, self.request())
+        with self.store.transaction(write=True) as database:
+            database.execute(
+                "DELETE FROM runtime_projection_inputs WHERE projection_id=? "
+                "AND ordinal=(SELECT max(ordinal) FROM runtime_projection_inputs "
+                "WHERE projection_id=?)",
+                (built.receipt.projection_id, built.receipt.projection_id),
+            )
+
+        with self.assertRaisesRegex(ValueError, "input rows|identity"):
+            self.view.get_projection(built.receipt.projection_id)
+
+    def test_compact_receipt_and_schema_marker_are_explicitly_versioned(self) -> None:
+        built = ProjectionBuilder().build(self.view, self.request())
+        with self.store.transaction() as database:
+            marker = database.execute(
+                "SELECT version FROM runtime_schema_migrations WHERE name='projection-search'"
+            ).fetchone()[0]
+            header = json.loads(
+                database.execute(
+                    "SELECT receipt_json FROM runtime_projections WHERE projection_id=?",
+                    (built.receipt.projection_id,),
+                ).fetchone()[0]
+            )
+
+        self.assertEqual(marker, "2")
+        self.assertEqual(header["storage_schema"], "normalized-receipt-v2")
+        self.assertEqual(header["input_count"], len(built.receipt.inputs))
+        self.assertRegex(header["inputs_digest"], r"^[a-f0-9]{64}$")
+
+    def test_skill_evidence_is_normalized_beyond_single_json_body_limit(self) -> None:
+        record = self.record("many-skills")
+        record["applicability"]["declared_skills"] = [  # type: ignore[index]
+            f"skill-{number:04d}" for number in range(2_000)
+        ]
+        self.put(record)
+
+        built = ProjectionBuilder().build(self.view, self.request())
+        loaded = self.view.get_projection(built.receipt.projection_id)
+
+        self.assertEqual(loaded, built)
+        self.assertEqual(len(loaded.receipt.skill_evidence), 2_000)
+        with self.store.transaction() as database:
+            rows = database.execute(
+                "SELECT count(*) FROM runtime_projection_skills WHERE projection_id=?",
+                (built.receipt.projection_id,),
+            ).fetchone()[0]
+        self.assertEqual(rows, 2_000)
+
+    def test_v1_full_receipt_upgrades_transactionally_and_retries_without_alias(
+        self,
+    ) -> None:
+        self.put(self.record("legacy-evidence"))
+        built = ProjectionBuilder().build(self.view, self.request())
+        legacy_id = "projection:" + runtime_store_module._legacy_projection_identity_digest(
+            built.receipt.request,
+            self.principal,
+            built.receipt.status,
+            built.receipt.digest,
+            built.receipt.inputs,
+            built.receipt.snapshot_fences,
+        )
+        legacy_receipt = built.receipt.as_dict()
+        legacy_receipt["projection_id"] = legacy_id
+        legacy_bytes = json.dumps(
+            legacy_receipt,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        with self.store.transaction(write=True) as database:
+            database.execute(
+                "UPDATE runtime_projection_inputs SET projection_id=? WHERE projection_id=?",
+                (legacy_id, built.receipt.projection_id),
+            )
+            database.execute(
+                "DELETE FROM runtime_projection_skills WHERE projection_id=?",
+                (built.receipt.projection_id,),
+            )
+            database.execute(
+                "UPDATE runtime_projections SET projection_id=?, receipt_json=?, "
+                "skill_evidence_json='[]' WHERE projection_id=?",
+                (legacy_id, legacy_bytes, built.receipt.projection_id),
+            )
+            database.execute(
+                "UPDATE runtime_schema_migrations SET version='1' "
+                "WHERE name='projection-search'"
+            )
+
+        reopened = RuntimeStore(self.root / "runtime-v2.db", "project-one", "replica-one")
+        reopened_view = reopened.for_invocation(self.runtime, self.principal)
+        retried = ProjectionBuilder().build(reopened_view, self.request())
+
+        self.assertEqual(retried.receipt.projection_id, legacy_id)
+        with reopened.transaction() as database:
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM runtime_projections").fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                database.execute(
+                    "SELECT receipt_json FROM runtime_projections WHERE projection_id=?",
+                    (legacy_id,),
+                ).fetchone()[0],
+                legacy_bytes,
+            )
+            self.assertEqual(
+                database.execute(
+                    "SELECT version FROM runtime_schema_migrations "
+                    "WHERE name='projection-search'"
+                ).fetchone()[0],
+                "2",
+            )
+
+    def test_v1_skill_backfill_and_marker_roll_back_together(self) -> None:
+        record = self.record("legacy-skill")
+        record["applicability"]["declared_skills"] = ["skill-one"]  # type: ignore[index]
+        self.put(record)
+        built = ProjectionBuilder().build(self.view, self.request())
+        legacy_receipt = json.dumps(
+            built.receipt.as_dict(),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        legacy_skills = json.dumps(
+            [item.as_dict() for item in built.receipt.skill_evidence],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        with self.store.transaction(write=True) as database:
+            database.execute("DELETE FROM runtime_projection_skills")
+            database.execute(
+                "UPDATE runtime_projections SET receipt_json=?, skill_evidence_json=?",
+                (legacy_receipt, legacy_skills),
+            )
+            database.execute(
+                "UPDATE runtime_schema_migrations SET version='1' "
+                "WHERE name='projection-search'"
+            )
+        reopened = RuntimeStore(self.root / "runtime-v2.db", "project-one", "replica-one")
+
+        def fail(boundary: str) -> None:
+            if boundary == "before-projection-schema-v2-marker":
+                raise RuntimeError("injected v2 marker failure")
+
+        with (
+            patch("astra_session.runtime_store._projection_checkpoint", side_effect=fail),
+            self.assertRaisesRegex(RuntimeError, "marker failure"),
+        ):
+            reopened.ensure_projection_schema()
+        with reopened.transaction() as database:
+            self.assertEqual(
+                database.execute(
+                    "SELECT version FROM runtime_schema_migrations "
+                    "WHERE name='projection-search'"
+                ).fetchone()[0],
+                "1",
+            )
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM runtime_projection_skills").fetchone()[
+                    0
+                ],
+                0,
+            )
+
+        reopened.ensure_projection_schema()
+        with reopened.transaction() as database:
+            self.assertEqual(
+                database.execute("SELECT count(*) FROM runtime_projection_skills").fetchone()[
+                    0
+                ],
+                1,
+            )
+            self.assertEqual(
+                database.execute(
+                    "SELECT version FROM runtime_schema_migrations "
+                    "WHERE name='projection-search'"
+                ).fetchone()[0],
+                "2",
+            )
+
     def test_snapshot_fences_stale_new_scoped_candidates_but_not_siblings(self) -> None:
         initial = ProjectionBuilder().build(self.view, self.request())
         self.assertEqual(
@@ -427,6 +735,7 @@ class ProjectionTests(ProjectionFixture):
             self.view.get_projection(built.receipt.projection_id, built.receipt.digest),
             built,
         )
+        (self.root / ".astra").mkdir()
         with patch("astra_session.project.load_runtime_registry", return_value=registry):
             _assert_runtime_projection_fresh(migrated, built)
         self.store.save_projection_contract_source(
