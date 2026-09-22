@@ -77,6 +77,12 @@ _SCHEMA = (
     "CREATE TABLE runtime_messages("
     "sequence INTEGER PRIMARY KEY AUTOINCREMENT, runtime_id TEXT NOT NULL, "
     "message_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL, recorded_at TEXT NOT NULL)",
+    "CREATE TABLE runtime_checkpoints("
+    "runtime_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, "
+    "state_json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    "CREATE TABLE runtime_provider_work("
+    "message_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, state TEXT NOT NULL, "
+    "body_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
     "CREATE TABLE runtime_mailbox("
     "sequence INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE, "
     "retry_key TEXT NOT NULL UNIQUE, target_runtime_id TEXT NOT NULL, "
@@ -94,6 +100,8 @@ _SCHEMA = (
     "CREATE INDEX runtime_edges_by_runtime ON runtime_edges(runtime_id, sequence)",
     "CREATE INDEX runtime_edges_by_kind ON runtime_edges(runtime_id, kind, sequence)",
     "CREATE INDEX runtime_messages_by_runtime ON runtime_messages(runtime_id, sequence)",
+    "CREATE INDEX runtime_provider_work_by_runtime_state "
+    "ON runtime_provider_work(runtime_id, state, message_id)",
     "CREATE INDEX runtime_mailbox_by_target_state "
     "ON runtime_mailbox(target_runtime_id, state, sequence)",
     "CREATE INDEX runtime_mailbox_by_state_lease "
@@ -484,6 +492,222 @@ class RuntimeStore:
         if not isinstance(db, sqlite3.Connection) or not db.in_transaction:
             raise ValueError("An active RuntimeStore transaction is required")
         self._check_identity(db)
+
+    def ensure_runtime_state_schema(self) -> None:
+        """Install and verify the additive lazy-runtime state owned by this store."""
+        statements = (
+            "CREATE TABLE IF NOT EXISTS runtime_checkpoints("
+            "runtime_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, "
+            "state_json TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS runtime_provider_work("
+            "message_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, state TEXT NOT NULL, "
+            "body_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS runtime_provider_work_by_runtime_state "
+            "ON runtime_provider_work(runtime_id, state, message_id)",
+        )
+        with self.transaction(write=True) as database:
+            for statement in statements:
+                database.execute(statement)
+            checkpoint_columns = tuple(
+                row["name"]
+                for row in database.execute("PRAGMA table_info(runtime_checkpoints)")
+            )
+            work_columns = tuple(
+                row["name"]
+                for row in database.execute("PRAGMA table_info(runtime_provider_work)")
+            )
+            indexes = {
+                row["name"]
+                for row in database.execute("PRAGMA index_list(runtime_provider_work)")
+            }
+        if checkpoint_columns != ("runtime_id", "generation", "state_json", "updated_at"):
+            raise ValueError("Runtime checkpoint schema is incomplete or incompatible")
+        if (
+            work_columns
+            != (
+                "message_id",
+                "runtime_id",
+                "state",
+                "body_json",
+                "created_at",
+                "updated_at",
+            )
+            or "runtime_provider_work_by_runtime_state" not in indexes
+        ):
+            raise ValueError("Runtime provider-work schema is incomplete or incompatible")
+
+    def load_runtime_state_in_transaction(
+        self,
+        db: sqlite3.Connection,
+        address: RuntimeAddress,
+        *,
+        head_limit: int,
+        pending_limit: int,
+    ) -> dict[str, object]:
+        """Load one bounded runtime snapshot without enumerating entities or history."""
+        self._require_transaction_identity(db)
+        self._address(address)
+        head_limit = _page_limit(head_limit)
+        pending_limit = _page_limit(pending_limit)
+        heads = db.execute(
+            "SELECT id, revision, scope, semantic_class, sequence "
+            "FROM runtime_heads INDEXED BY runtime_heads_by_runtime "
+            "WHERE runtime_id=? ORDER BY sequence, id LIMIT ?",
+            (address.runtime_id, head_limit + 1),
+        ).fetchall()
+        mailbox = db.execute(
+            "SELECT message_id, state, sequence FROM runtime_mailbox "
+            "INDEXED BY runtime_mailbox_by_target_state "
+            "WHERE target_runtime_id=? AND state IN ('pending', 'processing') "
+            "ORDER BY sequence LIMIT ?",
+            (address.runtime_id, pending_limit + 1),
+        ).fetchall()
+        visible_mailbox = mailbox[:pending_limit]
+        remaining = max(0, pending_limit - len(visible_mailbox))
+        provider_rows: Sequence[sqlite3.Row] = ()
+        if len(mailbox) <= pending_limit and remaining:
+            provider_rows = db.execute(
+                "SELECT message_id, state FROM runtime_provider_work "
+                "INDEXED BY runtime_provider_work_by_runtime_state "
+                "WHERE runtime_id=? AND state='requires-provider' "
+                "ORDER BY message_id LIMIT ?",
+                (address.runtime_id, remaining + 1),
+            ).fetchall()
+        checkpoint = db.execute(
+            "SELECT generation, state_json, updated_at FROM runtime_checkpoints "
+            "WHERE runtime_id=?",
+            (address.runtime_id,),
+        ).fetchone()
+        pending_complete = len(mailbox) <= pending_limit and len(provider_rows) <= remaining
+        return {
+            "heads": tuple(dict(row) for row in heads[:head_limit]),
+            "heads_complete": len(heads) <= head_limit,
+            "pending_work": tuple(
+                {
+                    "work_id": row["message_id"],
+                    "kind": "message",
+                    "state": row["state"],
+                    "sequence": row["sequence"],
+                }
+                for row in visible_mailbox
+            )
+            + tuple(
+                {
+                    "work_id": row["message_id"],
+                    "kind": "provider",
+                    "state": row["state"],
+                    "sequence": None,
+                }
+                for row in provider_rows[:remaining]
+            ),
+            "pending_complete": pending_complete,
+            "checkpoint": (
+                None
+                if checkpoint is None
+                else {
+                    "generation": checkpoint["generation"],
+                    "state": _decode_body(checkpoint["state_json"], "runtime checkpoint"),
+                    "updated_at": checkpoint["updated_at"],
+                }
+            ),
+        }
+
+    def save_runtime_checkpoint(
+        self,
+        address: RuntimeAddress,
+        state: Mapping[str, object],
+    ) -> dict[str, object]:
+        """Atomically replace one runtime's current resumable checkpoint."""
+        self._address(address)
+        encoded = _canonical_json(state, "runtime checkpoint")
+        timestamp = now()
+        with self.transaction(write=True) as database:
+            row = database.execute(
+                "SELECT generation FROM runtime_checkpoints WHERE runtime_id=?",
+                (address.runtime_id,),
+            ).fetchone()
+            generation = 1 if row is None else row["generation"] + 1
+            database.execute(
+                "INSERT INTO runtime_checkpoints VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(runtime_id) DO UPDATE SET generation=excluded.generation, "
+                "state_json=excluded.state_json, updated_at=excluded.updated_at",
+                (address.runtime_id, generation, encoded, timestamp),
+            )
+        return {
+            "generation": generation,
+            "state": _decode_body(encoded, "runtime checkpoint"),
+            "updated_at": timestamp,
+        }
+
+    def save_provider_work(
+        self,
+        address: RuntimeAddress,
+        message_id: str,
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        """Durably stage provider-required work without invoking a provider."""
+        self._address(address)
+        message_id = _identifier(message_id, "message_id")
+        encoded = _canonical_json(body, "provider-required work")
+        timestamp = now()
+        with self.transaction(write=True) as database:
+            prior = database.execute(
+                "SELECT * FROM runtime_provider_work WHERE message_id=?",
+                (message_id,),
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["runtime_id"] != address.runtime_id
+                    or prior["state"] != "requires-provider"
+                    or prior["body_json"] != encoded
+                ):
+                    raise ValueError("Provider work identity was already used differently")
+                return {
+                    "message_id": prior["message_id"],
+                    "runtime_id": prior["runtime_id"],
+                    "state": prior["state"],
+                    "body": _decode_body(prior["body_json"], "provider work"),
+                    "created_at": prior["created_at"],
+                    "updated_at": prior["updated_at"],
+                }
+            database.execute(
+                "INSERT INTO runtime_provider_work VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    address.runtime_id,
+                    "requires-provider",
+                    encoded,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+        return {
+            "message_id": message_id,
+            "runtime_id": address.runtime_id,
+            "state": "requires-provider",
+            "body": _decode_body(encoded, "provider work"),
+            "created_at": timestamp,
+            "updated_at": timestamp,
+        }
+
+    def get_provider_work(self, message_id: str) -> dict[str, object] | None:
+        """Resolve one exact provider-required work item for the invocation layer."""
+        message_id = _identifier(message_id, "message_id")
+        with self.transaction() as database:
+            row = database.execute(
+                "SELECT * FROM runtime_provider_work WHERE message_id=?",
+                (message_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "message_id": row["message_id"],
+            "runtime_id": row["runtime_id"],
+            "state": row["state"],
+            "body": _decode_body(row["body_json"], "provider work"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
 
     def put_record_in_transaction(
         self, db: sqlite3.Connection, record: Mapping[str, object]
