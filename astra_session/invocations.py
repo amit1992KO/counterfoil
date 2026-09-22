@@ -19,8 +19,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Protocol, Self
 
-from .runtime_contracts import BuiltProjection, RuntimeAddress
-from .runtime_store import RuntimeStore
+from .runtime_contracts import BuiltProjection, InvocationPrincipal, RuntimeAddress
+from .runtime_store import RuntimeReadView, RuntimeStore
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -95,18 +95,21 @@ def _request_digest(value: object) -> str:
 class InvocationState(StrEnum):
     PREPARED = "prepared"
     TERMINAL_OPENING = "terminal-opening"
-    TERMINAL_OPENED = "terminal-opened"
+    TERMINAL_LAUNCH_ACCEPTED = "terminal-launch-accepted"
     TERMINAL_UNCERTAIN = "terminal-uncertain"
     CHECKPOINTED = "checkpointed"
     COMPLETED = "completed"
     FAILED = "failed"
 
 
-_TERMINAL_STATES = {
-    InvocationState.CHECKPOINTED,
-    InvocationState.COMPLETED,
-    InvocationState.FAILED,
+_NORMAL_TRANSITION_STATES = {
+    InvocationState.PREPARED,
+    InvocationState.TERMINAL_LAUNCH_ACCEPTED,
 }
+
+
+class TerminalReconciliationOutcome(StrEnum):
+    ABANDONED = "abandoned"
 
 
 @dataclass(frozen=True)
@@ -306,7 +309,11 @@ class InvocationReceipt:
     result_ref: str | None = None
     terminal_handoff_id: str | None = None
     terminal_reference: str | None = None
-    terminal_opened_at: str | None = None
+    terminal_accepted_at: str | None = None
+    terminal_handoff_digest: str | None = None
+    terminal_evidence_json: str | None = None
+    terminal_acquisition_token: str | None = None
+    terminal_reconciliation_ref: str | None = None
 
     def __post_init__(self) -> None:
         _identifier(self.invocation_id, "invocation_id")
@@ -348,8 +355,20 @@ class InvocationReceipt:
         _optional_reference(self.result_ref, "result_ref")
         _optional_identifier(self.terminal_handoff_id, "terminal_handoff_id")
         _optional_reference(self.terminal_reference, "terminal_reference")
-        if self.terminal_opened_at is not None:
-            _timestamp(self.terminal_opened_at, "terminal_opened_at")
+        if self.terminal_accepted_at is not None:
+            _timestamp(self.terminal_accepted_at, "terminal_accepted_at")
+        if self.terminal_handoff_digest is not None:
+            _sha256(self.terminal_handoff_digest, "terminal_handoff_digest")
+        if self.terminal_evidence_json is not None:
+            evidence = _reference(self.terminal_evidence_json, "terminal_evidence_json")
+            try:
+                decoded = json.loads(evidence)
+            except json.JSONDecodeError as exc:
+                raise ValueError("terminal_evidence_json must be canonical JSON") from exc
+            if _canonical(decoded) != evidence:
+                raise ValueError("terminal_evidence_json must be canonical JSON")
+        _optional_identifier(self.terminal_acquisition_token, "terminal_acquisition_token")
+        _optional_reference(self.terminal_reconciliation_ref, "terminal_reconciliation_ref")
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -374,7 +393,11 @@ class InvocationReceipt:
             "result_ref": self.result_ref,
             "terminal_handoff_id": self.terminal_handoff_id,
             "terminal_reference": self.terminal_reference,
-            "terminal_opened_at": self.terminal_opened_at,
+            "terminal_accepted_at": self.terminal_accepted_at,
+            "terminal_handoff_digest": self.terminal_handoff_digest,
+            "terminal_evidence_json": self.terminal_evidence_json,
+            "terminal_acquisition_token": self.terminal_acquisition_token,
+            "terminal_reconciliation_ref": self.terminal_reconciliation_ref,
         }
 
     @classmethod
@@ -401,7 +424,11 @@ class InvocationReceipt:
             "result_ref",
             "terminal_handoff_id",
             "terminal_reference",
-            "terminal_opened_at",
+            "terminal_accepted_at",
+            "terminal_handoff_digest",
+            "terminal_evidence_json",
+            "terminal_acquisition_token",
+            "terminal_reconciliation_ref",
         }
         if not isinstance(value, dict) or set(value) != expected:
             raise ValueError("InvocationReceipt has an invalid field set")
@@ -449,12 +476,42 @@ class InvocationReceipt:
             terminal_reference=_optional_reference(
                 value["terminal_reference"], "terminal_reference"
             ),
-            terminal_opened_at=(
+            terminal_accepted_at=(
                 None
-                if value["terminal_opened_at"] is None
-                else _timestamp(value["terminal_opened_at"], "terminal_opened_at")
+                if value["terminal_accepted_at"] is None
+                else _timestamp(value["terminal_accepted_at"], "terminal_accepted_at")
+            ),
+            terminal_handoff_digest=(
+                None
+                if value["terminal_handoff_digest"] is None
+                else _sha256(value["terminal_handoff_digest"], "terminal_handoff_digest")
+            ),
+            terminal_evidence_json=_optional_reference(
+                value["terminal_evidence_json"], "terminal_evidence_json"
+            ),
+            terminal_acquisition_token=_optional_identifier(
+                value["terminal_acquisition_token"], "terminal_acquisition_token"
+            ),
+            terminal_reconciliation_ref=_optional_reference(
+                value["terminal_reconciliation_ref"], "terminal_reconciliation_ref"
             ),
         )
+
+
+@dataclass(frozen=True)
+class TerminalHandoffReservation:
+    receipt: InvocationReceipt
+    acquired: bool
+    acquisition_token: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.receipt, InvocationReceipt):
+            raise ValueError("receipt must be an InvocationReceipt")
+        if type(self.acquired) is not bool:
+            raise ValueError("acquired must be a boolean")
+        _identifier(self.acquisition_token, "acquisition_token")
+        if self.receipt.terminal_acquisition_token != self.acquisition_token:
+            raise ValueError("reservation token does not match the durable receipt")
 
 
 class InvocationLedger(Protocol):
@@ -488,15 +545,30 @@ class InvocationLedger(Protocol):
         new_receipt: InvocationReceipt,
     ) -> InvocationReceipt: ...
 
+    def acquire_terminal(
+        self,
+        retry_key: str,
+        request_digest: str,
+        expected_revision: int,
+        receipt: InvocationReceipt,
+    ) -> TerminalHandoffReservation: ...
+
+    def projection_view(self, receipt: InvocationReceipt) -> RuntimeReadView: ...
+
 
 class MemoryInvocationLedger:
     """Process-local test ledger matching the required durable transactional contract."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        projection_view_resolver: Callable[[InvocationReceipt], RuntimeReadView] | None = None,
+    ) -> None:
         self._lock = RLock()
         self._receipts: dict[str, InvocationReceipt] = {}
         self._retries: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
         self._threads: dict[str, str] = {}
+        self._projection_view_resolver = projection_view_resolver
 
     def get(self, invocation_id: str) -> InvocationReceipt:
         invocation_id = _identifier(invocation_id, "invocation_id")
@@ -595,6 +667,50 @@ class MemoryInvocationLedger:
                 (old_receipt.invocation_id, new_receipt.invocation_id),
             )
             return new_receipt
+
+    def acquire_terminal(
+        self,
+        retry_key: str,
+        request_digest: str,
+        expected_revision: int,
+        receipt: InvocationReceipt,
+    ) -> TerminalHandoffReservation:
+        with self._lock:
+            replay = self.replay("terminal-begin", retry_key, request_digest)
+            if replay is not None:
+                current = replay[0]
+                if current.terminal_acquisition_token is None:
+                    raise ValueError("terminal reservation has no acquisition token")
+                return TerminalHandoffReservation(
+                    current,
+                    False,
+                    current.terminal_acquisition_token,
+                )
+            current = self.get(receipt.invocation_id)
+            if current.revision != expected_revision:
+                raise ValueError("invocation revision conflict")
+            if receipt.revision != expected_revision + 1:
+                raise ValueError("terminal reservation must advance exactly one revision")
+            self._receipts[receipt.invocation_id] = receipt
+            self._retries[("terminal-begin", retry_key)] = (
+                request_digest,
+                (receipt.invocation_id,),
+            )
+            if receipt.terminal_acquisition_token is None:
+                raise ValueError("terminal reservation has no acquisition token")
+            return TerminalHandoffReservation(
+                receipt,
+                True,
+                receipt.terminal_acquisition_token,
+            )
+
+    def projection_view(self, receipt: InvocationReceipt) -> RuntimeReadView:
+        if self._projection_view_resolver is None:
+            raise ValueError("memory ledger has no Task 7 projection authority")
+        view = self._projection_view_resolver(receipt)
+        if not isinstance(view, RuntimeReadView):
+            raise ValueError("projection authority did not return a RuntimeReadView")
+        return view
 
 
 _LEDGER_SCHEMA = (
@@ -867,6 +983,26 @@ class RuntimeStoreInvocationLedger:
                 raise ValueError("Visible thread pointer is inconsistent")
             return receipt
 
+    def projection_view(self, receipt: InvocationReceipt) -> RuntimeReadView:
+        self._address(receipt)
+        with self._store.transaction() as database:
+            row = database.execute(
+                "SELECT runtime_id, principal_json FROM runtime_invocations "
+                "WHERE invocation_id=?",
+                (receipt.invocation_id,),
+            ).fetchone()
+        if row is None or row["runtime_id"] != receipt.runtime.runtime_id:
+            raise ValueError("invocation has no saved scoped projection authority")
+        principal = InvocationPrincipal.from_dict(
+            self._decode_json(row["principal_json"], "invocation principal")
+        )
+        if (
+            principal.invocation_id != receipt.invocation_id
+            or principal.agent_id != receipt.agent_id
+        ):
+            raise ValueError("saved projection authority does not match invocation")
+        return self._store.for_invocation(receipt.runtime, principal)
+
     def replay(
         self, operation: str, retry_key: str, request_digest: str
     ) -> tuple[InvocationReceipt, ...] | None:
@@ -958,6 +1094,66 @@ class RuntimeStoreInvocationLedger:
             )
         return receipt
 
+    def acquire_terminal(
+        self,
+        retry_key: str,
+        request_digest: str,
+        expected_revision: int,
+        receipt: InvocationReceipt,
+    ) -> TerminalHandoffReservation:
+        with self._store.transaction(write=True) as database:
+            replay = self._replay(
+                database,
+                "terminal-begin",
+                retry_key,
+                request_digest,
+            )
+            if replay is not None:
+                current = replay[0]
+                if current.terminal_acquisition_token is None:
+                    raise ValueError("terminal reservation has no acquisition token")
+                return TerminalHandoffReservation(
+                    current,
+                    False,
+                    current.terminal_acquisition_token,
+                )
+            current = self._load(database, receipt.invocation_id)
+            if current.revision != expected_revision:
+                raise ValueError("invocation revision conflict")
+            if receipt.revision != expected_revision + 1 or not self._same_attribution(
+                current, receipt
+            ):
+                raise ValueError("terminal reservation changed immutable attribution")
+            changed = database.execute(
+                "UPDATE runtime_invocation_receipts SET revision=?, state=?, "
+                "receipt_json=?, updated_at=? WHERE invocation_id=? AND revision=?",
+                (
+                    receipt.revision,
+                    receipt.state.value,
+                    _canonical(receipt.as_dict()),
+                    receipt.updated_at,
+                    receipt.invocation_id,
+                    expected_revision,
+                ),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("invocation revision conflict")
+            self._save_retry(
+                database,
+                "terminal-begin",
+                retry_key,
+                request_digest,
+                (receipt.invocation_id,),
+                receipt.updated_at,
+            )
+        if receipt.terminal_acquisition_token is None:
+            raise ValueError("terminal reservation has no acquisition token")
+        return TerminalHandoffReservation(
+            receipt,
+            True,
+            receipt.terminal_acquisition_token,
+        )
+
     def change_focus(
         self,
         retry_key: str,
@@ -1046,6 +1242,18 @@ class InvocationService:
     def current_for_thread(self, visible_thread_id: str) -> InvocationReceipt:
         return self._ledger.current_for_thread(visible_thread_id)
 
+    def projection_view(self, invocation_id: str) -> RuntimeReadView:
+        receipt = self.get(invocation_id)
+        view = self._ledger.projection_view(receipt)
+        if (
+            view.address != receipt.runtime
+            or view.governing_address != receipt.runtime
+            or view.principal.invocation_id != receipt.invocation_id
+            or view.principal.agent_id != receipt.agent_id
+        ):
+            raise ValueError("resolved projection view authority does not match invocation")
+        return view
+
     def open(self, request: OpenInvocationRequest) -> InvocationReceipt:
         if not isinstance(request, OpenInvocationRequest):
             raise ValueError("request must be an OpenInvocationRequest")
@@ -1082,8 +1290,10 @@ class InvocationService:
         if replay is not None:
             return replay[1]
         current = self.get(request.current_invocation_id)
-        if current.state in _TERMINAL_STATES:
-            raise ValueError("cannot change focus from a terminal invocation")
+        if current.state not in _NORMAL_TRANSITION_STATES:
+            if current.state is InvocationState.TERMINAL_UNCERTAIN:
+                raise ValueError("cannot change focus while terminal handoff is uncertain")
+            raise ValueError("cannot change focus from this invocation state")
         if current.revision != request.expected_revision:
             raise ValueError("invocation revision conflict")
         if (
@@ -1136,35 +1346,38 @@ class InvocationService:
         expected_revision: int,
         retry_key: str,
         handoff_digest: str,
-    ) -> InvocationReceipt:
+        acquisition_token: str,
+        evidence_json: str,
+    ) -> TerminalHandoffReservation:
         request = {
             "invocation_id": _identifier(invocation_id, "invocation_id"),
             "expected_revision": _nonnegative(expected_revision, "expected_revision"),
             "retry_key": _identifier(retry_key, "retry_key"),
             "handoff_digest": _sha256(handoff_digest, "handoff_digest"),
+            "evidence_json": _reference(evidence_json, "evidence_json"),
         }
         digest = _request_digest(request)
-        replay = self._ledger.replay("terminal-begin", retry_key, digest)
-        if replay is not None:
-            return replay[0]
         current = self.get(invocation_id)
-        if current.state is InvocationState.TERMINAL_UNCERTAIN:
-            raise ValueError(
-                "terminal handoff is uncertain and cannot be retried automatically"
+        if current.state is InvocationState.PREPARED:
+            if current.revision != expected_revision:
+                raise ValueError("invocation revision conflict")
+            now = self._now()
+            receipt = replace(
+                current,
+                state=InvocationState.TERMINAL_OPENING,
+                revision=current.revision + 1,
+                updated_at=now,
+                terminal_handoff_digest=handoff_digest,
+                terminal_evidence_json=evidence_json,
+                terminal_acquisition_token=_identifier(acquisition_token, "acquisition_token"),
             )
-        if current.state is not InvocationState.PREPARED:
-            raise ValueError("invocation is not prepared for a terminal handoff")
-        if current.revision != expected_revision:
-            raise ValueError("invocation revision conflict")
-        now = self._now()
-        receipt = replace(
-            current,
-            state=InvocationState.TERMINAL_OPENING,
-            revision=current.revision + 1,
-            updated_at=now,
-        )
-        return self._ledger.replace(
-            "terminal-begin", retry_key, digest, expected_revision, receipt
+        else:
+            receipt = current
+        return self._ledger.acquire_terminal(
+            retry_key,
+            digest,
+            expected_revision,
+            receipt,
         )
 
     def confirm_terminal_handoff(
@@ -1175,7 +1388,10 @@ class InvocationService:
         retry_key: str,
         handoff_id: str,
         terminal_reference: str | None,
-        opened_at: str,
+        accepted_at: str,
+        acquisition_token: str,
+        evidence_json: str,
+        handoff_digest: str,
     ) -> InvocationReceipt:
         request = {
             "invocation_id": _identifier(invocation_id, "invocation_id"),
@@ -1183,7 +1399,10 @@ class InvocationService:
             "retry_key": _identifier(retry_key, "retry_key"),
             "handoff_id": _identifier(handoff_id, "handoff_id"),
             "terminal_reference": _optional_reference(terminal_reference, "terminal_reference"),
-            "opened_at": _timestamp(opened_at, "opened_at"),
+            "accepted_at": _timestamp(accepted_at, "accepted_at"),
+            "acquisition_token": _identifier(acquisition_token, "acquisition_token"),
+            "evidence_json": _reference(evidence_json, "evidence_json"),
+            "handoff_digest": _sha256(handoff_digest, "handoff_digest"),
         }
         digest = _request_digest(request)
         replay = self._ledger.replay("terminal-confirm", retry_key, digest)
@@ -1192,16 +1411,20 @@ class InvocationService:
         current = self.get(invocation_id)
         if current.state is not InvocationState.TERMINAL_OPENING:
             raise ValueError("terminal handoff was not reserved")
+        if current.terminal_acquisition_token != acquisition_token:
+            raise ValueError("terminal handoff acquisition token mismatch")
         if current.revision != expected_revision:
             raise ValueError("invocation revision conflict")
         receipt = replace(
             current,
-            state=InvocationState.TERMINAL_OPENED,
+            state=InvocationState.TERMINAL_LAUNCH_ACCEPTED,
             revision=current.revision + 1,
-            updated_at=opened_at,
+            updated_at=accepted_at,
             terminal_handoff_id=handoff_id,
             terminal_reference=terminal_reference,
-            terminal_opened_at=opened_at,
+            terminal_accepted_at=accepted_at,
+            terminal_evidence_json=evidence_json,
+            terminal_handoff_digest=handoff_digest,
         )
         return self._ledger.replace(
             "terminal-confirm", retry_key, digest, expected_revision, receipt
@@ -1213,11 +1436,13 @@ class InvocationService:
         *,
         expected_revision: int,
         retry_key: str,
+        acquisition_token: str | None = None,
     ) -> InvocationReceipt:
         request = {
             "invocation_id": _identifier(invocation_id, "invocation_id"),
             "expected_revision": _nonnegative(expected_revision, "expected_revision"),
             "retry_key": _identifier(retry_key, "retry_key"),
+            "acquisition_token": _optional_identifier(acquisition_token, "acquisition_token"),
         }
         digest = _request_digest(request)
         replay = self._ledger.replay("terminal-uncertain", retry_key, digest)
@@ -1226,6 +1451,11 @@ class InvocationService:
         current = self.get(invocation_id)
         if current.state is not InvocationState.TERMINAL_OPENING:
             raise ValueError("terminal handoff was not reserved")
+        if (
+            acquisition_token is not None
+            and current.terminal_acquisition_token != acquisition_token
+        ):
+            raise ValueError("terminal handoff acquisition token mismatch")
         if current.revision != expected_revision:
             raise ValueError("invocation revision conflict")
         now = self._now()
@@ -1237,6 +1467,55 @@ class InvocationService:
         )
         return self._ledger.replace(
             "terminal-uncertain", retry_key, digest, expected_revision, receipt
+        )
+
+    def reconcile_terminal_handoff(
+        self,
+        invocation_id: str,
+        *,
+        expected_revision: int,
+        retry_key: str,
+        outcome: TerminalReconciliationOutcome,
+        evidence_ref: str,
+    ) -> InvocationReceipt:
+        if not isinstance(outcome, TerminalReconciliationOutcome):
+            raise ValueError("outcome must be a TerminalReconciliationOutcome")
+        request = {
+            "invocation_id": _identifier(invocation_id, "invocation_id"),
+            "expected_revision": _nonnegative(expected_revision, "expected_revision"),
+            "retry_key": _identifier(retry_key, "retry_key"),
+            "outcome": outcome.value,
+            "evidence_ref": _reference(evidence_ref, "evidence_ref"),
+        }
+        digest = _request_digest(request)
+        replay = self._ledger.replay("terminal-reconcile", retry_key, digest)
+        if replay is not None:
+            return replay[0]
+        current = self.get(invocation_id)
+        if current.state is not InvocationState.TERMINAL_UNCERTAIN:
+            raise ValueError("only an uncertain terminal handoff can be reconciled")
+        if current.revision != expected_revision:
+            raise ValueError("invocation revision conflict")
+        now = self._now()
+        receipt = replace(
+            current,
+            state=InvocationState.PREPARED,
+            revision=current.revision + 1,
+            updated_at=now,
+            terminal_handoff_id=None,
+            terminal_reference=None,
+            terminal_accepted_at=None,
+            terminal_handoff_digest=None,
+            terminal_evidence_json=None,
+            terminal_acquisition_token=None,
+            terminal_reconciliation_ref=evidence_ref,
+        )
+        return self._ledger.replace(
+            "terminal-reconcile",
+            retry_key,
+            digest,
+            expected_revision,
+            receipt,
         )
 
     def checkpoint(
@@ -1258,8 +1537,10 @@ class InvocationService:
         if replay is not None:
             return replay[0]
         current = self.get(invocation_id)
-        if current.state in _TERMINAL_STATES:
-            raise ValueError("cannot checkpoint a terminal invocation")
+        if current.state not in _NORMAL_TRANSITION_STATES:
+            if current.state is InvocationState.TERMINAL_UNCERTAIN:
+                raise ValueError("cannot checkpoint while terminal handoff is uncertain")
+            raise ValueError("cannot checkpoint a terminal invocation state")
         if current.revision != expected_revision:
             raise ValueError("invocation revision conflict")
         now = self._now()
@@ -1292,8 +1573,10 @@ class InvocationService:
         if replay is not None:
             return replay[0]
         current = self.get(invocation_id)
-        if current.state in _TERMINAL_STATES:
-            raise ValueError("cannot complete a terminal invocation")
+        if current.state not in _NORMAL_TRANSITION_STATES:
+            if current.state is InvocationState.TERMINAL_UNCERTAIN:
+                raise ValueError("cannot complete while terminal handoff is uncertain")
+            raise ValueError("cannot complete a terminal invocation state")
         if current.revision != expected_revision:
             raise ValueError("invocation revision conflict")
         now = self._now()
@@ -1318,4 +1601,6 @@ __all__ = [
     "OpenInvocationRequest",
     "ProjectionReference",
     "RuntimeStoreInvocationLedger",
+    "TerminalHandoffReservation",
+    "TerminalReconciliationOutcome",
 ]

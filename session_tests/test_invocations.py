@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
@@ -17,6 +18,7 @@ from astra_session.invocations import (
     OpenInvocationRequest,
     ProjectionReference,
     RuntimeStoreInvocationLedger,
+    TerminalReconciliationOutcome,
 )
 from astra_session.projection import ProjectionBuilder
 from astra_session.runtime_contracts import (
@@ -27,6 +29,36 @@ from astra_session.runtime_contracts import (
 )
 from astra_session.runtime_registry import RuntimeRegistry
 from astra_session.runtime_store import RuntimeStore
+
+
+def _reserve_terminal_process(
+    database_path: str,
+    ready: object,
+    start: object,
+    results: object,
+    token: str,
+) -> None:
+    store = RuntimeStore(Path(database_path), "project", "replica")
+    service = InvocationService(
+        RuntimeStoreInvocationLedger(store),
+        clock=lambda: "2026-09-22T08:00:00+00:00",
+    )
+    ready.put(True)  # type: ignore[attr-defined]
+    start.wait(timeout=10)  # type: ignore[attr-defined]
+    try:
+        reservation = service.begin_terminal_handoff(
+            "invocation-a1",
+            expected_revision=0,
+            retry_key="terminal-a1",
+            handoff_digest="b" * 64,
+            acquisition_token=token,
+            evidence_json='{"schema":"terminal-handoff-evidence-v1"}',
+        )
+        results.put(  # type: ignore[attr-defined]
+            (reservation.acquired, reservation.acquisition_token, None)
+        )
+    except BaseException as exc:
+        results.put((False, None, repr(exc)))  # type: ignore[attr-defined]
 
 
 class InvocationTests(unittest.TestCase):
@@ -205,6 +237,74 @@ class InvocationTests(unittest.TestCase):
                 retry_key="checkpoint-after-complete",
                 reason="late",
             )
+
+    def test_terminal_reservation_has_one_atomic_owner_and_uncertainty_is_frozen(self) -> None:
+        opened = self.service.open(
+            OpenInvocationRequest(
+                retry_key="open-a1",
+                visible_thread_id="thread-1",
+                projection=self.projection(
+                    "invocation-a1",
+                    self.address_a,
+                    projection_id="projection-a1",
+                    digest="a" * 64,
+                    path="/tmp/projection-a1.txt",
+                ),
+            )
+        )
+
+        first = self.service.begin_terminal_handoff(
+            opened.invocation_id,
+            expected_revision=opened.revision,
+            retry_key="terminal-a1",
+            handoff_digest="b" * 64,
+            acquisition_token="owner-one",
+            evidence_json='{"schema":"terminal-handoff-evidence-v1"}',
+        )
+        replay = self.service.begin_terminal_handoff(
+            opened.invocation_id,
+            expected_revision=opened.revision,
+            retry_key="terminal-a1",
+            handoff_digest="b" * 64,
+            acquisition_token="owner-two",
+            evidence_json='{"schema":"terminal-handoff-evidence-v1"}',
+        )
+
+        self.assertTrue(first.acquired)
+        self.assertEqual(first.acquisition_token, "owner-one")
+        self.assertFalse(replay.acquired)
+        self.assertEqual(replay.acquisition_token, "owner-one")
+        uncertain = self.service.mark_terminal_uncertain(
+            opened.invocation_id,
+            expected_revision=first.receipt.revision,
+            retry_key="terminal-a1",
+            acquisition_token="owner-one",
+        )
+        with self.assertRaisesRegex(ValueError, "uncertain"):
+            self.service.checkpoint(
+                opened.invocation_id,
+                expected_revision=uncertain.revision,
+                retry_key="checkpoint-a1",
+            )
+        with self.assertRaisesRegex(ValueError, "uncertain"):
+            self.service.complete(
+                opened.invocation_id,
+                expected_revision=uncertain.revision,
+                retry_key="complete-a1",
+                result_ref="result:invalid",
+            )
+        reconciled = self.service.reconcile_terminal_handoff(
+            opened.invocation_id,
+            expected_revision=uncertain.revision,
+            retry_key="reconcile-a1",
+            outcome=TerminalReconciliationOutcome.ABANDONED,
+            evidence_ref="operator:confirmed-no-terminal",
+        )
+        self.assertEqual(reconciled.state, InvocationState.PREPARED)
+        self.assertEqual(
+            reconciled.terminal_reconciliation_ref,
+            "operator:confirmed-no-terminal",
+        )
 
     def test_projection_authority_must_match_invocation_and_runtime(self) -> None:
         with self.assertRaisesRegex(ValueError, "absolute"):
@@ -403,6 +503,39 @@ class DurableInvocationTests(unittest.TestCase):
 
     def test_additive_unrelated_index_does_not_invalidate_ledger_schema(self) -> None:
         RuntimeStoreInvocationLedger(self.store)
+
+    def test_runtime_store_terminal_acquisition_has_one_cross_process_owner(self) -> None:
+        projection, _view = self.projection("invocation-a1", self.address_a, "agent-a")
+        self.service().open(OpenInvocationRequest("open-a1", "thread-1", projection))
+        context = multiprocessing.get_context("spawn")
+        ready = context.Queue()
+        results = context.Queue()
+        start = context.Event()
+        processes = tuple(
+            context.Process(
+                target=_reserve_terminal_process,
+                args=(str(self.store.path), ready, start, results, f"owner-{index}"),
+            )
+            for index in (1, 2)
+        )
+        for process in processes:
+            process.start()
+        try:
+            self.assertTrue(ready.get(timeout=10))
+            self.assertTrue(ready.get(timeout=10))
+            start.set()
+            observed = (results.get(timeout=10), results.get(timeout=10))
+        finally:
+            start.set()
+            for process in processes:
+                process.join(timeout=10)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+
+        self.assertEqual([item[0] for item in observed].count(True), 1)
+        self.assertEqual({item[1] for item in observed}, {observed[0][1]})
+        self.assertEqual({item[2] for item in observed}, {None})
         with self.store.transaction(write=True) as database:
             database.execute(
                 "CREATE INDEX task8_test_extra_receipt_index "
