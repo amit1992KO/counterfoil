@@ -421,7 +421,10 @@ def welcome(store: Store) -> int:
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="astra",
-        description="Persistent model-agnostic session shell and live WS00–WS05 inspector",
+        description=(
+            "Durable projects, disposable model sessions, "
+            "and a receipt for everything in between."
+        ),
     )
     root.add_argument("--version", action="version", version=f"Astra {__version__}")
     root.add_argument(

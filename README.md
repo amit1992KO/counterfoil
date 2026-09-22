@@ -1,6 +1,12 @@
 # Astra
 
-**A quiet terminal home for AI work across projects.** Pick up an exact session, see what local evidence supports, ask what matters, and continue in Claude or Codex without losing the project's identity.
+**Durable projects, disposable model sessions, and a receipt for everything in between.**
+
+Most agent tools inject context and forget what they injected. Sessions blur across
+projects. "The model saw it" is asserted, never proven. Astra keeps one durable runtime
+per project and per Evergreen entity, treats every Claude or Codex launch as a temporary
+invocation inside it, and writes an exact-byte receipt for what that launch was given.
+Runtime projections also record what was left out, and why.
 
 ![Synthetic 0.7.0 launcher with a bonded project and visible new/bootstrap keys](docs/images/tui/08-bonded-launcher.svg)
 
@@ -25,8 +31,7 @@ For a bonded project, **n** immediately creates a distinct fresh project-bound s
 home, **Ctrl+N** or `/new` does the same for the active project. Fresh entry prepares local
 project context but does not start the guide or a provider; the receipt says
 `context prepared · no provider started`. Use `/context` to inspect the literal paths and
-versions of those prepared inputs before selecting an AI provider. Prepared inputs are not proof
-that a provider received, acknowledged, or followed them.
+versions of those prepared inputs before selecting an AI provider.
 
 ![Synthetic 0.7.0 project-context viewer, showing a local source inventory](docs/images/tui/10-project-context.svg)
 
@@ -35,9 +40,7 @@ permission option after `--` to override it; the [session guide](docs/ASTRA-SESS
 lists the exact flags. The short AI orientation in the work view remains read-only.
 
 `/context` also shows the exact Astra prompt bytes and a clearly labeled token heuristic
-(`ceil(UTF-8 bytes / 4)`). The provider chooser repeats that estimate. Provider system text,
-tools, skills, conversation history, later reads and output reserve remain unknown; without an
-operator allocation, Astra does not report a percentage or claim that context fits.
+(`ceil(UTF-8 bytes / 4)`). The provider chooser repeats that estimate.
 
 ![Synthetic 0.7.0 exact Astra budget and unknown capability evidence](docs/images/tui/12-context-budget.svg)
 
@@ -87,16 +90,13 @@ directory, or symlink. `astra new` always creates a distinct adopted-project ses
 no provider. `astra context PROJECT --json` is a read-only inventory of prepared local inputs;
 plain `astra context` retains the existing project-context JSON. The terminal bootstrap form
 does both bootstrap and fresh-session creation: if adoption succeeds but session creation fails,
-it retains the adopted directory and names it with the error so it can be recovered. These local
-path checks are designed for a trusted local host, not for isolation from a hostile same-UID
-writer.
+it retains the adopted directory and names it with the error so it can be recovered.
 
 `astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json` measures
 the Astra-rendered preflight prompt for that exact session. It uses a fixed UUID-width attachment
 marker so its byte count matches a native launch's attachment field without claiming a real launch
 ID was allocated. The report gives exact UTF-8 prompt bytes and only the heuristic
-`ceil(bytes / 4)` token estimate; it does not claim tokenizer precision, a model context window,
-or that a provider will receive or follow the prompt.
+`ceil(bytes / 4)` token estimate.
 
 ![Synthetic 0.7.0 bootstrap form; it is not a real project creation](docs/images/tui/11-bootstrap-project.svg)
 
@@ -130,7 +130,7 @@ shows these views and their evidence boundaries.
 | `astra sessions` / `astra resume SESSION_ID` | List or resume exact saved sessions. |
 | `astra inspect SESSION_ID` | Open the authenticated local inspector for deeper observation. |
 
-The automatic guide uses a short-lived, tool-disabled Claude call, then an ephemeral read-only Codex call if needed. Set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off` to choose one or disable guide calls. Guide availability never blocks the session picker or explicit actions. A provider being installed does not establish account access.
+The automatic guide uses a short-lived, tool-disabled Claude call, then an ephemeral read-only Codex call if needed. Set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off` to choose one or disable guide calls. Guide availability never blocks the session picker or explicit actions.
 
 ## What Astra keeps separate
 
@@ -140,7 +140,34 @@ The automatic guide uses a short-lived, tool-disabled Claude call, then an ephem
 | Private Astra state | Session IDs, launch receipts, and coordination references. |
 | Native Claude/Codex | Authentication, tools, permissions, and provider session history. |
 
-The six WS00–WS05 responsibilities are concurrent lenses, not mandatory stages or six agents. Astra can check local structure and source freshness. It cannot infer source truth, unseen model compliance, or external delivery from a terminal capture. See the [operating design](docs/MODEL-OPERATING-DESIGN.md) and [verification record](docs/VERIFICATION.md).
+## Six lenses, not six stages
+
+Every command serves the project's WS00–WS05 method, recorded per project in
+`.astra/method.json`. The six apply concurrently, never as a pipeline or as six agents.
+
+| Lens | In one line |
+|---|---|
+| WS00 Information | Keep source identity and versions; separate observation, report, computation and inference. |
+| WS01 Work | State outcome, beneficiary, scope and acceptance first; readiness, approval and execution stay separate. |
+| WS02 Inquiry | Investigate consequential uncertainty with named alternatives, a distinguishing observation and a stop condition. |
+| WS03 Change | Date every claim; separate observation time from world time before calling anything a change. |
+| WS04 Continuity | Resume from authoritative pointers and handoffs; recheck source freshness and reopen affected conclusions. |
+| WS05 Learning | Record learning as a scoped candidate; promotion goes through the project's own review workflow. |
+
+`astra check` serves WS00 and WS01 with structural findings, `astra review` binds a human
+verdict to that check's exact digest, and `astra handoff` carries the reviewed result forward
+under WS04. See the [operating design](docs/MODEL-OPERATING-DESIGN.md) and
+[verification record](docs/VERIFICATION.md).
+
+## What Astra refuses to say
+
+Astra's receipts prove local facts. They never stand in for the provider's side of the story.
+
+- **That a model read the context.** Prepared inputs and launch receipts prove the exact supplied bytes, not that a provider received, acknowledged, or followed them.
+- **That the context fits.** Astra reports exact UTF-8 bytes and a labeled `ceil(bytes / 4)` heuristic. Provider system text, tools, skills, history, later reads and output reserve stay unknown, so no percentage or fit claim is made without an operator allocation.
+- **That a green check means the work is right.** `astra check` finds structural problems and source drift. Semantic acceptance needs an explicit `astra review`.
+- **That something was delivered.** A terminal capture shows local effects only. Source truth, unseen model compliance and external delivery are never inferred from it.
+- **That the host is hostile-proof.** Local path checks assume a trusted same-user machine, not isolation from a hostile same-UID writer, and an installed provider does not establish account access.
 
 **Screenshots:** the six 0.7.0 SVGs above are generated from a temporary synthetic project and private state; they do not call a guide or provider. They are local UI evidence only, not Orca, provider, compliance, or delivery proof. Reproduce them with `PYTHONPATH=. python3 examples/tui-screenshots/capture.py`. The retained `01`–`07` SVGs are clearly historical 0.5.0 examples in the [TUI walkthrough](docs/TUI.md).
 
