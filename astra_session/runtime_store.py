@@ -7,14 +7,12 @@ normal project entry must not call it before migration publishes the v2 contract
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import sqlite3
 import stat
 import tempfile
-import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -22,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from .primitives import IDENTIFIER
+from .project import state_directory_lock
+from .replica import _read_identity
 from .runtime_contracts import (
     InvocationPrincipal,
     RecordScope,
@@ -35,8 +35,6 @@ from .store import now
 _SCHEMA_VERSION = "2"
 _MAX_PAGE_SIZE = 1_000
 _MAX_JSON_BYTES = 256_000
-_LOCK_GUARD = threading.Lock()
-_DATABASE_LOCKS: dict[str, threading.RLock] = {}
 
 _SCHEMA = (
     "CREATE TABLE runtime_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -176,24 +174,6 @@ def _decode_body(value: str, label: str = "stored JSON") -> Any:
         raise ValueError(f"{label} is invalid") from exc
 
 
-@contextmanager
-def _database_lock(path: Path, *, write: bool) -> Iterator[None]:
-    """Serialize cooperating local opens and bind them to the exact parent directory."""
-    key = str(path)
-    with _LOCK_GUARD:
-        local = _DATABASE_LOCKS.setdefault(key, threading.RLock())
-    with local:
-        try:
-            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError as exc:
-            raise ValueError("Runtime database parent must be an exact directory") from exc
-        try:
-            fcntl.flock(directory_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-            yield
-        finally:
-            os.close(directory_fd)
-
-
 def _database_identity(path: Path) -> tuple[int, int]:
     if path.is_symlink():
         raise ValueError("Symlink runtime database refused")
@@ -242,7 +222,14 @@ class RuntimeStore:
         connection: sqlite3.Connection | None = None
         published = False
         try:
-            with _database_lock(self.path, write=True):
+            with state_directory_lock(parent):
+                replica_path = parent / "replica.json"
+                if replica_path.exists() or replica_path.is_symlink():
+                    saved = _read_identity(replica_path, self.project_id)
+                    if saved.replica_id != self.replica_id:
+                        raise ValueError(
+                            "Runtime store identity does not match saved replica identity"
+                        )
                 descriptor, temporary_name = tempfile.mkstemp(
                     prefix=f".{self.path.name}.", suffix=".tmp", dir=parent
                 )
@@ -296,7 +283,7 @@ class RuntimeStore:
                 "Runtime v2 database is absent; explicit migration initialization is required"
             )
         connection: sqlite3.Connection | None = None
-        with _database_lock(self.path, write=write):
+        with state_directory_lock(self.path.parent, write=write):
             try:
                 expected_identity = _database_identity(self.path)
                 mode = "rw" if write else "ro"

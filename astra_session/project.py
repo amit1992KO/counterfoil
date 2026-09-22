@@ -124,6 +124,8 @@ SETUP_PENDING = ".astra/state/.setup-apply.json"
 _LOCK_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_DEPTH = threading.local()
+_STATE_LOCKS: dict[str, threading.RLock] = {}
+_STATE_LOCK_DEPTH = threading.local()
 
 
 def safe_path(project: Path, relative: str) -> Path:
@@ -206,6 +208,40 @@ def project_lock(project: Path, *, write: bool = True) -> Iterator[None]:
                 _LOCK_DEPTH.active = active
                 if lock_fd is not None:
                     os.close(lock_fd)
+        finally:
+            os.close(directory_fd)
+
+
+@contextmanager
+def state_directory_lock(state: Path, *, write: bool = True) -> Iterator[None]:
+    """Lock an exact state directory for cooperating checkout-local operations.
+
+    Callers that also need ``project_lock`` acquire that lock first. This fixed order
+    prevents replica publication and runtime-database publication from crossing.
+    """
+    state = state.expanduser().absolute()
+    key = str(state)
+    with _LOCK_GUARD:
+        local = _STATE_LOCKS.setdefault(key, threading.RLock())
+    with local:
+        active = getattr(_STATE_LOCK_DEPTH, "active", set())
+        if key in active:
+            yield
+            return
+        try:
+            directory_fd = os.open(state, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise ValueError("Astra state path must be an exact directory") from exc
+        try:
+            metadata = os.fstat(directory_fd)
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise ValueError("Astra state path must be an exact directory")
+            fcntl.flock(directory_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            _STATE_LOCK_DEPTH.active = active | {key}
+            try:
+                yield
+            finally:
+                _STATE_LOCK_DEPTH.active = active
         finally:
             os.close(directory_fd)
 

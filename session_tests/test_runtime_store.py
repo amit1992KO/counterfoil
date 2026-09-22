@@ -315,56 +315,56 @@ class RuntimeStoreTests(unittest.TestCase):
 
     def test_concurrent_initialization_cannot_clobber_winner_writes(self) -> None:
         path = self.root / "concurrent-runtime-v2.db"
-        stores = [RuntimeStore(path, "project-one", "replica-one") for _ in range(2)]
-        real_replace = os.replace
-        first_waiting = threading.Event()
-        winner_written = threading.Event()
+        winner = RuntimeStore(path, "project-one", "replica-one")
+        loser = RuntimeStore(path, "project-one", "replica-two")
+        real_link = os.link
+        winner_published = threading.Event()
+        release_winner = threading.Event()
         guard = threading.Lock()
-        replace_calls = 0
-        second_thread_id: int | None = None
+        link_outcomes: list[str] = []
 
-        def racing_replace(source, target):
-            nonlocal replace_calls, second_thread_id
+        def observed_link(source, target, *args, **kwargs):
             if Path(target) != path:
-                return real_replace(source, target)
+                return real_link(source, target, *args, **kwargs)
+            try:
+                result = real_link(source, target, *args, **kwargs)
+            except FileExistsError:
+                with guard:
+                    link_outcomes.append("file-exists")
+                raise
             with guard:
-                replace_calls += 1
-                position = replace_calls
-                if position == 2:
-                    second_thread_id = threading.get_ident()
-            if position == 1:
-                first_waiting.set()
-                if not winner_written.wait(timeout=5):
-                    raise RuntimeError("concurrent initializer did not publish")
-            else:
-                if not first_waiting.wait(timeout=5):
-                    raise RuntimeError("first initializer did not reach publication")
-            return real_replace(source, target)
+                link_outcomes.append("published")
+            winner_published.set()
+            if not release_winner.wait(timeout=5):
+                raise RuntimeError("test did not release winning initializer")
+            return result
 
-        def initialize_and_write(store: RuntimeStore, runtime_id: str) -> None:
-            store.initialize_empty_for_migration()
-            with store.transaction(write=True) as db:
+        def initialize_winner_and_write() -> None:
+            winner.initialize_empty_for_migration()
+            with winner.transaction(write=True) as db:
                 db.execute(
                     "INSERT INTO runtime_entities VALUES (?, ?, ?, ?, ?, ?)",
-                    (runtime_id, runtime_id, "test", "{}", "active", runtime_id),
+                    ("runtime-winner", "entity-winner", "test", "{}", "active", "now"),
                 )
-            if threading.get_ident() == second_thread_id:
-                winner_written.set()
 
-        with patch("astra_session.runtime_store.os.replace", racing_replace):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [
-                    pool.submit(initialize_and_write, store, f"runtime-{index}")
-                    for index, store in enumerate(stores)
-                ]
-                for future in futures:
-                    future.result(timeout=10)
+        with (
+            patch("astra_session.runtime_store.os.link", observed_link),
+            concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            winner_future = pool.submit(initialize_winner_and_write)
+            self.assertTrue(winner_published.wait(timeout=5))
+            loser_future = pool.submit(loser.initialize_empty_for_migration)
+            release_winner.set()
+            winner_future.result(timeout=5)
+            with self.assertRaisesRegex(ValueError, "identity"):
+                loser_future.result(timeout=5)
 
-        with stores[0].transaction() as db:
+        self.assertEqual(link_outcomes, ["published", "file-exists"])
+        with winner.transaction() as db:
             runtime_ids = {
                 row[0] for row in db.execute("SELECT runtime_id FROM runtime_entities")
             }
-        self.assertEqual(runtime_ids, {"runtime-0", "runtime-1"})
+        self.assertEqual(runtime_ids, {"runtime-winner"})
 
     def test_database_replacement_with_symlink_during_open_is_refused(self) -> None:
         replacement_path = self.root / "replacement-runtime-v2.db"

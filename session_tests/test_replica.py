@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
 import shutil
+import sqlite3
 import stat
 import tempfile
+import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import astra_session.replica as replica_module
 from astra_session.project import initialize
 from astra_session.replica import load_or_create_replica, rebind_replica
+from astra_session.runtime_store import RuntimeStore
 
 
 class ReplicaIdentityTests(unittest.TestCase):
@@ -74,6 +80,73 @@ class ReplicaIdentityTests(unittest.TestCase):
 
         self.assertEqual(identity_path.read_bytes(), before)
         self.assertEqual(load_or_create_replica(self.project), original)
+
+    def test_concurrent_rebind_and_initialization_cannot_diverge_identity(self) -> None:
+        original = load_or_create_replica(self.project)
+        database_path = self.project / ".astra/state/runtime-v2.db"
+        store = RuntimeStore(
+            database_path,
+            self.manifest["project_id"],
+            original.replica_id,
+        )
+        real_link = os.link
+        real_write_identity = replica_module._write_identity
+        initializer_at_publication = threading.Event()
+        allow_publication = threading.Event()
+        rebind_reached_publication = threading.Event()
+
+        def paused_link(source, target, *args, **kwargs):
+            if Path(target) == database_path:
+                initializer_at_publication.set()
+                if not allow_publication.wait(timeout=5):
+                    raise RuntimeError("test did not release database publication")
+            return real_link(source, target, *args, **kwargs)
+
+        def observed_identity_write(path, project_id, identity):
+            if identity.replica_id != original.replica_id:
+                rebind_reached_publication.set()
+            return real_write_identity(path, project_id, identity)
+
+        with (
+            patch("astra_session.runtime_store.os.link", paused_link),
+            patch("astra_session.replica._write_identity", observed_identity_write),
+            concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            initialize_future = pool.submit(store.initialize_empty_for_migration)
+            self.assertTrue(initializer_at_publication.wait(timeout=5))
+            rebind_future = pool.submit(
+                rebind_replica,
+                self.project,
+                original.replica_id,
+            )
+            publication_overlapped = rebind_reached_publication.wait(timeout=0.25)
+            allow_publication.set()
+            initialize_future.result(timeout=5)
+            with self.assertRaisesRegex(ValueError, "runtime-v2.db|migration"):
+                rebind_future.result(timeout=5)
+
+        self.assertFalse(publication_overlapped)
+        saved = load_or_create_replica(self.project)
+        with closing(sqlite3.connect(database_path)) as db:
+            metadata = dict(db.execute("SELECT key, value FROM runtime_meta"))
+        self.assertEqual(metadata["project_id"], self.manifest["project_id"])
+        self.assertEqual(metadata["replica_id"], saved.replica_id)
+
+    def test_stale_initializer_after_rebind_cannot_publish_old_identity(self) -> None:
+        original = load_or_create_replica(self.project)
+        database_path = self.project / ".astra/state/runtime-v2.db"
+        stale_store = RuntimeStore(
+            database_path,
+            self.manifest["project_id"],
+            original.replica_id,
+        )
+
+        rebound = rebind_replica(self.project, original.replica_id)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            stale_store.initialize_empty_for_migration()
+
+        self.assertFalse(database_path.exists())
+        self.assertEqual(load_or_create_replica(self.project), rebound)
 
     def test_rebind_refuses_directory_replacement_before_publishing(self) -> None:
         original = load_or_create_replica(self.project)

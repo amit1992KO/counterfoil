@@ -14,7 +14,13 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .project import directory_identity, project_identity, project_lock, safe_path
+from .project import (
+    directory_identity,
+    project_identity,
+    project_lock,
+    safe_path,
+    state_directory_lock,
+)
 
 _REPLICA_PATH = ".astra/state/replica.json"
 _SCHEMA = "astra-replica-v1"
@@ -163,24 +169,26 @@ def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
         state_metadata = state.lstat()
         if not stat.S_ISDIR(state_metadata.st_mode):
             raise ValueError("Astra state path must be an exact directory")
-        path = safe_path(project, _REPLICA_PATH)
-        if not path.exists() and not path.is_symlink():
-            raise ValueError("No saved replica identity to rebind")
-        saved = _read_identity(path, project_id)
-        if saved.replica_id != expected_replica_id:
-            raise ValueError("Saved replica does not match expected replica identity")
-        runtime_database = safe_path(project, ".astra/state/runtime-v2.db")
-        if runtime_database.exists() or runtime_database.is_symlink():
-            raise ValueError(
-                "runtime-v2.db exists; replica rebind requires the explicit migration owner"
+        # Fixed lock order: project policy first, then the shared state directory.
+        with state_directory_lock(state):
+            path = safe_path(project, _REPLICA_PATH)
+            if not path.exists() and not path.is_symlink():
+                raise ValueError("No saved replica identity to rebind")
+            saved = _read_identity(path, project_id)
+            if saved.replica_id != expected_replica_id:
+                raise ValueError("Saved replica does not match expected replica identity")
+            runtime_database = safe_path(project, ".astra/state/runtime-v2.db")
+            if runtime_database.exists() or runtime_database.is_symlink():
+                raise ValueError(
+                    "runtime-v2.db exists; replica rebind requires the explicit migration owner"
+                )
+            rebound = ReplicaIdentity(
+                replica_id=str(uuid.uuid4()),
+                device=current_directory[0],
+                inode=current_directory[1],
             )
-        rebound = ReplicaIdentity(
-            replica_id=str(uuid.uuid4()),
-            device=current_directory[0],
-            inode=current_directory[1],
-        )
-        _write_identity(state / "replica.json", project_id, rebound)
-        return rebound
+            _write_identity(state / "replica.json", project_id, rebound)
+            return rebound
 
 
 __all__ = ["ReplicaIdentity", "load_or_create_replica", "rebind_replica"]
