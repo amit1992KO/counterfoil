@@ -1816,6 +1816,16 @@ class RuntimeReadView:
             "structure_revision": structure_revision,
         }
         source_byte_count = 0
+        dynamic_candidate_count = 0
+
+        def reserve_candidate() -> None:
+            nonlocal dynamic_candidate_count
+            if dynamic_candidate_count == _MAX_PROJECTION_CANDIDATES:
+                raise ValueError(
+                    "Projection dynamic candidate membership exceeds the "
+                    f"{_MAX_PROJECTION_CANDIDATES}-item limit"
+                )
+            dynamic_candidate_count += 1
 
         def account_source(value: object) -> None:
             nonlocal source_byte_count
@@ -1844,8 +1854,7 @@ class RuntimeReadView:
                 _MAX_PROJECTION_CANDIDATES + 1,
             ),
         ):
-            if len(rows) == _MAX_PROJECTION_CANDIDATES:
-                raise ValueError("Projection candidate work limit exceeded")
+            reserve_candidate()
             record = self._record(row)
             account_source(record)
             rows.append(row)
@@ -1920,6 +1929,7 @@ class RuntimeReadView:
                     record = self._record(row)
                     policy = record.get("applicability", {}).get("projection", {})
                     if policy.get("category") == "identity-contract":
+                        reserve_candidate()
                         account_source(record)
                         applicable_rows.append(row)
                         parent_records.append(record)
@@ -1932,8 +1942,7 @@ class RuntimeReadView:
             "ORDER BY sequence, message_id LIMIT ?",
             (self.address.runtime_id, _MAX_PROJECTION_CANDIDATES + 1),
         ):
-            if len(messages) == _MAX_PROJECTION_CANDIDATES:
-                raise ValueError("Unresolved message work limit exceeded")
+            reserve_candidate()
             account_source(
                 {
                     "sequence": row["sequence"],
@@ -1954,6 +1963,7 @@ class RuntimeReadView:
             "ORDER BY c.source_kind, c.source_id",
             (self.address.runtime_id,),
         ):
+            reserve_candidate()
             account_source(row["content_text"])
             contracts.append(row)
 
@@ -2046,14 +2056,6 @@ class RuntimeReadView:
                         "projection parent contract membership",
                     ),
                 )
-            )
-        dynamic_candidate_count = (
-            len(records) + len(parent_records) + len(messages) + len(contracts)
-        )
-        if dynamic_candidate_count > _MAX_PROJECTION_CANDIDATES:
-            raise ValueError(
-                "Projection dynamic candidate membership exceeds the "
-                f"{_MAX_PROJECTION_CANDIDATES}-item limit"
             )
         return {
             "identity": identity,

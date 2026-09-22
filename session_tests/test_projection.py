@@ -293,6 +293,87 @@ class ProjectionTests(ProjectionFixture):
                 1,
             )
 
+    def test_mixed_candidates_refuse_before_retaining_limit_plus_one(self) -> None:
+        self.put(self.record("local-candidate"))
+        self.put(
+            self.record(
+                "parent-candidate",
+                runtime=self.project,
+                scope=RecordScope.PROJECT_COMMON,
+                category="identity-contract",
+                boundary=RequirementBoundary.LAUNCH_REQUIRED,
+            )
+        )
+        envelope = MessageEnvelope.new(
+            message_id="candidate-message",
+            retry_key="candidate-message-retry",
+            source=self.sibling,
+            target=self.runtime,
+            source_entity_id="entity-sibling",
+            target_entity_id="entity-child",
+            kind=MessageKind.QUERY,
+            payload={"question": "candidate"},
+        )
+        with self.store.transaction(write=True) as database:
+            database.execute(
+                "INSERT INTO runtime_mailbox("
+                "message_id, retry_key, target_runtime_id, envelope_json, digest, state, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (
+                    envelope.message_id,
+                    envelope.retry_key,
+                    self.runtime.runtime_id,
+                    json.dumps(envelope.as_dict(), sort_keys=True),
+                    "0" * 64,
+                    "2026-09-22T00:00:00+00:00",
+                    "2026-09-22T00:00:00+00:00",
+                ),
+            )
+        self.store.save_projection_contract_source(
+            self.runtime,
+            ProjectionSourceKind.METHOD,
+            "a-contract",
+            "exact-limit-contract",
+        )
+
+        with patch.object(runtime_store_module, "_MAX_PROJECTION_CANDIDATES", 4):
+            exact = self.view.capture_projection_snapshot()
+        self.assertEqual(
+            len(exact["records"])
+            + len(exact["parent_records"])
+            + len(exact["messages"])
+            + len(exact["contracts"]),
+            4,
+        )
+
+        over_limit_content = "must-not-be-retained"
+        self.store.save_projection_contract_source(
+            self.runtime,
+            ProjectionSourceKind.METHOD,
+            "z-contract",
+            over_limit_content,
+        )
+        original = runtime_store_module._unbounded_canonical_bytes
+        accounted: list[object] = []
+
+        def observe(value: object, label: str) -> bytes:
+            if label == "projection candidate source":
+                accounted.append(value)
+            return original(value, label)
+
+        with (
+            patch.object(runtime_store_module, "_MAX_PROJECTION_CANDIDATES", 4),
+            patch.object(
+                runtime_store_module,
+                "_unbounded_canonical_bytes",
+                side_effect=observe,
+            ),
+            self.assertRaisesRegex(ValueError, "candidate.*limit"),
+        ):
+            self.view.capture_projection_snapshot()
+
+        self.assertNotIn(over_limit_content, accounted)
+
     def test_projection_skills_enforce_exact_count_and_byte_boundaries(self) -> None:
         record = self.record("bounded-skills")
         record["applicability"]["declared_skills"] = [  # type: ignore[index]
