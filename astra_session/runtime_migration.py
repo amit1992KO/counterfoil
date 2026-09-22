@@ -1,0 +1,672 @@
+"""Explicit, digest-bound migration from legacy project records to runtime v2."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from . import project as project_module
+from .primitives import PrimitiveStore
+from .project import (
+    MANIFEST,
+    RUNTIME_MIGRATION_PENDING,
+    _write_text,
+    project_lock,
+    read_json,
+    safe_path,
+    state_directory_lock,
+    validate_manifest,
+    validate_method_document,
+)
+from .replica import _read_identity
+from .runtime_store import RuntimeStore
+from .store import DEFAULT_METHOD, RevisionConflict, Store, atomic_json, now, state_root
+
+_SCHEMA = "astra-runtime-migration-v2"
+_RUNTIME_DATABASE = ".astra/state/runtime-v2.db"
+_METHOD_VERSION = "3.0.0"
+_MAX_JOURNAL_BYTES = 20_000_000
+_LEGACY_UNCERTAINTY = "Legacy status did not establish current truth or authority"
+
+_V2_WS05 = (
+    "Record learning as classified, revisioned knowledge or experience with explicit "
+    "provenance, applicability, uncertainty and corrections. Assess current evidence and "
+    "structural fit for each requested use; classification never grants truth, ownership, "
+    "authorization or permission. Preserve observed use and outcomes independently."
+)
+
+_OLD_CONTINUITY = (
+    "Route a correction to the document or registry that owns it. A wiki entry alone is not a\n"
+    "completed learning loop: identify the owning update, its review and a subsequent "
+    "use that\n"
+    "tests structural fit. Candidate, promoted, reused and validated are separate "
+    "states. Project\n"
+    "learning stays in this project unless the operator explicitly chooses to generalize it."
+)
+_NEW_CONTINUITY = (
+    "Route a correction to the document or registry that owns it. A wiki entry alone is not a\n"
+    "completed learning loop: identify the owning update, its review and a subsequent "
+    "use that\n"
+    "tests structural fit. Keep classification, provenance, applicability, uncertainty,\n"
+    "corrections, observed use and outcomes separate. Project learning stays in this project\n"
+    "unless the operator explicitly chooses to generalize it."
+)
+_OLD_GUIDE_TAIL = (
+    "Citing or discussing an unpromoted candidate is not application, proven reuse or a "
+    "promotion\n"
+    "violation. Applying a candidate invokes its owner's promotion and structural-fit "
+    "requirements.\n"
+    "Checks happen on explicit requests, not automatically on every native tool use. Use\n"
+    "`astra method upgrade` to preview changed defaults; adoption never upgrades existing "
+    "policy."
+)
+_NEW_GUIDE_TAIL = (
+    "Classification is descriptive and never grants authority. For each requested use, "
+    "check the\n"
+    "current evidence, applicability, uncertainty, corrections and governing owner "
+    "independently.\n"
+    "Checks happen on explicit requests, not automatically on every native tool use. Runtime\n"
+    "contract migration remains an explicit digest-bound preview and apply operation."
+)
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+
+
+def _digest_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _digest(value: object) -> str:
+    return _digest_bytes(_canonical(value))
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _publication_checkpoint(_boundary: str) -> None:
+    """Failure-injection seam; production execution intentionally does nothing."""
+
+
+def _legacy_rows(database: Path, project_id: str) -> list[dict[str, Any]]:
+    PrimitiveStore(database, project_id).validate()
+    uri = database.resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        return [
+            {
+                "id": row["id"],
+                "revision": row["revision"],
+                "kind": row["kind"],
+                "body_json": row["body"],
+                "body_digest": _digest_bytes(row["body"].encode("utf-8")),
+                "links_json": row["links"],
+                "links_digest": _digest_bytes(row["links"].encode("utf-8")),
+                "created_at": row["created_at"],
+            }
+            for row in connection.execute(
+                "SELECT id, revision, kind, body, links, created_at FROM records ORDER BY rowid"
+            )
+        ]
+    finally:
+        connection.close()
+
+
+def _record_heads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    heads: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        prior = heads.get(row["id"])
+        if prior is None or row["revision"] > prior["revision"]:
+            heads[row["id"]] = {
+                key: row[key]
+                for key in (
+                    "id",
+                    "revision",
+                    "kind",
+                    "body_digest",
+                    "links_digest",
+                )
+            }
+    return [heads[key] for key in sorted(heads)]
+
+
+def _assessment_inventory(database: Path) -> dict[str, Any]:
+    uri = database.resolve().as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        result: dict[str, Any] = {"assessments": [], "reviews": []}
+        if "astra_assessments" in tables:
+            result["assessments"] = [
+                {"id": row[0], "digest": row[1]}
+                for row in connection.execute(
+                    "SELECT id, digest FROM astra_assessments ORDER BY id"
+                )
+            ]
+        if "astra_assessment_reviews" in tables:
+            result["reviews"] = [
+                {"assessment_id": row[0], "digest": row[1]}
+                for row in connection.execute(
+                    "SELECT assessment_id, digest FROM astra_assessment_reviews "
+                    "ORDER BY assessment_id"
+                )
+            ]
+        return result
+    finally:
+        connection.close()
+
+
+def _session_inventory(project: Path, session_root: Path | None = None) -> list[dict[str, Any]]:
+    store = Store(state_root(session_root))
+    result: list[dict[str, Any]] = []
+    for summary in store.sessions():
+        try:
+            value = store.read(summary["id"])
+            if Path(value["project"]).expanduser().resolve(strict=True) != project:
+                continue
+            raw = (store.directory(summary["id"]) / "session.json").read_bytes()
+        except (KeyError, OSError, ValueError):
+            continue
+        result.append(
+            {
+                "id": value["id"],
+                "binding": (
+                    "project" if value.get("method_source") == "project" else "legacy-session"
+                ),
+                "project_id": value.get("project_id"),
+                "method_revision": value.get("method_revision"),
+                "method_digest": value.get("method_digest"),
+                "bytes": len(raw),
+                "digest": _digest_bytes(raw),
+            }
+        )
+    return sorted(result, key=lambda item: item["id"])
+
+
+def _owner_inventory(project: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for kind, binding in sorted(manifest["bindings"].items()):
+        entry = {"primitive": kind, **binding}
+        if binding["kind"] == "files":
+            path = safe_path(project, binding["path"])
+            if path.is_file() and not path.is_symlink():
+                raw = path.read_bytes()
+                entry.update(
+                    compatibility="unsupported-v2-owner-mapping",
+                    digest=_digest_bytes(raw),
+                    bytes=len(raw),
+                )
+            else:
+                entry["compatibility"] = "unavailable"
+        else:
+            entry["compatibility"] = "migrate-local-fallback"
+        result.append(entry)
+    return result
+
+
+def _target_policy(
+    project: Path, manifest: dict[str, Any], replica_id: str, runtime_id: str
+) -> tuple[dict[str, str], list[str]]:
+    method_path = safe_path(project, manifest["method_file"])
+    guide_path = safe_path(project, manifest["guide_file"])
+    method_raw = method_path.read_bytes()
+    guide_raw = guide_path.read_bytes()
+    method = json.loads(method_raw)
+    validate_method_document(method)
+    guide = guide_raw.decode("utf-8")
+    conflicts: list[str] = []
+    if method["method"] != DEFAULT_METHOD:
+        conflicts.append("Customized method clauses require an exact operator-reviewed v2 diff")
+    if _OLD_CONTINUITY not in guide or _OLD_GUIDE_TAIL not in guide:
+        conflicts.append("Customized method guide requires an exact operator-reviewed v2 diff")
+    if conflicts:
+        return {}, conflicts
+    revised_method = dict(method["method"])
+    revised_method["WS05"] = _V2_WS05
+    revision = method["revision"] + 1
+    method["revision"] = revision
+    method["method"] = revised_method
+    method["history"].append(
+        {
+            "revision": revision,
+            "method": revised_method,
+            "reason": "Explicit migration to runtime record contract v2",
+            "at": manifest["created_at"],
+        }
+    )
+    validate_method_document(method)
+    revised_guide = guide.replace(_OLD_CONTINUITY, _NEW_CONTINUITY, 1).replace(
+        _OLD_GUIDE_TAIL, _NEW_GUIDE_TAIL, 1
+    )
+    revised_manifest = {
+        **manifest,
+        "method_version": _METHOD_VERSION,
+        "runtime_contract": {
+            "schema": "astra-runtime-v2",
+            "record_schema": 2,
+            "replica_id": replica_id,
+            "runtime_id": runtime_id,
+            "database": _RUNTIME_DATABASE,
+            "legacy_database": manifest["database"],
+        },
+    }
+    validate_manifest(project, revised_manifest)
+    return (
+        {
+            manifest["method_file"]: json.dumps(method, ensure_ascii=False, indent=2) + "\n",
+            manifest["guide_file"]: revised_guide,
+            MANIFEST: json.dumps(revised_manifest, ensure_ascii=False, indent=2) + "\n",
+        },
+        conflicts,
+    )
+
+
+def _file_change(before: bytes, after: bytes) -> dict[str, object]:
+    return {
+        "before": before.decode("utf-8"),
+        "before_digest": _digest_bytes(before),
+        "after": after.decode("utf-8"),
+        "after_digest": _digest_bytes(after),
+    }
+
+
+def _preview(project: Path, session_root: Path | None = None) -> dict[str, Any]:
+    manifest = project_module.load_project(project)
+    if manifest.get("runtime_contract", {}).get("schema") == "astra-runtime-v2":
+        value = {
+            "schema": _SCHEMA,
+            "ready": True,
+            "already_current": True,
+            "project_id": manifest["project_id"],
+            "replica_id": manifest["runtime_contract"]["replica_id"],
+        }
+        return {**value, "expected_digest": _digest(value)}
+    identity_path = safe_path(project, ".astra/state/replica.json")
+    conflicts: list[str] = []
+    if not identity_path.exists() or identity_path.is_symlink():
+        conflicts.append(
+            "Replica identity is absent; initialize the checkout replica before "
+            "migration preview"
+        )
+        replica_id = None
+    else:
+        replica_id = _read_identity(identity_path, manifest["project_id"]).replica_id
+    runtime_database = safe_path(project, _RUNTIME_DATABASE)
+    if runtime_database.exists() or runtime_database.is_symlink():
+        conflicts.append(
+            "Unjournaled runtime-v2.db exists; preserve it and reconcile explicitly"
+        )
+    legacy_database = safe_path(project, manifest["database"])
+    legacy_raw = legacy_database.read_bytes()
+    rows = _legacy_rows(legacy_database, manifest["project_id"])
+    heads = _record_heads(rows)
+    owners = _owner_inventory(project, manifest)
+    unsupported = [item for item in owners if item["compatibility"] != "migrate-local-fallback"]
+    omissions = [
+        {
+            "surface": "external-owner",
+            "owner": item["primitive"],
+            "reason": item["compatibility"],
+        }
+        for item in unsupported
+    ]
+    if unsupported:
+        conflicts.append(
+            "External owner mappings require an explicit compatible v2 adapter: "
+            + ", ".join(item["primitive"] for item in unsupported)
+        )
+    runtime_id = f"runtime:{replica_id}" if replica_id is not None else None
+    targets: dict[str, str] = {}
+    if replica_id is not None:
+        targets, policy_conflicts = _target_policy(project, manifest, replica_id, runtime_id)
+        conflicts.extend(policy_conflicts)
+    files = {
+        name: _file_change(safe_path(project, name).read_bytes(), after.encode("utf-8"))
+        for name, after in targets.items()
+    }
+    plan: dict[str, Any] = {
+        "schema": _SCHEMA,
+        "project_id": manifest["project_id"],
+        "replica_id": replica_id,
+        "runtime_id": runtime_id,
+        "source_versions": {
+            "primitive_schema": 1,
+            "record_contract": 1,
+            "method_version": manifest["method_version"],
+            "method_revision": read_json(
+                safe_path(project, manifest["method_file"]), 2_000_000
+            )["revision"],
+            "legacy_database_digest": _digest_bytes(legacy_raw),
+            "legacy_database_bytes": len(legacy_raw),
+            "manifest_digest": _digest_bytes(safe_path(project, MANIFEST).read_bytes()),
+        },
+        "record_heads": heads,
+        "record_revisions": len(rows),
+        "session_root": str(state_root(session_root)),
+        "sessions": _session_inventory(project, session_root),
+        "assessments": _assessment_inventory(legacy_database),
+        "owners": owners,
+        "omissions": omissions,
+        "identity_map": {row["id"]: row["id"] for row in heads},
+        "files": files,
+        "publication_order": [
+            _RUNTIME_DATABASE,
+            *[f"record:{row['id']}@{row['revision']}" for row in rows],
+            manifest["method_file"],
+            manifest["guide_file"],
+            MANIFEST,
+        ],
+        "conflicts": conflicts,
+        "ready": not conflicts,
+    }
+    return {**plan, "expected_digest": _digest(plan)}
+
+
+def preview_runtime_migration(project: Path, session_root: Path | None = None) -> dict:
+    selected = project.expanduser().resolve(strict=True)
+    with project_lock(selected, write=False):
+        with state_directory_lock(safe_path(selected, ".astra/state"), write=False):
+            return _preview(selected, session_root)
+
+
+def _journal_from_preview(preview: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **preview,
+        "cursor": {
+            "phase": "journaled",
+            "record_index": 0,
+            "edges": False,
+            "method": False,
+            "guide": False,
+            "manifest": False,
+        },
+        "journaled_at": now(),
+    }
+
+
+def _save_journal(path: Path, journal: dict[str, Any]) -> None:
+    journal["cursor_digest"] = _digest(
+        {"expected_digest": journal["expected_digest"], "cursor": journal["cursor"]}
+    )
+    if len(_canonical(journal)) > _MAX_JOURNAL_BYTES:
+        raise ValueError("Runtime migration journal exceeds the 20 MB bound")
+    atomic_json(path, journal)
+    _sync_directory(path.parent)
+
+
+def _verify_journal(project: Path, journal: dict[str, Any], expected_digest: str) -> None:
+    if journal.get("schema") != _SCHEMA:
+        raise ValueError("Unknown runtime migration recovery journal")
+    if journal.get("expected_digest") != expected_digest:
+        raise RevisionConflict(
+            "Recovery requires the interrupted migration's original expected digest"
+        )
+    pinned_plan = {
+        key: value
+        for key, value in journal.items()
+        if key not in {"cursor", "cursor_digest", "expected_digest", "journaled_at"}
+    }
+    if _digest(pinned_plan) != expected_digest:
+        raise ValueError(
+            "Runtime migration journal integrity mismatch; preserve it and reconcile"
+        )
+    if journal.get("cursor_digest") != _digest(
+        {"expected_digest": expected_digest, "cursor": journal.get("cursor")}
+    ):
+        raise ValueError("Runtime migration cursor integrity mismatch; preserve the journal")
+    manifest_change = journal.get("files", {}).get(MANIFEST)
+    if not isinstance(manifest_change, dict):
+        raise ValueError("Runtime migration journal lacks exact manifest bytes")
+    before_manifest = json.loads(manifest_change["before"])
+    if before_manifest.get("project_id") != journal.get("project_id"):
+        raise ValueError("Runtime migration journal project identity mismatch")
+    expected_files = {
+        before_manifest.get("method_file"),
+        before_manifest.get("guide_file"),
+        MANIFEST,
+    }
+    if set(journal["files"]) != expected_files or None in expected_files:
+        raise ValueError("Runtime migration journal file inventory is invalid")
+    legacy_path = safe_path(project, before_manifest["database"])
+    raw = legacy_path.read_bytes()
+    source_versions = journal.get("source_versions", {})
+    if _digest_bytes(raw) != source_versions.get("legacy_database_digest") or len(
+        raw
+    ) != source_versions.get("legacy_database_bytes"):
+        raise RevisionConflict(
+            "Legacy records changed after migration preview; preserve the journal and reconcile"
+        )
+    rows = _legacy_rows(legacy_path, journal["project_id"])
+    if _record_heads(rows) != journal.get("record_heads"):
+        raise RevisionConflict("Legacy record heads changed after migration preview")
+    for name, change in journal["files"].items():
+        if not isinstance(change, dict):
+            raise ValueError("Invalid runtime migration file pin")
+        actual = safe_path(project, name).read_bytes()
+        allowed = {
+            change["before_digest"]: change["before"].encode("utf-8"),
+            change["after_digest"]: change["after"].encode("utf-8"),
+        }
+        digest = _digest_bytes(actual)
+        if digest not in allowed or actual != allowed[digest]:
+            raise RevisionConflict(
+                f"{name} changed outside migration; preserve the journal and reconcile"
+            )
+    session_root = journal.get("session_root")
+    if not isinstance(session_root, str):
+        raise ValueError("Runtime migration journal lacks the pinned session root")
+    if _session_inventory(project, Path(session_root)) != journal.get("sessions"):
+        raise RevisionConflict(
+            "Saved-session inventory changed after migration preview; preserve the journal"
+        )
+
+
+def _mapped_record(row: dict[str, Any], runtime_id: str) -> dict[str, Any]:
+    body = json.loads(row["body_json"])
+    evidence = body.get("evidence", [])
+    provenance = (
+        list(dict.fromkeys(evidence))
+        if isinstance(evidence, list) and all(isinstance(item, str) for item in evidence)
+        else []
+    )
+    return {
+        "id": row["id"],
+        "runtime_id": runtime_id,
+        "expected_revision": row["revision"] - 1,
+        "retry_key": "migration:" + _digest({"id": row["id"], "revision": row["revision"]}),
+        "scope": "project-common",
+        "semantic_class": "knowledge" if row["kind"] == "learning" else "information",
+        "provenance": provenance,
+        "applicability": {},
+        "uncertainty": [_LEGACY_UNCERTAINTY],
+        "corrections": [],
+        "legacy": {
+            "schema": "v1",
+            "status": body.get("status"),
+            "body": body,
+        },
+        "body": {
+            "kind": row["kind"],
+            "source_record": f"{row['id']}@{row['revision']}",
+        },
+    }
+
+
+def _publish_file(project: Path, name: str, change: dict[str, Any]) -> None:
+    path = safe_path(project, name)
+    actual = path.read_bytes()
+    before = change["before"].encode("utf-8")
+    after = change["after"].encode("utf-8")
+    if actual == after:
+        return
+    if actual != before:
+        raise RevisionConflict(f"{name} changed during runtime migration")
+    _write_text(path, change["after"])
+    _sync_directory(path.parent)
+
+
+def _resume(project: Path, journal_path: Path, journal: dict[str, Any]) -> dict:
+    manifest = json.loads(journal["files"][MANIFEST]["before"])
+    legacy_database = safe_path(project, manifest["database"])
+    rows = _legacy_rows(legacy_database, journal["project_id"])
+    runtime_database = safe_path(project, _RUNTIME_DATABASE)
+    store = RuntimeStore(
+        runtime_database,
+        journal["project_id"],
+        journal["replica_id"],
+        migration_owner=True,
+    )
+    if not runtime_database.exists():
+        store.initialize_empty_for_migration()
+    else:
+        with store.transaction():
+            pass
+    journal["cursor"]["phase"] = "database"
+    _save_journal(journal_path, journal)
+    _publication_checkpoint("after-runtime-database")
+
+    with store.transaction(write=True) as db:
+        existing = db.execute(
+            "SELECT entity_id, kind, owner_json, state FROM runtime_entities "
+            "WHERE runtime_id=?",
+            (journal["runtime_id"],),
+        ).fetchone()
+        expected = (
+            journal["project_id"],
+            "project",
+            _canonical({"manifest": MANIFEST}).decode("utf-8"),
+            "active",
+        )
+        if existing is None:
+            db.execute(
+                "INSERT INTO runtime_entities VALUES (?, ?, ?, ?, ?, ?)",
+                (journal["runtime_id"], *expected, now()),
+            )
+        elif tuple(existing) != expected:
+            raise RevisionConflict("Project runtime identity changed during migration")
+
+    start = journal["cursor"].get("record_index", 0)
+    if type(start) is not int or not 0 <= start <= len(rows):
+        raise ValueError("Invalid runtime migration record cursor")
+    for index, row in enumerate(rows[start:], start=start):
+        with store.transaction(write=True) as db:
+            store.put_record_in_transaction(db, _mapped_record(row, journal["runtime_id"]))
+        journal["cursor"].update(phase="records", record_index=index + 1)
+        _save_journal(journal_path, journal)
+        _publication_checkpoint(f"after-mapped-head:{row['id']}@{row['revision']}")
+
+    if not journal["cursor"].get("edges"):
+        with store.transaction(write=True) as db:
+            for row in rows:
+                for link in json.loads(row["links_json"]):
+                    source_ref = f"{row['id']}@{row['revision']}"
+                    target_ref = link["target"]
+                    exists = db.execute(
+                        "SELECT 1 FROM runtime_edges WHERE runtime_id=? AND source_ref=? "
+                        "AND target_ref=? AND kind=?",
+                        (
+                            journal["runtime_id"],
+                            source_ref,
+                            target_ref,
+                            link["relation"],
+                        ),
+                    ).fetchone()
+                    if exists is None:
+                        store.append_edge_in_transaction(
+                            db,
+                            runtime_id=journal["runtime_id"],
+                            source_ref=source_ref,
+                            target_ref=target_ref,
+                            kind=link["relation"],
+                            body={"legacy_schema": "v1"},
+                        )
+        journal["cursor"].update(phase="edges", edges=True)
+        _save_journal(journal_path, journal)
+
+    method_name = manifest["method_file"]
+    guide_name = manifest["guide_file"]
+    if not journal["cursor"].get("method"):
+        _publish_file(project, method_name, journal["files"][method_name])
+        journal["cursor"].update(phase="method", method=True)
+        _save_journal(journal_path, journal)
+        _publication_checkpoint("after-method")
+    if not journal["cursor"].get("guide"):
+        _publish_file(project, guide_name, journal["files"][guide_name])
+        journal["cursor"].update(phase="guide", guide=True)
+        _save_journal(journal_path, journal)
+        _publication_checkpoint("after-guide")
+    if not journal["cursor"].get("manifest"):
+        _publish_file(project, MANIFEST, journal["files"][MANIFEST])
+        journal["cursor"].update(phase="manifest", manifest=True)
+        _save_journal(journal_path, journal)
+        _publication_checkpoint("after-manifest")
+    _publication_checkpoint("before-journal-removal")
+    journal_path.unlink()
+    _sync_directory(journal_path.parent)
+    final_manifest = project_module.load_project(project)
+    return {
+        "schema": _SCHEMA,
+        "applied": True,
+        "project_id": final_manifest["project_id"],
+        "replica_id": journal["replica_id"],
+        "runtime_id": journal["runtime_id"],
+        "record_revisions": len(rows),
+        "runtime_database_digest": _digest_bytes(runtime_database.read_bytes()),
+    }
+
+
+def apply_runtime_migration(
+    project: Path, expected_digest: str, session_root: Path | None = None
+) -> dict:
+    if (
+        not isinstance(expected_digest, str)
+        or len(expected_digest) != 64
+        or any(character not in "0123456789abcdef" for character in expected_digest)
+    ):
+        raise ValueError("Apply requires the preview's exact expected digest")
+    selected = project.expanduser().resolve(strict=True)
+    with project_lock(selected):
+        with state_directory_lock(safe_path(selected, ".astra/state")):
+            journal_path = safe_path(selected, RUNTIME_MIGRATION_PENDING)
+            if journal_path.exists() or journal_path.is_symlink():
+                journal = read_json(journal_path, _MAX_JOURNAL_BYTES)
+                _verify_journal(selected, journal, expected_digest)
+                return _resume(selected, journal_path, journal)
+            preview = _preview(selected, session_root)
+            if preview["expected_digest"] != expected_digest:
+                raise RevisionConflict(
+                    "Migration digest mismatch; project changed since preview, "
+                    "reload the preview"
+                )
+            if preview.get("already_current"):
+                return {**preview, "applied": False}
+            if not preview["ready"]:
+                raise RevisionConflict("; ".join(preview["conflicts"]))
+            _publication_checkpoint("before-journal")
+            journal = _journal_from_preview(preview)
+            _save_journal(journal_path, journal)
+            _verify_journal(selected, journal, expected_digest)
+            return _resume(selected, journal_path, journal)
+
+
+__all__ = ["apply_runtime_migration", "preview_runtime_migration"]

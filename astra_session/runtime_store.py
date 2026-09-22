@@ -30,6 +30,7 @@ from .runtime_contracts import (
     decode_cursor,
     encode_cursor,
 )
+from .runtime_records import validate_v2_record
 from .store import now
 
 _SCHEMA_VERSION = "2"
@@ -47,7 +48,9 @@ _SCHEMA = (
     "CREATE TABLE runtime_records("
     "sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, "
     "revision INTEGER NOT NULL, runtime_id TEXT NOT NULL, scope TEXT NOT NULL, "
-    "semantic_class TEXT NOT NULL, body TEXT NOT NULL, recorded_at TEXT NOT NULL, "
+    "semantic_class TEXT NOT NULL, provenance TEXT NOT NULL, applicability TEXT NOT NULL, "
+    "uncertainty TEXT NOT NULL, corrections TEXT NOT NULL, legacy TEXT, "
+    "body TEXT NOT NULL, recorded_at TEXT NOT NULL, "
     "UNIQUE(id, revision))",
     "CREATE TABLE runtime_heads("
     "id TEXT PRIMARY KEY, revision INTEGER NOT NULL, runtime_id TEXT NOT NULL, "
@@ -204,10 +207,26 @@ def _verify_open_database(
 class RuntimeStore:
     """The single transactional owner for one project's checkout-local replica."""
 
-    def __init__(self, path: Path, project_id: str, replica_id: str):
+    def __init__(
+        self,
+        path: Path,
+        project_id: str,
+        replica_id: str,
+        *,
+        migration_owner: bool = False,
+    ):
         self.path = path.expanduser().absolute()
         self.project_id = _identifier(project_id, "project_id")
         self.replica_id = _identifier(replica_id, "replica_id")
+        self._migration_owner = migration_owner
+
+    def _refuse_pending_migration(self) -> None:
+        journal = self.path.parent / ".runtime-migration.json"
+        if (journal.exists() or journal.is_symlink()) and not self._migration_owner:
+            raise ValueError(
+                "Runtime migration is incomplete; rerun astra runtime migrate --apply "
+                "with the original expected digest"
+            )
 
     def initialize_empty_for_migration(self) -> None:
         """Create an empty v2 store for explicit migration/tests, never normal entry."""
@@ -223,6 +242,7 @@ class RuntimeStore:
         published = False
         try:
             with state_directory_lock(parent):
+                self._refuse_pending_migration()
                 replica_path = parent / "replica.json"
                 if replica_path.exists() or replica_path.is_symlink():
                     saved = _read_identity(replica_path, self.project_id)
@@ -284,6 +304,7 @@ class RuntimeStore:
             )
         connection: sqlite3.Connection | None = None
         with state_directory_lock(self.path.parent, write=write):
+            self._refuse_pending_migration()
             try:
                 expected_identity = _database_identity(self.path)
                 mode = "rw" if write else "ro"
@@ -396,33 +417,24 @@ class RuntimeStore:
     ) -> dict[str, Any]:
         """CAS-publish one immutable revision without committing the transaction."""
         self._require_transaction_identity(db)
-        if not isinstance(record, Mapping):
-            raise ValueError("record must be a mapping")
-        required = {
-            "id",
-            "runtime_id",
-            "expected_revision",
-            "retry_key",
-            "scope",
-            "semantic_class",
-            "body",
-        }
-        if not required.issubset(record):
-            raise ValueError("record is missing required runtime fields")
-        record_id = _identifier(record["id"], "record id")
-        runtime_id = _identifier(record["runtime_id"], "runtime_id")
-        retry_key = _identifier(record["retry_key"], "retry_key")
-        expected_revision = record["expected_revision"]
+        value = validate_v2_record(record)
+        required = {"expected_revision", "retry_key"}
+        if not required.issubset(value):
+            raise ValueError("record is missing required runtime write fields")
+        record_id = _identifier(value["id"], "record id")
+        runtime_id = _identifier(value["runtime_id"], "runtime_id")
+        retry_key = _identifier(value["retry_key"], "retry_key")
+        expected_revision = value["expected_revision"]
         if type(expected_revision) is not int or expected_revision < 0:
             raise ValueError("expected_revision must be a nonnegative integer")
         try:
-            scope = RecordScope(record["scope"])
-            semantic_class = SemanticClass(record["semantic_class"])
+            scope = RecordScope(value["scope"])
+            semantic_class = SemanticClass(value["semantic_class"])
         except (TypeError, ValueError) as exc:
             raise ValueError("Invalid record scope or semantic class") from exc
-        agent_id = _optional_identifier(record.get("agent_id"), "agent_id")
-        invocation_id = _optional_identifier(record.get("invocation_id"), "invocation_id")
-        owner_ref_value = record.get("owner_ref")
+        agent_id = _optional_identifier(value.get("agent_id"), "agent_id")
+        invocation_id = _optional_identifier(value.get("invocation_id"), "invocation_id")
+        owner_ref_value = value.get("owner_ref")
         owner_ref = (
             None if owner_ref_value is None else _reference(owner_ref_value, "owner_ref")
         )
@@ -430,10 +442,16 @@ class RuntimeStore:
             raise ValueError("agent-specific records require agent_id")
         if scope is RecordScope.INVOCATION_SPECIFIC and invocation_id is None:
             raise ValueError("invocation-specific records require invocation_id")
-        if not isinstance(record["body"], Mapping):
-            raise ValueError("record body must be a JSON object")
-        body = _canonical_json(record["body"], "record body")
-        digest = hashlib.sha256(_canonical_json(dict(record), "record").encode()).hexdigest()
+        body = _canonical_json(value["body"], "record body")
+        provenance = _canonical_json(value["provenance"], "record provenance")
+        applicability = _canonical_json(value["applicability"], "record applicability")
+        uncertainty = _canonical_json(value["uncertainty"], "record uncertainty")
+        corrections = _canonical_json(value["corrections"], "record corrections")
+        legacy_value = value.get("legacy")
+        legacy = (
+            None if legacy_value is None else _canonical_json(legacy_value, "legacy metadata")
+        )
+        digest = hashlib.sha256(_canonical_json(value, "record").encode()).hexdigest()
         prior_retry = db.execute(
             "SELECT digest, result_json FROM runtime_retries WHERE retry_key=?", (retry_key,)
         ).fetchone()
@@ -456,14 +474,20 @@ class RuntimeStore:
         recorded_at = now()
         cursor = db.execute(
             "INSERT INTO runtime_records("
-            "id, revision, runtime_id, scope, semantic_class, body, recorded_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "id, revision, runtime_id, scope, semantic_class, provenance, applicability, "
+            "uncertainty, corrections, legacy, body, recorded_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 record_id,
                 revision,
                 runtime_id,
                 scope.value,
                 semantic_class.value,
+                provenance,
+                applicability,
+                uncertainty,
+                corrections,
+                legacy,
                 body,
                 recorded_at,
             ),
@@ -495,6 +519,10 @@ class RuntimeStore:
             "runtime_id": runtime_id,
             "scope": scope.value,
             "semantic_class": semantic_class.value,
+            "provenance": _decode_body(provenance),
+            "applicability": _decode_body(applicability),
+            "uncertainty": _decode_body(uncertainty),
+            "corrections": _decode_body(corrections),
             "body": _decode_body(body),
             "recorded_at": recorded_at,
         }
@@ -504,6 +532,8 @@ class RuntimeStore:
             result["invocation_id"] = invocation_id
         if owner_ref is not None:
             result["owner_ref"] = owner_ref
+        if legacy is not None:
+            result["legacy"] = _decode_body(legacy)
         encoded_result = _canonical_json(result, "record result")
         db.execute(
             "INSERT INTO runtime_retries VALUES (?, ?, ?)",
@@ -611,12 +641,18 @@ class RuntimeReadView:
             "runtime_id": row["runtime_id"],
             "scope": row["scope"],
             "semantic_class": row["semantic_class"],
+            "provenance": _decode_body(row["provenance"]),
+            "applicability": _decode_body(row["applicability"]),
+            "uncertainty": _decode_body(row["uncertainty"]),
+            "corrections": _decode_body(row["corrections"]),
             "body": _decode_body(row["body"]),
             "recorded_at": row["recorded_at"],
         }
         for key in ("agent_id", "invocation_id", "owner_ref"):
             if row[key] is not None:
                 result[key] = row[key]
+        if row["legacy"] is not None:
+            result["legacy"] = _decode_body(row["legacy"])
         return result
 
     def get_record_head(self, record_id: str) -> dict[str, Any] | None:

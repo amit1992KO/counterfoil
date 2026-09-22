@@ -231,6 +231,29 @@ The schema command prints exact fields and choices. Records use `id`, `kind`,
 the original receipt. Conflicting keys, stale revisions and unknown graph targets reject.
 Writing a primitive mapped to an existing file owner rejects with its owning path.
 
+`astra records` is the legacy v1 fallback contract. Existing adopted projects and
+saved sessions continue to use it until an explicit runtime migration. Preview the
+complete v2 mapping without mutation, then apply only the exact returned digest:
+
+```sh
+astra runtime migrate
+astra runtime migrate --apply --expected-digest SHA256_FROM_PREVIEW
+```
+
+The migration creates `.astra/state/runtime-v2.db` before publishing the revised
+method, guide, and manifest pointer. It preserves `.astra/state/work.db` as a
+read-only legacy source, including historical lifecycle status and bodies under
+legacy metadata. New v2 writes require explicit scope, semantic classification,
+provenance, applicability, uncertainty, and correction references; classification
+does not grant authority. Candidate/promoted/retired are not v2 lifecycle fields.
+
+If `.astra/state/.runtime-migration.json` exists, project-bound launches and both
+legacy and v2 writes stop. Recover with the same apply command and original digest.
+Do not delete or edit the journal or either database manually. Unbound sessions keep
+their captured v1 policy and cannot write v2 project state until explicitly bound.
+Project-bound sessions resolve the new method and runtime-contract pointer on their
+next launch while their earlier immutable launch snapshots remain unchanged.
+
 Use `astra method show` to inspect policy. To change the six WS clauses explicitly:
 
 ```sh

@@ -121,6 +121,7 @@ Checks happen on explicit requests, not automatically on every native tool use. 
 GUIDE = BASE_GUIDE_2_0 + GUIDE_ADDITION
 UPGRADE_PENDING = ".astra/.method-upgrade.json"
 SETUP_PENDING = ".astra/state/.setup-apply.json"
+RUNTIME_MIGRATION_PENDING = ".astra/state/.runtime-migration.json"
 _LOCK_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_DEPTH = threading.local()
@@ -263,6 +264,11 @@ def load_project(project: Path) -> dict:
                 "Interrupted setup apply; run astra setup apply with its original "
                 "plan and expected plan digest to recover"
             )
+        if safe_path(project, RUNTIME_MIGRATION_PENDING).exists():
+            raise ValueError(
+                "Interrupted runtime migration; run astra runtime migrate --apply "
+                "with its original expected digest to recover"
+            )
         if safe_path(project, UPGRADE_PENDING).exists():
             raise ValueError(
                 "Interrupted method upgrade; run astra method upgrade --apply with"
@@ -326,6 +332,37 @@ def validate_manifest(project: Path, manifest: dict) -> None:
     )
     if not isinstance(manifest.get("providers", {}), dict):
         raise ValueError("providers must be an adapter mapping")
+    runtime_contract = manifest.get("runtime_contract")
+    if runtime_contract is not None:
+        required = {
+            "schema",
+            "record_schema",
+            "replica_id",
+            "runtime_id",
+            "database",
+            "legacy_database",
+        }
+        if not isinstance(runtime_contract, dict) or set(runtime_contract) != required:
+            raise ValueError("Invalid runtime contract pointer")
+        if (
+            runtime_contract["schema"] != "astra-runtime-v2"
+            or runtime_contract["record_schema"] != 2
+            or not isinstance(runtime_contract["replica_id"], str)
+            or not isinstance(runtime_contract["runtime_id"], str)
+            or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", runtime_contract["runtime_id"]
+            )
+            or runtime_contract["database"] != ".astra/state/runtime-v2.db"
+            or runtime_contract["legacy_database"] != manifest["database"]
+        ):
+            raise ValueError("Invalid runtime contract pointer")
+        try:
+            parsed_replica = uuid.UUID(runtime_contract["replica_id"])
+        except ValueError as exc:
+            raise ValueError("Invalid runtime contract pointer") from exc
+        if str(parsed_replica) != runtime_contract["replica_id"]:
+            raise ValueError("Invalid runtime contract pointer")
+        safe_path(project, runtime_contract["database"])
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -589,7 +626,7 @@ def _project_context(project: Path) -> dict:
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return {
+    result = {
         "project_id": manifest["project_id"],
         "project_manifest": MANIFEST,
         "method_source": "project",
@@ -599,6 +636,9 @@ def _project_context(project: Path) -> dict:
         "context": context,
         "provider_adapters": manifest.get("providers", {}),
     }
+    if "runtime_contract" in manifest:
+        result["runtime_contract"] = manifest["runtime_contract"]
+    return result
 
 
 def validate_method(expected: int, method: dict, reason: str) -> None:

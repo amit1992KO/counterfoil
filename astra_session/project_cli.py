@@ -129,6 +129,15 @@ def configure(commands: argparse._SubParsersAction) -> None:
     setup_apply.add_argument("project")
     setup_apply.add_argument("--plan", type=Path, required=True)
     setup_apply.add_argument("--expected-plan-digest", required=True)
+    runtime = commands.add_parser(
+        "runtime", help="Inspect or explicitly migrate the project runtime contract"
+    )
+    runtimes = runtime.add_subparsers(dest="runtime_action", required=True)
+    migrate = runtimes.add_parser(
+        "migrate", help="Preview by default; apply only with the exact preview digest"
+    )
+    migrate.add_argument("--apply", action="store_true")
+    migrate.add_argument("--expected-digest")
 
 
 COMMANDS = {
@@ -144,11 +153,34 @@ COMMANDS = {
     "records",
     "method",
     "setup",
+    "runtime",
 }
 
 
 def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
     from .primitives import FIELDS, validate_record
+
+    if args.command == "runtime":
+        from .runtime_migration import (
+            apply_runtime_migration,
+            preview_runtime_migration,
+        )
+
+        selected = project or current_project()
+        if args.runtime_action != "migrate":
+            raise ValueError("Unknown runtime action")
+        if args.apply:
+            if args.expected_digest is None:
+                raise ValueError("--apply requires the preview's exact --expected-digest")
+            result = apply_runtime_migration(
+                selected, args.expected_digest, session_root=store.root
+            )
+        else:
+            if args.expected_digest is not None:
+                raise ValueError("Use --expected-digest only with --apply")
+            result = preview_runtime_migration(selected, session_root=store.root)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result.get("ready") is False else 0
 
     if args.command == "setup":
         from .setup import (

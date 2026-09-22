@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -59,6 +59,10 @@ class RuntimeStoreTests(unittest.TestCase):
             "retry_key": retry_key or f"retry-{number}-{expected_revision}",
             "scope": scope.value,
             "semantic_class": SemanticClass.INFORMATION.value,
+            "provenance": ["fixture@1"],
+            "applicability": {},
+            "uncertainty": [],
+            "corrections": [],
             "agent_id": agent_id,
             "invocation_id": invocation_id,
             "owner_ref": "owner:one",
@@ -68,6 +72,23 @@ class RuntimeStoreTests(unittest.TestCase):
     def put(self, record: dict[str, object]) -> dict[str, object]:
         with self.store.transaction(write=True) as db:
             return self.store.put_record_in_transaction(db, record)
+
+    def test_v2_policy_facts_are_required_and_round_trip_independently(self) -> None:
+        record = self.record(1)
+        record["applicability"] = {"entity_type": ["campaign"]}
+        record["uncertainty"] = ["Observed once"]
+        record["corrections"] = ["correction-1@1"]
+
+        saved = self.put(record)
+
+        self.assertEqual(saved["provenance"], ["fixture@1"])
+        self.assertEqual(saved["applicability"], {"entity_type": ["campaign"]})
+        self.assertEqual(saved["uncertainty"], ["Observed once"])
+        self.assertEqual(saved["corrections"], ["correction-1@1"])
+        missing = self.record(2)
+        del missing["provenance"]
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            self.put(missing)
 
     def test_exact_head_immutable_history_and_retry_content_conflict(self) -> None:
         first = self.put(self.record(1))
@@ -403,6 +424,44 @@ class RuntimeStoreTests(unittest.TestCase):
         self.assertEqual(metadata["schema"], "2")
         self.assertEqual(metadata["project_id"], "project-one")
         self.assertEqual(metadata["replica_id"], "replica-one")
+
+    def test_journal_is_rechecked_after_waiting_for_the_shared_state_lock(self) -> None:
+        import astra_session.runtime_store as runtime_store_module
+
+        real_lock = runtime_store_module.state_directory_lock
+        waiting = threading.Event()
+        release = threading.Event()
+
+        @contextmanager
+        def paused_lock(state: Path, *, write: bool = True):
+            waiting.set()
+            self.assertTrue(release.wait(5))
+            with real_lock(state, write=write):
+                yield
+
+        def open_transaction() -> None:
+            with self.store.transaction():
+                pass
+
+        with (
+            patch.object(runtime_store_module, "state_directory_lock", paused_lock),
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            opened = pool.submit(open_transaction)
+            self.assertTrue(waiting.wait(5))
+            (self.root / ".runtime-migration.json").write_text("{}")
+            release.set()
+            with self.assertRaisesRegex(ValueError, "migration"):
+                opened.result(timeout=5)
+
+    def test_broken_journal_symlink_also_fails_closed(self) -> None:
+        (self.root / ".runtime-migration.json").symlink_to(
+            self.root / "missing-runtime-migration-journal.json"
+        )
+
+        with self.assertRaisesRegex(ValueError, "migration"):
+            with self.store.transaction():
+                pass
 
     def test_database_schema_rejects_silent_identity_repair(self) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:

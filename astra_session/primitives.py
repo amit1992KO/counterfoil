@@ -1,4 +1,4 @@
-"""Project-local, versioned primitives for owners a project does not already have."""
+"""Legacy v1 project primitives retained for compatibility and migration reads."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from .store import now
@@ -115,26 +115,59 @@ def validate_record(record: dict) -> None:
 
 
 class PrimitiveStore:
+    """Legacy v1 reader/writer; v2 writes belong only to ``RuntimeStore``."""
+
     def __init__(self, path: Path, project_id: str):
         self.path = path
         self.project_id = project_id
 
     @contextmanager
     def _connect(self, readonly: bool = False) -> Iterator[sqlite3.Connection]:
-        if self.path.is_symlink():
-            raise ValueError("Symlink database refused")
-        uri = self.path.resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
-        connection = None
+        lock = nullcontext()
+        if self.path.parent.name == "state" and self.path.parent.parent.name == ".astra":
+            from .project import state_directory_lock
+
+            lock = state_directory_lock(self.path.parent, write=not readonly)
+        with lock:
+            if not readonly:
+                self._refuse_after_v2_cutover()
+            if self.path.is_symlink():
+                raise ValueError("Symlink database refused")
+            uri = self.path.resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rw")
+            connection = None
+            try:
+                connection = sqlite3.connect(uri, uri=True, timeout=10)
+                connection.row_factory = sqlite3.Row
+                with connection:
+                    yield connection
+            except sqlite3.DatabaseError as exc:
+                raise ValueError(f"Primitive database unavailable or invalid: {exc}") from exc
+            finally:
+                if connection is not None:
+                    connection.close()
+
+    def _refuse_after_v2_cutover(self) -> None:
+        if self.path.parent.name != "state" or self.path.parent.parent.name != ".astra":
+            return
+        pending = self.path.parent / ".runtime-migration.json"
+        if pending.exists() or pending.is_symlink():
+            raise ValueError(
+                "Runtime migration is incomplete; legacy writes are disabled until recovery"
+            )
+        manifest_path = self.path.parent.parent / "project.json"
+        if not manifest_path.is_file() or manifest_path.is_symlink():
+            return
         try:
-            connection = sqlite3.connect(uri, uri=True, timeout=10)
-            connection.row_factory = sqlite3.Row
-            with connection:
-                yield connection
-        except sqlite3.DatabaseError as exc:
-            raise ValueError(f"Primitive database unavailable or invalid: {exc}") from exc
-        finally:
-            if connection is not None:
-                connection.close()
+            manifest = json.loads(manifest_path.read_text())
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                "Project manifest is unreadable; legacy writes are disabled until recovery"
+            ) from exc
+        contract = manifest.get("runtime_contract") if isinstance(manifest, dict) else None
+        if isinstance(contract, dict) and contract.get("schema") == "astra-runtime-v2":
+            raise ValueError(
+                "PrimitiveStore is the legacy v1 contract; v2 writes require RuntimeStore"
+            )
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -214,6 +247,13 @@ class PrimitiveStore:
             raise ValueError("Unsupported or missing primitive database schema")
 
     def put(self, record: dict) -> dict:
+        if isinstance(record, dict) and any(
+            field in record
+            for field in ("runtime_id", "semantic_class", "applicability", "corrections")
+        ):
+            raise ValueError(
+                "PrimitiveStore is the legacy v1 contract and refuses runtime v2 writes"
+            )
         validate_record(record)
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
