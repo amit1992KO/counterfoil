@@ -63,6 +63,53 @@ In a coordination session, `/` → **Switch project** changes the active child e
 
 The work list, selected assignment, method pin, assessment, and next guide context are read again for that child. There is no ambient cross-project search or silent transfer of facts.
 
+## Work across Evergreen runtimes
+
+Runtime-v2 sessions can use the additive runtime workbench. Legacy sessions keep the existing
+guide and native-launch path; they are not reinterpreted as runtime conversations. The header keeps
+project, replica, entity, runtime, invocation, registration, local activation, provider, and
+transport evidence separate. In particular, registry `active` means registered and usable, while
+`dormant` means no local actor is observed. Neither state proves a provider is running.
+
+Ordinary work and the input remain primary. One visible Astra conversation can contain multiple
+immutable invocation segments. Changing focus from A to B and back to A appends attributed
+segments; it does not relabel old text, copy private projection content, or claim that one provider
+conversation crossed the runtime boundary.
+
+![Synthetic 120-column A to B to A runtime conversation with a compact status pane](images/tui/14-entity-runtime.svg)
+
+The runtime commands are progressive disclosure:
+
+| Command | Effect |
+|---|---|
+| `/runtime` | Inspect exact runtime and invocation status. Opening it does not activate a runtime. Migration remains a separately previewed and digest-confirmed action. |
+| `/entity` | Read a bounded entity page. Highlight is inspection-only; Enter sends Task 9's exact `astra-runtime-focus-request-v1` through the injected facade port. |
+| `/messages` | Read bounded envelopes and delivery states. Viewing does not drain a mailbox or start a provider. |
+| `/why` | Inspect projection identity, exact bytes, selected revisions, reasons, freshness, omissions, staged uses, and bounded delivery evidence. It never changes focus. |
+
+Pages show initial loading, retained-row loading, bounded empty, incomplete **More**, complete, and
+retryable error states. Opaque cursors are returned unchanged, and a session/focus/filter epoch
+discards late results. A dormant target may have durable pending mail without a provider process:
+
+![Synthetic 80-column dormant mailbox with pending delivery and no provider-start claim](images/tui/15-runtime-messages.svg)
+
+Named use gates block only their named consequential operation. The compact intervention names one
+operation and one recovery action while leaving ordinary work available:
+
+![Synthetic 60-column staged-use intervention with one recovery action](images/tui/16-staged-context.svg)
+
+The default provider flow is terminal-first and manual. `prepared` means Astra prepared exact local
+handoff material. `launcher-accepted` means the terminal launcher accepted the open request; it
+does not prove a provider command ran. `provider-unobserved` means no native provider event was
+supplied. Authentication, approvals, tools, native history, subagents, compaction, and provider
+session identity remain provider-owned and are not recreated in the TUI. A later bounded event may
+be displayed only with exact invocation/runtime attribution; absence of such evidence stays
+unknown.
+
+Runtime migration preview and apply never share setup confirmation state. Each operation displays
+and confirms its own digest; failure retains the reviewed preview and recovery action. Entity
+focus, message send, and provider-native prompts cannot reuse either confirmation.
+
 ## Inspect prepared context
 
 Use `/context` or **Project context** in the action palette. The source list uses the shared context inventory service and shows project entry cards, method/guide/manifest sources, and declared context. Search matches source paths, roles, and availability. **Tab** moves between search and list; **Enter** opens the selected detail. At 60×20 and 80×24, detail replaces the list; at 100 columns or wider they appear side by side. **Esc** returns to sources, then home.
@@ -140,6 +187,7 @@ hash checks validate structure and freshness, not the wisdom of the proposed tex
 | Bootstrap | `Tab` next field · `Enter` on name creates · `Esc` cancel |
 | Context | `Tab` search/list · `Enter` detail · `↑`/`↓`/`PgDn` scroll · `r` refresh · `/` search · `Esc` back |
 | Setup | `Enter` generate/inspect · `a` digest confirmation · `g` choose provider · `Esc` back |
+| Runtime | Type ordinary work · `/runtime` · `/entity` · `/messages` · `/why` · `Enter` focus/More · `m` migration preview · `a` separate confirmation · `Esc` conversation |
 | Focused view | `↑`/`↓` inspect · `Enter` choose · `/` actions · `Esc` return |
 
 `astra --plain` opens the line-oriented shell. Bare `astra` also uses that path if Textual is missing or input/output are not interactive terminals. `astra tui` requires the full-screen interface and reports when it cannot start.
@@ -148,10 +196,10 @@ For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The de
 
 ## Screenshot provenance
 
-The six current 0.7.0 SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, budget, setup-diff, and bootstrap-form views. It does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
+The nine current SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, budget, setup-diff, bootstrap-form, runtime conversation, dormant mailbox, and staged-context views. Runtime captures use deterministic frozen display states. The script does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
 
 ```sh
 PYTHONPATH=. python3 examples/tui-screenshots/capture.py
 ```
 
-The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document 0.7.0 fast entry or the context viewer. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.
+The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, provider execution, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document current fast entry, context, or runtime views. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.

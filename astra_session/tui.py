@@ -12,6 +12,7 @@ import hashlib
 import json
 import shlex
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
 
@@ -38,8 +39,35 @@ from .lifecycle import (
 from .method_upgrade import _sync_directory
 from .project import load_project
 from .review_cli import selected_sources
+from .runtime_facade import (
+    InvocationFocusRequest,
+    MigrationApplyRequest,
+    OpaqueCursor,
+    PageRequest,
+    ProjectionLookupRequest,
+)
 from .setup import _target_bytes, apply_setup, propose_setup
 from .store import Store, atomic_json
+from .tui_runtime import (
+    ConfirmationState,
+    RuntimeMigrationPreview,
+    RuntimeTuiPort,
+    RuntimeViewState,
+    begin_confirmation,
+    change_visible_focus,
+    confirm_exact,
+    page_failed,
+    page_reset,
+    page_started,
+    page_succeeded,
+    render_conversation,
+    render_entities,
+    render_messages,
+    render_runtime,
+    render_staged_use,
+    render_status_line,
+    render_why,
+)
 from .tui_state import (
     SessionChoice,
     create_multi_session,
@@ -60,6 +88,10 @@ COMMANDS = (
     ("new", "New session", "Prepare a fresh session for this project; no provider starts"),
     ("context", "Project context", "Inspect prepared source paths, availability and versions"),
     ("setup", "Project setup", "Preview local managed blocks; apply confirms an exact digest"),
+    ("runtime", "Runtime status", "Inspect exact runtime identity without activation"),
+    ("entity", "Entities", "Inspect or explicitly focus an Evergreen entity"),
+    ("messages", "Messages", "Inspect bounded runtime mail without draining it"),
+    ("why", "Why this context", "Inspect projection evidence without changing focus"),
     ("work", "Choose work", "Inspect work; Enter explicitly selects it for the next launch"),
     ("check", "Check selected work", "Save a structural assessment of admitted sources"),
     ("review", "Review assessment", "Record a verdict against the current exact digest"),
@@ -82,7 +114,8 @@ class AstraTui(App[None]):
     CSS = """
     Screen { background: #0b1419; color: #b8c5cc; }
     .hidden { display: none; }
-    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context, #setup {
+    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context, #setup,
+    #runtime-workbench {
         height: 1fr; padding: 1 2;
     }
     .title { height: auto; text-style: bold; color: #e6edf2; }
@@ -123,6 +156,13 @@ class AstraTui(App[None]):
     #setup-scroll { padding: 0 1; }
     #setup-detail { height: auto; }
     #setup-notice { color: #e6b566; max-height: 2; }
+    #runtime-body { height: 1fr; }
+    #runtime-scroll { width: 2fr; height: 1fr; padding: 0 1; }
+    #runtime-side { width: 1fr; height: 1fr; padding: 0 1; border-left: solid #344a57; }
+    #runtime-list { height: 1fr; }
+    #runtime-status { height: auto; color: #9daebb; }
+    #runtime-banner { height: auto; max-height: 3; color: #e6b566; }
+    #runtime-notice { height: auto; max-height: 3; color: #d6ad64; }
     """
 
     BINDINGS = [
@@ -133,7 +173,14 @@ class AstraTui(App[None]):
         Binding("tab", "tab", "Next", priority=True, show=False),
     ]
 
-    def __init__(self, store: Store, project: Path | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        project: Path | None = None,
+        *,
+        runtime_state: RuntimeViewState | None = None,
+        runtime_services: RuntimeTuiPort | None = None,
+    ) -> None:
         super().__init__()
         self.store = store
         self.entry_project = project.resolve() if project else None
@@ -170,6 +217,11 @@ class AstraTui(App[None]):
         self.setup_error = ""
         self.setup_diff: dict[str, str] = {}
         self.setup_choosing = True
+        self.runtime_state = runtime_state
+        self.runtime_services = runtime_services
+        self.runtime_confirmation: ConfirmationState | None = None
+        self.runtime_migration_preview: RuntimeMigrationPreview | None = None
+        self.runtime_rows = ()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="launcher"):
@@ -282,11 +334,33 @@ class AstraTui(App[None]):
             yield Input(id="setup-confirm", classes="hidden")
             yield Static(id="setup-notice", classes="notice")
             yield Static(id="setup-hint", classes="hint")
+        with Vertical(id="runtime-workbench", classes="hidden"):
+            yield Static("astra  Runtime workbench", id="runtime-title", classes="title")
+            yield Static(id="runtime-status")
+            yield Static(id="runtime-banner")
+            with Horizontal(id="runtime-body"):
+                with VerticalScroll(id="runtime-scroll", can_focus=True):
+                    yield Static(id="runtime-detail")
+                with VerticalScroll(id="runtime-side", can_focus=True):
+                    yield Static(id="runtime-side-detail")
+                yield OptionList(id="runtime-list", classes="hidden")
+            yield Input(
+                placeholder="Work here or use /runtime /entity /messages /why",
+                id="runtime-input",
+            )
+            yield Input(id="runtime-confirm", classes="hidden")
+            yield Static(id="runtime-notice", classes="notice")
+            yield Static(id="runtime-hint", classes="hint")
 
     def on_mount(self) -> None:
         self._refresh_launcher()
         self._set_layout()
-        self.query_one("#session-list", OptionList).focus()
+        if self.runtime_state is not None:
+            self._show("runtime")
+            self._render_runtime_workbench()
+            self.query_one("#runtime-input", Input).focus()
+        else:
+            self.query_one("#session-list", OptionList).focus()
 
     def on_resize(self) -> None:
         self._set_layout()
@@ -302,10 +376,20 @@ class AstraTui(App[None]):
             "bootstrap",
             "context",
             "setup",
+            "runtime-workbench",
         ):
             self.query_one(f"#{widget_id}").styles.padding = (0, 1) if compact else (1, 2)
         self._set_context_layout()
         self._set_setup_layout()
+        self._set_runtime_layout()
+
+    def _set_runtime_layout(self) -> None:
+        side_visible = (
+            self.size.width >= 100
+            and self.runtime_state is not None
+            and self.runtime_state.panel == "conversation"
+        )
+        self.query_one("#runtime-side").set_class(not side_visible, "hidden")
 
     def _set_context_layout(self) -> None:
         narrow = self.size.width < 100
@@ -332,9 +416,267 @@ class AstraTui(App[None]):
             ("bootstrap", "bootstrap"),
             ("context", "context"),
             ("setup", "setup"),
+            ("runtime", "runtime-workbench"),
         ):
             widget = self.query_one(f"#{widget_id}")
             widget.set_class(name != view, "hidden")
+
+    def _render_runtime_workbench(self) -> None:
+        state = self.runtime_state
+        if state is None:
+            return
+        width = max(40, self.size.width - (2 if self.size.width < 80 else 4))
+        title = {
+            "conversation": "Runtime workbench",
+            "runtime": "Runtime status",
+            "entity": "Evergreen entities",
+            "messages": "Runtime messages",
+            "why": "Why this context",
+        }[state.panel]
+        self.query_one("#runtime-title", Static).update(f"astra  {title}")
+        status = (
+            "Runtime identity unavailable"
+            if state.active_runtime is None or state.active_invocation_id is None
+            else render_status_line(
+                state.active_runtime,
+                state.active_invocation_id,
+                state.transport_phase,
+                width,
+            )
+        )
+        self.query_one("#runtime-status", Static).update(status)
+        banner = (
+            ""
+            if state.staged_use is None or state.staged_use.status == "allowed"
+            else render_staged_use(state.staged_use, width)
+        )
+        self.query_one("#runtime-banner", Static).update(banner)
+        self.query_one("#runtime-side-detail", Static).update(
+            render_runtime(state.active_runtime, max(30, width // 3))
+        )
+        self._set_runtime_layout()
+        detail = self.query_one("#runtime-detail", Static)
+        listing = self.query_one("#runtime-list", OptionList)
+        listing.clear_options()
+        listing.add_class("hidden")
+        self.query_one("#runtime-scroll").remove_class("hidden")
+        if state.panel == "conversation":
+            detail.update(render_conversation(state.conversation, width))
+        elif state.panel == "runtime":
+            detail.update(render_runtime(state.active_runtime, width))
+        elif state.panel == "entity" and state.page is not None:
+            detail.update(render_entities(state.page, width))
+            self.runtime_rows = state.page.rows
+            for row in state.page.rows:
+                listing.add_option(Option(Text(f"{row.primary}  {row.secondary}"), id=row.key))
+            if not state.page.complete:
+                listing.add_option(
+                    Option(Text("More · bounded query incomplete"), id="__more__")
+                )
+            if state.page.rows or not state.page.complete:
+                self.query_one("#runtime-scroll").add_class("hidden")
+                listing.remove_class("hidden")
+                listing.highlighted = 0
+        elif state.panel == "messages" and state.page is not None:
+            detail.update(render_messages(state.page, width))
+        elif state.panel == "why":
+            detail.update(render_why(state.projection, None, width))
+        else:
+            detail.update("This bounded runtime view has not been loaded.")
+        self.query_one("#runtime-notice", Static).update(state.notice or "")
+        hint = (
+            "Enter focus   More pages explicitly   Esc conversation"
+            if state.panel == "entity"
+            else "m preview migration   a confirm   Esc conversation"
+            if state.panel == "runtime"
+            else "/runtime /entity /messages /why   Esc conversation"
+        )
+        self.query_one("#runtime-hint", Static).update(hint)
+
+    def _runtime_page(self, panel: str, *, cursor: str | None = None) -> None:
+        state = self.runtime_state
+        services = self.runtime_services
+        if state is None or state.active_runtime is None:
+            return
+        epoch = state.request_epoch + 1 if cursor is None else state.request_epoch
+        page = (
+            page_reset(f"{panel}:{state.active_runtime.address.runtime_id}", epoch)
+            if cursor is None
+            else state.page
+        )
+        if page is None:
+            return
+        try:
+            page = page_started(page, request_epoch=epoch, cursor=cursor)
+            self.runtime_state = replace(
+                state, panel=panel, page=page, request_epoch=epoch, notice=None
+            )
+            if services is None:
+                raise ValueError("Runtime services are not connected")
+            request = PageRequest(
+                state.active_runtime.address,
+                None if cursor is None else OpaqueCursor(cursor),
+                100,
+            )
+            result = (
+                services.entity_children(request)
+                if panel == "entity"
+                else services.message_page(request)
+            )
+            page = page_succeeded(
+                page,
+                request_epoch=epoch,
+                rows=result.rows,
+                next_cursor=result.next_cursor,
+                complete=result.complete,
+                limits=result.limits,
+            )
+            self.runtime_state = replace(self.runtime_state, page=page)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            failed = page_failed(page, request_epoch=epoch, error=str(exc))
+            self.runtime_state = replace(
+                self.runtime_state,
+                page=failed,
+                notice="Runtime read failed; retry this exact bounded query.",
+            )
+        self._render_runtime_workbench()
+
+    def _open_runtime_panel(self, panel: str) -> None:
+        state = self.runtime_state
+        if state is None:
+            self._notice("Runtime mode is not available for this legacy session")
+            return
+        services = self.runtime_services
+        try:
+            if panel == "conversation":
+                self.runtime_state = replace(state, panel=panel, notice=None)
+            elif panel == "runtime":
+                current = state.active_runtime
+                if services is not None and current is not None:
+                    current = services.runtime_status(current.address)
+                self.runtime_state = replace(
+                    state, panel=panel, active_runtime=current, notice=None
+                )
+            elif panel in {"entity", "messages"}:
+                self._runtime_page(panel)
+                return
+            elif panel == "why":
+                if (
+                    services is not None
+                    and state.projection is not None
+                    and state.active_invocation_id is not None
+                ):
+                    request = ProjectionLookupRequest(
+                        state.active_invocation_id,
+                        state.projection.projection_id,
+                        state.projection.digest,
+                    )
+                    projection, staged = services.projection_why(request)
+                    state = replace(state, projection=projection, staged_use=staged)
+                self.runtime_state = replace(state, panel=panel, notice=None)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.runtime_state = replace(
+                state,
+                panel=panel,
+                notice="Runtime view refused; refresh the exact current identity.",
+            )
+        self._render_runtime_workbench()
+
+    def _focus_runtime_entity(self, key: str) -> None:
+        state = self.runtime_state
+        services = self.runtime_services
+        if state is None or services is None:
+            return
+        row = next((item for item in self.runtime_rows if item.key == key), None)
+        if row is None or row.target_runtime is None or row.target_entity_id is None:
+            self.runtime_state = replace(
+                state, notice="Entity focus requires an exact runtime and entity identity."
+            )
+            self._render_runtime_workbench()
+            return
+        request = InvocationFocusRequest.from_dict(
+            services.auth,
+            {
+                "schema": "astra-runtime-focus-request-v1",
+                "project_id": row.target_runtime.project_id,
+                "replica_id": row.target_runtime.replica_id,
+                "invocation_id": state.active_invocation_id,
+                "target_runtime_id": row.target_runtime.runtime_id,
+                "target_entity_id": row.target_entity_id,
+                "expected_revision": state.active_invocation_revision,
+                "retry_key": f"tui-focus-{state.request_epoch + 1}",
+            },
+        )
+        try:
+            result = services.invocation_focus(request)
+            self.runtime_state = change_visible_focus(
+                state, result.receipt, result.handoff_item
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            self.runtime_state = replace(
+                state, notice="Focus change refused; visible conversation was preserved."
+            )
+        self._render_runtime_workbench()
+        self.query_one("#runtime-input", Input).focus()
+
+    def _preview_runtime_migration(self) -> None:
+        if self.runtime_state is None or self.runtime_services is None:
+            return
+        try:
+            preview = self.runtime_services.migration_preview()
+            self.runtime_migration_preview = preview
+            self.runtime_confirmation = begin_confirmation("migration", preview.digest)
+            self.runtime_state = replace(
+                self.runtime_state,
+                panel="runtime",
+                notice="\n".join(preview.summary) + f"\nExpected digest {preview.digest}",
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            self.runtime_state = replace(
+                self.runtime_state,
+                notice="Migration preview refused; no project bytes were changed.",
+            )
+        self._render_runtime_workbench()
+
+    def _confirm_runtime_migration(self) -> None:
+        if self.runtime_confirmation is None:
+            return
+        field = self.query_one("#runtime-confirm", Input)
+        field.placeholder = f"Type {self.runtime_confirmation.prefix} to apply this migration"
+        field.value = ""
+        field.remove_class("hidden")
+        field.focus()
+
+    def _apply_runtime_migration_confirmed(self, value: str) -> None:
+        if (
+            self.runtime_confirmation is None
+            or self.runtime_services is None
+            or self.runtime_state is None
+        ):
+            return
+        confirmed = confirm_exact(self.runtime_confirmation, value.strip())
+        self.runtime_confirmation = confirmed
+        if confirmed.phase != "confirmed":
+            self.runtime_state = replace(self.runtime_state, notice=confirmed.error)
+            self._render_runtime_workbench()
+            return
+        try:
+            message = self.runtime_services.migration_apply(
+                MigrationApplyRequest(confirmed.digest)
+            )
+            self.runtime_state = replace(self.runtime_state, notice=message)
+            self.query_one("#runtime-confirm", Input).add_class("hidden")
+            self.query_one("#runtime-input", Input).focus()
+        except (OSError, ValueError, KeyError, TypeError):
+            recovery = (
+                self.runtime_migration_preview.recovery_action
+                if self.runtime_migration_preview is not None
+                else "Preserve the migration journal and retry the exact reviewed digest."
+            )
+            self.runtime_state = replace(
+                self.runtime_state, notice=f"Migration apply failed. Recovery: {recovery}"
+            )
+        self._render_runtime_workbench()
 
     def _notice(self, message: str) -> None:
         target = (
@@ -1296,6 +1638,15 @@ class AstraTui(App[None]):
                 self._open_focus("help")
             else:
                 return
+        elif self.view == "runtime":
+            if key == "m" and self.runtime_state and self.runtime_state.panel == "runtime":
+                self._preview_runtime_migration()
+            elif key == "a" and self.runtime_confirmation is not None:
+                self._confirm_runtime_migration()
+            elif key == "/":
+                self.query_one("#runtime-input", Input).focus()
+            else:
+                return
         else:
             return
         event.prevent_default()
@@ -1320,6 +1671,13 @@ class AstraTui(App[None]):
                 self._generate_setup(key)
             else:
                 self._show_setup_detail(key, inspect=True)
+        elif event.option_list.id == "runtime-list":
+            if key == "__more__" and self.runtime_state and self.runtime_state.page:
+                self._runtime_page(
+                    self.runtime_state.panel, cursor=self.runtime_state.page.next_cursor
+                )
+            else:
+                self._focus_runtime_entity(key)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         key = event.option.id
@@ -1374,6 +1732,31 @@ class AstraTui(App[None]):
             self._inspect_context_source()
         elif event.input.id == "setup-confirm":
             self._apply_setup_confirmed(event.value)
+        elif event.input.id == "runtime-confirm":
+            self._apply_runtime_migration_confirmed(event.value)
+        elif event.input.id == "runtime-input":
+            value = event.value.strip()
+            event.input.value = ""
+            if value.startswith("/"):
+                command = value[1:].strip().lower()
+                if command in {"runtime", "entity", "messages", "why"}:
+                    self._open_runtime_panel(command)
+                else:
+                    self.runtime_state = replace(
+                        self.runtime_state,
+                        notice="Unknown runtime command; ordinary work was not sent.",
+                    )
+                    self._render_runtime_workbench()
+            elif value and self.runtime_state is not None:
+                self.runtime_state = replace(
+                    self.runtime_state,
+                    notice=(
+                        "Work remains local and prepared. Open the supplied subscription "
+                        "launcher explicitly; provider activity is unobserved."
+                    ),
+                    transport_phase="prepared",
+                )
+                self._render_runtime_workbench()
         elif event.input.id == "ask":
             question = event.value.strip()
             event.input.value = ""
@@ -1397,6 +1780,10 @@ class AstraTui(App[None]):
                 "new": self.action_new_session,
                 "context": self.action_context,
                 "setup": self.action_setup,
+                "runtime": lambda: self._open_runtime_panel("runtime"),
+                "entity": lambda: self._open_runtime_panel("entity"),
+                "messages": lambda: self._open_runtime_panel("messages"),
+                "why": lambda: self._open_runtime_panel("why"),
                 "work": lambda: self._open_focus("work"),
                 "check": self.action_check_work,
                 "review": self.action_review,
@@ -1513,6 +1900,12 @@ class AstraTui(App[None]):
             if self.focus_kind == "commands":
                 target = "#focus-list" if self.focused.id == "focus-filter" else "#focus-filter"
                 self.query_one(target).focus()
+        elif self.view == "runtime":
+            listing = self.query_one("#runtime-list", OptionList)
+            if not listing.has_class("hidden") and self.focused.id == "runtime-input":
+                listing.focus()
+            else:
+                self.query_one("#runtime-input", Input).focus()
         else:
             self.focus_next()
 
@@ -1557,6 +1950,14 @@ class AstraTui(App[None]):
             else:
                 self._show("home")
                 self.query_one("#ask", Input).focus()
+        elif self.view == "runtime":
+            confirmation = self.query_one("#runtime-confirm", Input)
+            if not confirmation.has_class("hidden"):
+                confirmation.add_class("hidden")
+                self.query_one("#runtime-input", Input).focus()
+            elif self.runtime_state and self.runtime_state.panel != "conversation":
+                self._open_runtime_panel("conversation")
+                self.query_one("#runtime-input", Input).focus()
         elif self.view in {"create", "home", "bootstrap"}:
             self.action_launcher()
         elif self.view == "review":

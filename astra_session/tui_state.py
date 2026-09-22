@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .lifecycle import new_project_session
 from .project import load_project
+from .runtime_contracts import RuntimeAddress
 from .store import Store, atomic_json, now
 
 MAX_PROJECTS = 12
@@ -30,6 +31,45 @@ class SessionChoice:
     project: str
     created_at: str
     member_count: int = 1
+
+
+@dataclass(frozen=True)
+class RuntimeSessionPointer:
+    address: RuntimeAddress
+    invocation_id: str
+
+
+def runtime_session_pointer(session: dict) -> RuntimeSessionPointer | None:
+    """Return an explicit v2 pointer; legacy sessions remain on their current path."""
+    if not isinstance(session, dict):
+        raise ValueError("Session must be an object")
+    contract = session.get("runtime_contract")
+    if contract is None:
+        return None
+    invocation = session.get("runtime_invocation")
+    if (
+        not isinstance(contract, dict)
+        or contract.get("schema") != "astra-runtime-v2"
+        or not isinstance(invocation, dict)
+    ):
+        raise ValueError("Runtime session reference is incomplete")
+    for field in ("project_id",):
+        if not isinstance(session.get(field), str):
+            raise ValueError("Runtime session identity is incomplete")
+    for field in ("replica_id", "runtime_id"):
+        if not isinstance(contract.get(field), str):
+            raise ValueError("Runtime contract identity is incomplete")
+    invocation_id = invocation.get("invocation_id")
+    if not isinstance(invocation_id, str):
+        raise ValueError("Runtime invocation identity is incomplete")
+    return RuntimeSessionPointer(
+        RuntimeAddress(
+            session["project_id"],
+            contract["replica_id"],
+            contract["runtime_id"],
+        ),
+        invocation_id,
+    )
 
 
 def new_single_session(store: Store, project: Path, purpose: str = "") -> dict:
