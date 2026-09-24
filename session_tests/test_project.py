@@ -4,9 +4,11 @@ import concurrent.futures
 import json
 import tempfile
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
+import astra_session.project as project_module
 from astra_session.project import (
     discover_project,
     initialize,
@@ -17,6 +19,147 @@ from astra_session.project import (
 
 
 class ProjectTests(unittest.TestCase):
+    def _write_work_session_policy(self, policy: object) -> None:
+        path = self.project / ".astra/project.json"
+        manifest = json.loads(path.read_text())
+        manifest["work_session"] = policy
+        path.write_text(json.dumps(manifest))
+
+    def _valid_work_session_policy(self) -> dict:
+        return {
+            "integration_ref": "refs/heads/main",
+            "publication": "local-only",
+            "remote": None,
+            "required_checks": [
+                {"id": "unit", "argv": ["python3", "-m", "unittest"], "timeout_seconds": 120}
+            ],
+        }
+
+    def test_work_session_policy_is_optional_for_legacy_reads_but_required_for_managed_start(
+        self,
+    ) -> None:
+        initialize(self.project)
+        manifest = load_project(self.project)
+        self.assertNotIn("work_session", manifest)
+        self.assertIsNone(project_module.work_session_policy(manifest))
+        with self.assertRaisesRegex(ValueError, "policy-required"):
+            project_module.require_work_session_policy(manifest)
+
+    def test_work_session_policy_normalizes_exact_local_and_remote_modes(self) -> None:
+        initialize(self.project)
+        local = self._valid_work_session_policy()
+        self._write_work_session_policy(local)
+        normalized = project_module.require_work_session_policy(load_project(self.project))
+        self.assertEqual(normalized.integration_ref, "refs/heads/main")
+        self.assertEqual(normalized.publication, "local-only")
+        self.assertIsNone(normalized.remote)
+        self.assertEqual(normalized.required_checks[0].id, "unit")
+        self.assertEqual(normalized.required_checks[0].argv, ("python3", "-m", "unittest"))
+        self.assertEqual(normalized.required_checks[0].timeout_seconds, 120)
+        self.assertIsInstance(normalized.required_checks, tuple)
+        with self.assertRaises(FrozenInstanceError):
+            normalized.publication = "remote-required"
+        with self.assertRaises(FrozenInstanceError):
+            normalized.required_checks[0].timeout_seconds = 1
+
+        remote = dict(local, publication="remote-required", remote="origin")
+        self._write_work_session_policy(remote)
+        normalized = project_module.require_work_session_policy(load_project(self.project))
+        self.assertEqual(normalized.publication, "remote-required")
+        self.assertEqual(normalized.remote, "origin")
+
+    def test_work_session_policy_preserves_empty_argument_after_executable(self) -> None:
+        initialize(self.project)
+        policy = self._valid_work_session_policy()
+        policy["required_checks"][0]["argv"] = ["python3", "-c", ""]
+        self._write_work_session_policy(policy)
+        normalized = project_module.require_work_session_policy(load_project(self.project))
+        self.assertEqual(normalized.required_checks[0].argv, ("python3", "-c", ""))
+
+    def test_work_session_policy_rejects_malformed_and_unsafe_values(self) -> None:
+        initialize(self.project)
+        base = self._valid_work_session_policy()
+        check = base["required_checks"][0]
+        cases = {
+            "null policy": None,
+            "unknown policy key": dict(base, extra=True),
+            "missing policy key": {k: v for k, v in base.items() if k != "remote"},
+            "invalid publication": dict(base, publication="automatic"),
+            "remote required but absent": dict(base, publication="remote-required"),
+            "local-only with remote": dict(base, remote="origin"),
+            "empty checks": dict(base, required_checks=[]),
+            "invalid ref short": dict(base, integration_ref="main"),
+            "invalid ref option": dict(base, integration_ref="refs/heads/-main"),
+            "invalid ref path": dict(base, integration_ref="refs/heads/main/../other"),
+            "invalid ref lock suffix": dict(base, integration_ref="refs/heads/topic.lock"),
+            "invalid ref shell": dict(base, integration_ref="refs/heads/main;echo pwned"),
+            "invalid remote space": dict(
+                base, publication="remote-required", remote="my remote"
+            ),
+            "invalid remote option": dict(
+                base, publication="remote-required", remote="-origin"
+            ),
+            "invalid remote shell": dict(
+                base, publication="remote-required", remote="origin;echo"
+            ),
+            "invalid remote double dot": dict(
+                base, publication="remote-required", remote="origin..backup"
+            ),
+            "invalid remote lock suffix": dict(
+                base, publication="remote-required", remote="origin.lock"
+            ),
+            "invalid remote trailing dot": dict(
+                base, publication="remote-required", remote="origin."
+            ),
+            "shell command string": dict(
+                base, required_checks=[dict(check, argv="ruff check .")]
+            ),
+            "unknown check key": dict(base, required_checks=[dict(check, shell=False)]),
+            "invalid check ID": dict(base, required_checks=[dict(check, id="-unit")]),
+            "empty argv": dict(base, required_checks=[dict(check, argv=[])]),
+            "empty executable": dict(base, required_checks=[dict(check, argv=["", "--help"])]),
+            "blank executable": dict(base, required_checks=[dict(check, argv=["   "])]),
+            "non-string argument": dict(base, required_checks=[dict(check, argv=["echo", 1])]),
+            "NUL argument": dict(base, required_checks=[dict(check, argv=["echo", "a\0b"])]),
+            "C1 control argument": dict(
+                base, required_checks=[dict(check, argv=["echo", "\u0085"])]
+            ),
+            "unencodable argument": dict(
+                base, required_checks=[dict(check, argv=["echo", "\ud800"])]
+            ),
+            "duplicate check IDs": dict(base, required_checks=[check, dict(check)]),
+            "too many checks": dict(
+                base,
+                required_checks=[dict(check, id=f"check-{number}") for number in range(17)],
+            ),
+            "too many arguments": dict(base, required_checks=[dict(check, argv=["echo"] * 33)]),
+            "oversized argument": dict(base, required_checks=[dict(check, argv=["a" * 1001])]),
+            "zero timeout": dict(base, required_checks=[dict(check, timeout_seconds=0)]),
+            "excessive timeout": dict(
+                base, required_checks=[dict(check, timeout_seconds=3601)]
+            ),
+            "boolean timeout": dict(base, required_checks=[dict(check, timeout_seconds=True)]),
+        }
+        for label, policy in cases.items():
+            with self.subTest(label=label):
+                self._write_work_session_policy(policy)
+                with self.assertRaises(ValueError):
+                    load_project(self.project)
+
+    def test_work_session_policy_accepts_exact_check_boundaries(self) -> None:
+        initialize(self.project)
+        policy = self._valid_work_session_policy()
+        policy["required_checks"] = [
+            {"id": f"check-{number}", "argv": ["a" * 1000] * 32, "timeout_seconds": 3600}
+            for number in range(16)
+        ]
+        policy["required_checks"][0]["timeout_seconds"] = 1
+        self._write_work_session_policy(policy)
+        normalized = project_module.require_work_session_policy(load_project(self.project))
+        self.assertEqual(len(normalized.required_checks), 16)
+        self.assertEqual(len(normalized.required_checks[0].argv), 32)
+        self.assertEqual(normalized.required_checks[0].timeout_seconds, 1)
+
     def test_pending_setup_blocks_project_loading(self) -> None:
         initialize(self.project)
         (self.project / ".astra/state/.setup-apply.json").write_text("{}")

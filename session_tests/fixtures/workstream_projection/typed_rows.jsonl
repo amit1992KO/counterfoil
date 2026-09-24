@@ -1,0 +1,3 @@
+{"schema":"astra-change-v1","work_ref":"file:records/work.json","title":"change","previous":"before","current":"after","classification":"world","basis":["source"]}
+{"schema":"astra-learning-v1","work_ref":"file:records/work.json","title":"learning","lesson":"Lesson","scope":"this work","mechanism":"Compare sources","evidence":["source"],"counterexamples":[],"status":"candidate"}
+{"schema":"astra-handoff-record-v1","work_ref":"file:records/work.json","title":"handoff","work_id":"work","next_action":"Continue","read_versions":{},"omissions":[]}

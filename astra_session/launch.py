@@ -12,7 +12,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -209,9 +209,117 @@ def _resolved_provider_command(
     return command
 
 
+def _validate_managed_checkout(store: Store, saved: dict) -> None:
+    """Keep pinned v2 input on its original checkout and selected replica."""
+    managed = saved.get("managed_launch")
+    if (
+        not isinstance(managed, dict)
+        or managed.get("schema") != "astra-managed-session-snapshot-v2"
+    ):
+        return
+    from .git_workspace import git_command
+    from .project import directory_identity, load_project
+    from .project_scope import _read_internal
+    from .replica import _read_identity
+    from .session_orchestration import ManagedSessionPlan, _read_intent_payload
+    from .work_session import valid_work_session_id
+
+    work_session_id = managed.get("work_session_id")
+    if not valid_work_session_id(work_session_id):
+        raise ValueError("Managed checkout has an invalid work-session identity")
+    intent_path = store.root / "managed-launch" / f"{work_session_id}.json"
+    try:
+        plan = ManagedSessionPlan.from_dict(json.loads(_read_intent_payload(intent_path)))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ValueError("Managed checkout launch intent is unavailable") from exc
+    checkout = Path(saved["project"])
+    if (
+        plan.digest != managed.get("managed_plan_digest")
+        or plan.start.digest != managed.get("start_plan_digest")
+        or plan.start.worktree_path != str(checkout)
+        or saved.get("work_session_id") != work_session_id
+        or saved.get("project_id") != managed.get("project_id")
+        or saved.get("work_ref") != managed.get("work_ref")
+        or str(checkout) != managed.get("checkout")
+        or plan.start.project_id != managed.get("project_id")
+        or plan.start.project_kind != managed.get("project_kind")
+        or plan.start.work_ref != managed.get("work_ref")
+    ):
+        raise ValueError("Managed checkout or project binding changed")
+    try:
+        if checkout.resolve(strict=True) != checkout or directory_identity(checkout) != (
+            managed["checkout_device"],
+            managed["checkout_inode"],
+        ):
+            raise ValueError("Managed checkout directory identity changed")
+        if (
+            git_command(checkout, "rev-parse", "--show-toplevel") != str(checkout)
+            or git_command(checkout, "symbolic-ref", "-q", "HEAD") != plan.start.branch_ref
+        ):
+            raise ValueError("Managed checkout Git branch changed")
+        common_text = git_command(checkout, "rev-parse", "--git-common-dir")
+        common = Path(common_text)
+        if not common.is_absolute():
+            common = checkout / common
+        common = common.resolve(strict=True)
+        if common != Path(plan.start.repository.common_dir) or directory_identity(common) != (
+            plan.start.repository.common_device,
+            plan.start.repository.common_inode,
+        ):
+            raise ValueError("Managed checkout repository identity changed")
+        if load_project(checkout)["project_id"] != (
+            plan.start.root_project_id or plan.start.project_id
+        ):
+            raise ValueError("Managed checkout root project identity changed")
+        if plan.start.project_kind == "internal":
+            route = managed.get("project_route")
+            if not isinstance(route, str) or not route.startswith(".astra/projects/"):
+                raise ValueError("Managed checkout internal project route changed")
+            if (
+                _read_internal(safe_path(checkout, route))["project_id"]
+                != plan.start.project_id
+            ):
+                raise ValueError("Managed checkout internal project identity changed")
+            identity_path = safe_path(
+                checkout, f".astra/state/projects/{plan.start.project_id}/replica.json"
+            )
+        else:
+            if managed.get("project_route") != ".astra/project.json":
+                raise ValueError("Managed checkout main project route changed")
+            identity_path = safe_path(checkout, ".astra/state/replica.json")
+        replica = _read_identity(identity_path, plan.start.project_id)
+        if replica.replica_id != managed.get("replica_id") or (
+            replica.device,
+            replica.inode,
+        ) != (managed["checkout_device"], managed["checkout_inode"]):
+            raise ValueError("Managed checkout replica identity changed")
+    except (OSError, KeyError) as exc:
+        raise ValueError("Managed checkout or replica identity changed") from exc
+
+
 def _launch_snapshot(store: Store, session_id: str) -> dict:
+    saved = store.read(session_id)
+    managed = saved.get("managed_launch")
+    if (
+        isinstance(managed, dict)
+        and managed.get("schema") == "astra-managed-session-snapshot-v2"
+    ):
+        if managed.get("work_session_id") != saved.get("work_session_id"):
+            raise ValueError("Managed launch identity changed")
+        _validate_managed_checkout(store, saved)
+        return {**saved, **managed["session_context"]}
     refresh = getattr(store, "for_launch", None)
-    snapshot = refresh(session_id) if callable(refresh) else store.read(session_id)
+    if callable(refresh):
+        selected_ref = (
+            store.project_ref_for_session(session_id) if isinstance(store, Store) else None
+        )
+        snapshot = (
+            refresh(session_id, project_ref=selected_ref)
+            if selected_ref is not None
+            else refresh(session_id)
+        )
+    else:
+        snapshot = store.read(session_id)
     if not isinstance(snapshot, dict):
         raise ValueError(f"Session {session_id} did not read back as a record")
     return snapshot
@@ -263,8 +371,28 @@ def _context_budget(session: dict, prompt: str) -> dict:
     """Measure inventory when retained session binding has live project metadata."""
     _refuse_pending_setup(session)
     project = Path(session["project"])
+    managed = session.get("managed_launch")
+    if (
+        isinstance(managed, dict)
+        and managed.get("schema") == "astra-managed-session-snapshot-v2"
+    ):
+        inventory = _session_budget_inventory(session)
+        report = measure_launch_context(session, prompt, inventory)
+        report["sources"] = [
+            {
+                "source_id": row["source_id"],
+                "path": row["path"],
+                "sha256": row["sha256"],
+                "utf8_bytes": row["utf8_bytes"],
+                "transport": row["transport"],
+                "omission_reason": row["omission_reason"],
+            }
+            for row in managed["resolution"]["sources"]
+        ]
+        return report
     if (
         session.get("method_source") == "project"
+        and session.get("project_manifest") in (None, ".astra/project.json")
         and (project / ".astra/project.json").is_file()
     ):
         inventory = context_inventory(project)
@@ -283,6 +411,7 @@ def _persist_instruction_snapshot(
     prompt: str,
     context_budget: dict,
     projection: BuiltProjection | None = None,
+    command: list[str] | None = None,
 ) -> tuple[Path, str, str]:
     """Create the private, never-rewritten instruction record for one launch."""
     prompt_digest = _text_digest(prompt)
@@ -326,6 +455,27 @@ def _persist_instruction_snapshot(
         ),
         "status": "prepared",
     }
+    managed = session.get("managed_launch")
+    if (
+        isinstance(managed, dict)
+        and managed.get("schema") == "astra-managed-session-snapshot-v2"
+    ):
+        payload.update(
+            schema="astra-launch-instructions-v2",
+            managed_work_session_id=managed["work_session_id"],
+            project_kind=managed["project_kind"],
+            project_route=managed["project_route"],
+            replica_id=managed["replica_id"],
+            loadout_id=managed["loadout_id"],
+            loadout_revision=managed["loadout_revision"],
+            loadout_digest=managed["loadout_digest"],
+            source_pins=managed["resolution"]["sources"],
+            omissions=managed["resolution"]["omissions"],
+            skill_states=managed["resolution"]["requested_skills"],
+            provider_command=command,
+            provider_cwd=session["project"],
+            context_fully_supplied=managed["context_fully_supplied"],
+        )
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -565,6 +715,10 @@ def register_external_worker(
     ):
         raise ValueError("Provider session ID must be 1–200 identifier characters")
     session = _launch_snapshot(store, session_id)
+    if session.get("work_session_id") is not None:
+        from .work_session_store import assert_work_session_writes_enabled
+
+        assert_work_session_writes_enabled()
     project = Path(session["project"])
     work_ref = _bounded(work_ref, "Work reference", 1000) or session.get("work_ref")
     lane_ref = _bounded(lane, "Lane reference") or session.get("lane_ref")
@@ -621,17 +775,86 @@ def register_external_worker(
         ),
     }
 
+    managed_id = session.get("work_session_id")
+    lifecycle = None
+    lifecycle_lock = nullcontext()
+    if managed_id is not None:
+        from .git_workspace import git_lifecycle_lock
+        from .work_session import StartPlan
+        from .work_session_store import WorkSessionStore
+
+        lifecycle = WorkSessionStore(store.root)
+        view = lifecycle.read(managed_id)
+        intent = next(
+            (event for event in view.events if event.kind == "provision-intent"), None
+        )
+        if intent is None:
+            raise ValueError("Managed external worker lacks source-bound start intent")
+        start_plan = StartPlan.from_dict(dict(intent.payload["plan"]))
+        lifecycle_lock = git_lifecycle_lock(start_plan.repository)
+
     def change(value: dict) -> None:
         for item in value["launches"]:
             if item.get("provider_session_id") == provider_session_id:
+                if managed_id is not None and all(
+                    item.get(key) == entry.get(key)
+                    for key in (
+                        "provider",
+                        "provider_session_id",
+                        "vehicle",
+                        "pane_id",
+                        "work_ref",
+                        "lane_ref",
+                        "worker_ref",
+                        "log_path",
+                    )
+                ):
+                    entry["id"] = item["id"]
+                    return
                 raise ValueError(
                     f"Worker session {provider_session_id} is already bound to launch "
                     f"{item['id']}; an existing binding is never silently rebound"
                 )
         value["launches"].append(entry)
 
-    store.update(session_id, change)
-    store.add_source(session_id, provider, path, launch_id=launch_id)
+    with lifecycle_lock:
+        _validate_managed_checkout(store, session)
+        if lifecycle is not None:
+            from .work_session import WorkSessionState
+
+            view = lifecycle.read(managed_id)
+            if view.state is not WorkSessionState.ACTIVE or view.identity.work_ref != work_ref:
+                raise ValueError("Managed external worker requires active selected Work")
+            if view.identity.project_id != session.get("project_id"):
+                raise ValueError("Managed external worker selected another project")
+        store.update(session_id, change)
+        store.add_source(session_id, provider, path, launch_id=entry["id"])
+        if lifecycle is not None:
+            payload = {
+                "launch_id": entry["id"],
+                "saved_session_id": session_id,
+                "provider": provider,
+                "provider_session_id": provider_session_id,
+                "work_ref": work_ref,
+                "launcher": "external",
+            }
+            digest = _json_digest(payload)
+            retry = (
+                "external-"
+                + hashlib.sha256(f"{managed_id}:{provider_session_id}".encode()).hexdigest()[
+                    :32
+                ]
+            )
+            view = lifecycle.read(managed_id)
+            prior = next((event for event in view.events if event.retry_key == retry), None)
+            lifecycle.append(
+                managed_id,
+                expected_revision=view.revision if prior is None else prior.revision - 1,
+                kind="launch-association",
+                request_digest=digest,
+                retry_key=retry,
+                payload=payload,
+            )
     return {**entry, "log_present": path.is_file()}
 
 
@@ -654,6 +877,26 @@ def worker_rows(store: Store, session_id: str) -> list[dict]:
 
 def launch(store: Store, session_id: str, provider: str, extra: list[str] | None = None) -> int:
     session = _launch_snapshot(store, session_id)
+    managed_id = session.get("work_session_id")
+    lifecycle = None
+    lifecycle_lock = nullcontext()
+    if managed_id is not None:
+        from .git_workspace import git_lifecycle_lock
+        from .work_session import StartPlan, WorkSessionState
+        from .work_session_store import WorkSessionStore, assert_work_session_writes_enabled
+
+        assert_work_session_writes_enabled()
+        lifecycle = WorkSessionStore(store.root)
+        view = lifecycle.read(managed_id)
+        if view.state is not WorkSessionState.ACTIVE:
+            raise ValueError("Managed legacy launch requires active selected Work")
+        intent = next(
+            (event for event in view.events if event.kind == "provision-intent"), None
+        )
+        if intent is None:
+            raise ValueError("Managed legacy launch lacks source-bound start intent")
+        start_plan = StartPlan.from_dict(dict(intent.payload["plan"]))
+        lifecycle_lock = git_lifecycle_lock(start_plan.repository)
     _refuse_pending_setup(session)
     provider_id = str(uuid.uuid4())
     prompt, projection = _prompt_for_launch(session, provider_id)
@@ -692,6 +935,7 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
                 prompt,
                 context_budget,
                 projection,
+                command,
             )
             entry = {
                 "id": launch_id,
@@ -736,8 +980,45 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
                     else "unsupported"
                 ),
             }
-            store.update(session_id, lambda value: value["launches"].append(entry))
-            starting_recorded = True
+            # The saved starting row is the durable reservation. Finish takes
+            # this same lock and rereads workers; Popen runs only after release.
+            with lifecycle_lock:
+                if lifecycle is not None:
+                    from .work_session import WorkSessionState
+
+                    current = lifecycle.read(managed_id)
+                    saved = store.read(session_id)
+                    if (
+                        current.state is not WorkSessionState.ACTIVE
+                        or current.identity.project_id != session.get("project_id")
+                        or current.identity.project_path != session.get("project")
+                        or current.identity.work_ref != session.get("work_ref")
+                        or saved.get("work_session_id") != managed_id
+                        or saved.get("project_id") != session.get("project_id")
+                        or saved.get("project") != session.get("project")
+                        or saved.get("work_ref") != session.get("work_ref")
+                    ):
+                        raise ValueError("Managed legacy launch requires active selected Work")
+                _validate_managed_checkout(store, session)
+                store.update(session_id, lambda value: value["launches"].append(entry))
+                starting_recorded = True
+                if lifecycle is not None:
+                    association = {
+                        "launch_id": launch_id,
+                        "saved_session_id": session_id,
+                        "provider": provider,
+                        "provider_session_id": entry["provider_session_id"],
+                        "work_ref": session.get("work_ref"),
+                        "launcher": "legacy-managed",
+                    }
+                    lifecycle.append(
+                        managed_id,
+                        expected_revision=current.revision,
+                        kind="launch-association",
+                        request_digest=_json_digest(association),
+                        retry_key=f"legacy-launch-{launch_id}",
+                        payload=association,
+                    )
             project_label = session.get("project_id") or Path(session["project"]).name
             print(
                 f"Astra project {project_label}; method revision "

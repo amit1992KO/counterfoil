@@ -8,10 +8,13 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from textual.containers import VerticalScroll
+from textual.pilot import Pilot
 from textual.widgets import Input, OptionList
 
 from astra_session.context_budget import PREFLIGHT_ATTACHMENT_ID
@@ -21,7 +24,17 @@ from astra_session.primitives import PrimitiveStore
 from astra_session.project import initialize, load_project, revise_method
 from astra_session.setup import SETUP_START
 from astra_session.store import Store
-from astra_session.tui import AstraTui
+from astra_session.tui import AstraTui as WorkspaceTui
+
+
+class AstraTui(WorkspaceTui):
+    """Exercise historical setup/fresh-entry flows from the explicit Resume route."""
+
+    @asynccontextmanager
+    async def run_test(self, size: tuple[int, int] = (80, 24)) -> AsyncIterator[Pilot]:
+        async with super().run_test(size=size) as pilot:
+            await pilot.press("r")
+            yield pilot
 
 
 class FastEntryTests(unittest.IsolatedAsyncioTestCase):
@@ -239,7 +252,11 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
             await pilot.press("escape")
-            self.store.update(app.session_id, lambda value: value.update(project_id="rebound"))
+            # Simulate external corruption: Store.update now forbids identity edits.
+            path = self.store.directory(app.session_id) / "session.json"
+            value = json.loads(path.read_text())
+            value["project_id"] = "rebound"
+            path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
             await pilot.press("ctrl+s")
             self.assertEqual(app.view, "home")
             self.assertIn("Setup unavailable", str(app.query_one("#home-notice").render()))

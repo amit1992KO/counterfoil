@@ -5,11 +5,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -17,8 +19,11 @@ from urllib.parse import urlencode
 
 from astra_session import __version__, assessment, cli, handoff
 from astra_session.app import make_server
-from astra_session.project import initialize
+from astra_session.project import initialize, primitive_store_for
+from astra_session.project_scope import resolve_project
+from astra_session.replica import initialize_project_replica
 from astra_session.store import Store, atomic_json
+from astra_session.workspace_status import workspace_status
 from session_tests import test_session as api_fixtures
 
 FIXTURE = Path(__file__).parent / "fixtures/assessment/structural.json"
@@ -87,6 +92,183 @@ class ReviewAPITests(unittest.TestCase):
 
     def path(self, route: str, **kwargs: str) -> str:
         return route + "?" + urlencode({"work_ref": self.ref, **kwargs})
+
+    def projection_path(self, **overrides: str) -> str:
+        fields = {
+            "project_id": self.pid,
+            "replica_id": self.projection_ref.replica_id,
+            "scope": "work",
+            "work_ref": self.ref,
+            **overrides,
+        }
+        return "/api/workstreams?" + urlencode(fields)
+
+    def prepare_projection(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.owner.write_text(
+            json.dumps({"title": "Scoped work", "outcome": "A result", "acceptance": ["done"]})
+        )
+        self.projection_ref = initialize_project_replica(
+            resolve_project(self.project), "00000000-0000-4000-8000-000000000031"
+        )
+
+    def test_workstream_route_auth_query_identity_and_no_early_adapter_read(self) -> None:
+        self.prepare_projection()
+        path = self.projection_path()
+        self.assertEqual(self.request(path, auth=False)[0], 401)
+        self.assertEqual(self.request(path, headers={"Host": "evil.test"})[0], 403)
+        self.assertEqual(self.request(path, headers={"Origin": "https://evil.test"})[0], 403)
+        for bad in (
+            path + "&work_ref=record:other",
+            path + "&unknown=1",
+            path + "&limit=0",
+            path + "&limit=101",
+            path + "&limit=abc",
+            path + "&cursor=" + "a" * 8001,
+            path + "&ws=WS06",
+            path + "&work_session_id=other",
+            path + "&cursor=%GG",
+            path + "&padding=" + "x" * 8200,
+        ):
+            with self.subTest(bad=bad[:100]):
+                self.assertEqual(self.request(bad)[0], 400)
+        with patch("astra_session.app.project_workstreams") as projection:
+            for bad in (
+                self.projection_path(project_id="other-project"),
+                self.projection_path(replica_id="00000000-0000-4000-8000-000000000032"),
+                self.projection_path(work_ref="file:other-project/work.json"),
+                self.projection_path(cursor="not-a-signed-cursor"),
+            ):
+                self.assertEqual(self.request(bad)[0], 400)
+            projection.assert_not_called()
+        saved = self.store.read(self.sid)
+        saved["work_session_id"] = "missing-work-session"
+        atomic_json(self.store.directory(self.sid) / "session.json", saved)
+        with patch("astra_session.app.project_workstreams") as projection:
+            self.assertEqual(self.request(path), (400, {"error": "identity-mismatch"}))
+            projection.assert_not_called()
+
+    def test_workstream_limit_with_5000_decimal_digits_is_invalid_request(self) -> None:
+        self.prepare_projection()
+        self.assertEqual(
+            self.request(self.projection_path(limit="9" * 5000)),
+            (400, {"error": "invalid-request"}),
+        )
+
+    def test_workstream_page_is_read_only_scoped_and_cursor_paged(self) -> None:
+        self.prepare_projection()
+        prior = self.store.read(self.sid)
+        with (
+            patch.object(self.store, "update", side_effect=AssertionError("session write")),
+            patch.object(self.store, "select_work", side_effect=AssertionError("selection")),
+        ):
+            status, page = self.request(self.projection_path(limit="1"))
+        self.assertEqual(status, 200)
+        self.assertEqual(page["schema"], "astra-workstream-page-v1")
+        self.assertEqual(page["scope"]["scope"], "work")
+        self.assertEqual(page["scope"]["work_ref"], self.ref)
+        self.assertEqual(page["project_id"], self.pid)
+        self.assertEqual(page["replica_id"], self.projection_ref.replica_id)
+        self.assertEqual(self.store.read(self.sid), prior)
+        self.assertNotIn("source_changes", page)
+        self.assertNotIn("sources", page)
+        if page["next_cursor"]:
+            next_path = self.projection_path(limit="1", cursor=page["next_cursor"])
+            status, second = self.request(next_path)
+            self.assertEqual(status, 200)
+            first_ids = {item["id"] for ws in page["workstreams"] for item in ws["items"]}
+            second_ids = {item["id"] for ws in second["workstreams"] for item in ws["items"]}
+            self.assertFalse(first_ids & second_ids)
+            self.assertEqual(
+                self.request(self.projection_path(limit="2", cursor=page["next_cursor"]))[1][
+                    "error"
+                ],
+                "invalid-cursor",
+            )
+
+    def test_workstream_read_preserves_security_headers_and_legacy_scope(self) -> None:
+        self.prepare_projection()
+        request = urllib.request.Request(
+            self.url + self.projection_path(),
+            headers={"X-Astra-Token": self.server.astra_token},
+        )
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+            request
+        ) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+        static = urllib.request.Request(self.url + "/workstream_state.js")
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+            static
+        ) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"export function acceptPage", response.read())
+        legacy = self.request("/api/state")[1]
+        self.assertEqual(legacy["scope"], "project")
+        self.assertEqual(legacy["coverage"]["label"], "legacy-capped")
+        self.assertFalse(legacy["coverage"]["total_known"])
+
+    def test_workstream_project_view_and_stale_owner_cursor(self) -> None:
+        self.prepare_projection()
+        for index in range(3):
+            (self.owner.parent / f"other-{index}.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "astra-work-v1",
+                        "title": f"Other {index}",
+                        "outcome": "Another result",
+                        "acceptance": ["done"],
+                    }
+                )
+            )
+        project_path = "/api/workstreams?" + urlencode(
+            {
+                "project_id": self.pid,
+                "replica_id": self.projection_ref.replica_id,
+                "scope": "project",
+                "limit": "1",
+            }
+        )
+        status, page = self.request(project_path)
+        self.assertEqual(status, 200)
+        self.assertEqual(page["scope"]["scope"], "project")
+        self.assertTrue(page["next_cursor"])
+        cursor_path = project_path + "&cursor=" + page["next_cursor"]
+        self.assertEqual(self.request(cursor_path)[0], 200)
+        self.owner.write_text('{"title":"Changed", "outcome":"Changed", "acceptance":["done"]}')
+        self.assertEqual(self.request(cursor_path), (409, {"error": "stale-cursor"}))
+
+    def test_unmatched_saved_native_source_is_unattributed_and_never_opened(self) -> None:
+        self.prepare_projection()
+        secret = self.root / "private-provider.jsonl"
+        secret.write_text('{"secret":"SENTINEL_PRIVATE"}\n')
+        self.store.update(
+            self.sid,
+            lambda saved: saved["sources"].append(
+                {"provider": "codex", "path": str(secret), "work_ref": self.ref}
+            ),
+        )
+        with patch(
+            "astra_session.review_cli.launch_source_binding",
+            side_effect=AssertionError("legacy native source opened before preflight"),
+        ):
+            status, page = self.request(self.projection_path())
+        self.assertEqual(status, 200)
+        self.assertNotIn("SENTINEL_PRIVATE", json.dumps(page))
+        self.assertFalse(any(pin.get("kind") == "native" for pin in page["source_pins"]))
+        self.assertTrue(page["unattributed"])
+        self.store.update(
+            self.sid,
+            lambda saved: saved["sources"][0].update(project_id="another-project"),
+        )
+        with patch("astra_session.app.project_workstreams") as projection:
+            self.assertEqual(
+                self.request(self.projection_path()),
+                (400, {"error": "identity-mismatch"}),
+            )
+            projection.assert_not_called()
 
     def test_every_new_route_checks_auth_origin_and_host(self) -> None:
         self.assertEqual(self.request("/api/health")[1]["app_version"], __version__)
@@ -577,6 +759,137 @@ class InspectorLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not confirmed"):
                 cli.ensure_server(self.store, self.sid)
             spawn.assert_not_called()
+
+
+class InternalWorkstreamAPITests(unittest.TestCase):
+    request = api_fixtures.APITests.request
+
+    def test_main_alpha_beta_scope_and_cursor_do_not_cross_projects(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        repository = root / "repository"
+        repository.mkdir()
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        initialize(repository)
+        for slug in ("alpha", "beta"):
+            (repository / "content" / slug).mkdir(parents=True)
+            directory = repository / ".astra/projects" / slug
+            directory.mkdir(parents=True)
+            (directory / "METHOD.md").write_text(slug)
+            (directory / "method.json").write_bytes(
+                (repository / ".astra/method.json").read_bytes()
+            )
+            (directory / "project.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "astra-internal-project-v1",
+                        "project_id": f"project-{slug}",
+                        "slug": slug,
+                        "display_name": slug,
+                        "content_scope": [f"content/{slug}"],
+                        "method_file": f".astra/projects/{slug}/method.json",
+                        "guide_file": f".astra/projects/{slug}/METHOD.md",
+                        "bindings": {},
+                        "context_packages": {},
+                        "loadouts": {},
+                        "default_loadout_id": None,
+                    }
+                )
+            )
+        refs = [
+            initialize_project_replica(resolve_project(repository, project_id), replica)
+            for project_id, replica in (
+                (None, "00000000-0000-4000-8000-000000000041"),
+                ("project-alpha", "00000000-0000-4000-8000-000000000042"),
+                ("project-beta", "00000000-0000-4000-8000-000000000043"),
+            )
+        ]
+        store = Store(root / "sessions")
+        pages = []
+        for ref, marker in zip(refs, ("MAIN", "ALPHA", "BETA"), strict=True):
+            primitive = primitive_store_for(ref)
+            primitive.initialize()
+            primitive.put(
+                {
+                    "id": "same-work",
+                    "kind": "work",
+                    "expected_revision": 0,
+                    "write_key": f"work-{marker}",
+                    "body": {"outcome": marker, "acceptance": ["done"]},
+                    "links": [],
+                }
+            )
+            for index in range(3):
+                primitive.put(
+                    {
+                        "id": f"e-{index}",
+                        "kind": "evidence",
+                        "expected_revision": 0,
+                        "write_key": f"e-{marker}-{index}",
+                        "body": {
+                            "source": marker,
+                            "observed_at": "2026-09-24",
+                            "version": "1",
+                            "work_ref": "record:same-work",
+                        },
+                        "links": [],
+                    }
+                )
+            session = store.create(ref, project_bound=True)
+            server = make_server(store, session["id"])
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
+            def close(current_server=server, current_thread=thread) -> None:
+                current_server.shutdown()
+                current_server.server_close()
+                current_thread.join(2)
+
+            self.addCleanup(close)
+            self.server = server
+            self.url = f"http://127.0.0.1:{server.server_address[1]}"
+            path = "/api/workstreams?" + urlencode(
+                {
+                    "project_id": ref.project_id,
+                    "replica_id": ref.replica_id,
+                    "scope": "work",
+                    "work_ref": "record:same-work",
+                    "limit": "1",
+                }
+            )
+            with patch("astra_session.app.project_workstreams") as projection:
+                wrong = path.replace(ref.project_id, "wrong-project")
+                self.assertEqual(self.request(wrong), (400, {"error": "identity-mismatch"}))
+                projection.assert_not_called()
+            scoped_key = asdict(
+                workspace_status(store.root, repository).project(ref.project_id).key
+            )
+            scoped_path = "/api/workspace?" + urlencode(
+                {key: value for key, value in scoped_key.items() if value is not None}
+            )
+            scoped_status, scoped_body = self.request(scoped_path)
+            self.assertEqual(scoped_status, 200)
+            scoped_rows = scoped_body["result"]["repositories"][0]["projects"]
+            self.assertEqual(
+                [row["key"]["project_id"] for row in scoped_rows], [ref.project_id]
+            )
+            if ref.kind == "internal":
+                wrong_scope = scoped_path.replace(
+                    ref.project_id, "project-beta" if marker == "ALPHA" else "project-alpha"
+                )
+                self.assertEqual(
+                    self.request(wrong_scope), (400, {"error": "identity-mismatch"})
+                )
+            status, page = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertIn(marker, json.dumps(page["workstreams"]))
+            self.assertTrue(page["next_cursor"])
+            pages.append((ref, path, page["next_cursor"]))
+        self.assertEqual(
+            self.request(pages[2][1] + "&cursor=" + pages[1][2]),
+            (400, {"error": "invalid-cursor"}),
+        )
 
 
 if __name__ == "__main__":

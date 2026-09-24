@@ -1,23 +1,80 @@
 # Astra in the terminal
 
-The 0.7.0 TUI is a small front door to exact saved sessions, provider-free fresh entry,
-prepared-context inspection, and a prompt-first work view. It uses [Lazygit](https://github.com/jesseduffield/lazygit)'s keyboard context, [K9s](https://k9scli.io/)'s drill-down, [OpenCode](https://opencode.ai/docs/tui/)'s prompt and command pattern, and [Gum](https://github.com/charmbracelet/gum)'s focused choices. Astra's own contract is project identity, next-launch assignment, cited evidence, and explicit operator action.
+The TUI opens on a read-only **Workspace** overview. It lists only the current adopted
+repository and explicitly registered repositories, with exact project identity, availability,
+database state, durable update time, default-loadout state, reason codes, lifecycle counts,
+and unknown provider health. Moving the highlight or refreshing does not start a provider,
+activate a runtime, write Git state, or create a session. The layout keeps the project list,
+selected-project detail, and action hints visible at 60×20, 80×24, and 120×32.
+
+![Synthetic 0.8.0 Workspace start preview with a normalized managed digest field](images/tui/17-work-session-start.svg)
+
+From Workspace, **r** opens the preserved saved-session picker (Resume), **n** starts a
+default managed-session preview, **c** selects a saved loadout or ad hoc package/skill IDs
+for a custom managed preview, **p** previews an internal-project creation, **f** refreshes,
+and **?** shows a compact key reminder. **Esc** from a picker or form returns to Workspace.
+These actions use exact project keys; a changed project selection discards the Work/provider
+draft and preview. No provider is launched merely by previewing.
+
+For New and Custom, choose file-owned Work and a provider explicitly. The selected-project
+panel then shows the loadout, context supply state, requested-skill states, exact start digest,
+and any blocker. Press **n** again to apply a default preview, or **c** again to apply a custom
+preview. Apply revalidates the displayed plan; stale source, checkout, or declaration changes
+are refused. The TUI does not substitute an unmanaged session if Work or provider is missing.
+A skill marked selected or supplied is not provider-confirmed activation; where that evidence
+is absent, the display says **activation unknown**. Omitted source bytes remain explicit.
+The built-in `astra-work-session` skill is pinned and supplied for managed launch; only a
+provider-native event could establish that the provider loaded or used it.
+
+Workspace also counts blocked managed lifecycles, without turning a failed finish preview
+into a finish receipt. The current TUI has no finish form: use the explicit
+`astra session finish` and `astra session recover` CLI previews, revisions, digests and retry
+keys. `local-only` never asserts a remote publish; `remote-required` requires a verified
+non-force push before local main advances. Cleanup is separate and retains the finished
+work checkout and private state. The capture below shows a synthetic blocked lifecycle
+row, not a completed finish or an interactive finish screen.
+
+![Synthetic 0.8.0 Workspace blocked managed lifecycle row](images/tui/18-work-session-finish-blocked.svg)
+
+The **p** form takes a project ID, slug, display name, and existing content scope. Preview
+writes nothing and shows its complete digest. Paste that exact digest to apply; changed
+declarations or entry cards refuse the stale plan. A created project reports
+`pending-integration` until the operator integrates it. Runtime-v2 projects report
+`runtime-v2-worktree-unsupported`; New/Custom do not create a partial worktree or session.
+
+The preserved Resume and prompt-first work views continue to use the same saved session IDs,
+assignments, guide, evidence, and native provider boundary described below. Their design
+draws on [Lazygit](https://github.com/jesseduffield/lazygit),
+[K9s](https://k9scli.io/), [OpenCode](https://opencode.ai/docs/tui/), and
+[Gum](https://github.com/charmbracelet/gum); Astra's contract remains exact project identity,
+cited evidence, and explicit operator action.
 
 ## Open a session
 
-![Synthetic 0.7.0 bonded launcher at 112 by 28 cells, showing new and bootstrap keys](images/tui/08-bonded-launcher.svg)
+![Historical synthetic Resume picker at 112 by 28 cells, showing legacy new and bootstrap keys](images/tui/08-bonded-launcher.svg)
 
-Bare `astra` opens the picker on an interactive terminal with Textual installed. If the current directory belongs to an adopted project, that project's sessions appear first. **Tab** toggles between this project and all saved projects; `/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted exact session. The lower detail line shows its full ID and path. Rows are ordered by recorded creation time; Astra does not claim a session is currently live or recently used.
+Bare `astra` opens Workspace on an interactive terminal with Textual installed. Press **r**
+for Resume. If the current directory belongs to an adopted project, that project's saved
+sessions appear first there. **Tab** toggles between this project and all saved projects;
+`/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted
+exact session. The lower detail line shows its full ID and path. Rows are ordered by
+recorded creation time; Astra does not claim a session is currently live or recently used.
 
 A valid coordination session appears once in the picker. Its child IDs remain separate internally and can be launched only within their exact project context. Resuming a saved session starts the bounded guide described below; opening a native provider requires an explicit action. Entry does not change the work selected for the next launch.
 
 ### Start fresh
 
-Press **n** on the launcher to immediately create and activate a fresh session for its bonded project. On home, **Ctrl+N** or `/new` creates a fresh session for the currently active project. Each action creates a distinct ID, even when an older session has the same purpose. Literal `n` remains ordinary text in inputs. Outside a bonded project, **n** retains the project chooser: choose a known adopted path or press **a** to enter one, then submit an optional purpose.
+The older provider-free fresh-session action remains available with **n** on Resume (the
+former launcher), or **Ctrl+N** / `/new` on an active session's home. It is distinct from
+Workspace **n**, which previews a managed session with explicit Work/provider and default
+loadout. Each legacy fresh action creates a distinct saved ID, even when an older session has
+the same purpose. Literal `n` remains ordinary text in inputs. Outside a bonded project,
+Resume **n** retains the project chooser: choose a known adopted path or press **a** to
+enter one, then submit an optional purpose.
 
 Fresh entry prepares the current project context without calling the AI guide or opening a native provider. Home reports the exact fresh session ID and `context prepared · no provider started`. Ask a question or explicitly choose a provider when ready. A fresh single session started from a coordination child belongs to that active project; the existing coordination session remains available in the picker.
 
-![Synthetic 0.7.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
+![Historical synthetic 0.7.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
 
 Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
 
@@ -25,7 +82,7 @@ If adoption succeeds but session creation fails, the form names the created proj
 If a database error interrupts adoption, the form names the retained target and shows an exact
 `astra init PATH` recovery command to use after resolving the database error.
 
-![Synthetic 0.7.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
+![Historical synthetic 0.7.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
 
 Press **m** for a coordination session:
 
@@ -76,7 +133,7 @@ immutable invocation segments. Changing focus from A to B and back to A appends 
 segments; it does not relabel old text, copy private projection content, or claim that one provider
 conversation crossed the runtime boundary.
 
-![Synthetic 120-column A to B to A runtime conversation with a compact status pane](images/tui/14-entity-runtime.svg)
+![Historical synthetic 120-column A to B to A runtime conversation with a compact status pane](images/tui/14-entity-runtime.svg)
 
 The runtime commands are progressive disclosure:
 
@@ -91,12 +148,12 @@ Pages show initial loading, retained-row loading, bounded empty, incomplete **Mo
 retryable error states. Opaque cursors are returned unchanged, and a session/focus/filter epoch
 discards late results. A dormant target may have durable pending mail without a provider process:
 
-![Synthetic 80-column dormant mailbox with pending delivery and no provider-start claim](images/tui/15-runtime-messages.svg)
+![Historical synthetic 80-column dormant mailbox with pending delivery and no provider-start claim](images/tui/15-runtime-messages.svg)
 
 Named use gates block only their named consequential operation. The compact intervention names one
 operation and one recovery action while leaving ordinary work available:
 
-![Synthetic 60-column staged-use intervention with one recovery action](images/tui/16-staged-context.svg)
+![Historical synthetic 60-column staged-use intervention with one recovery action](images/tui/16-staged-context.svg)
 
 The default provider flow is terminal-first and manual. `prepared` means Astra prepared exact local
 handoff material. `launcher-accepted` means the terminal launcher accepted the open request; it
@@ -117,7 +174,7 @@ Use `/context` or **Project context** in the action palette. The source list use
 Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
 A project context change during collection refuses the inventory; refresh to collect it again.
 
-![Synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
+![Historical synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
 
 ## Inspect the Astra budget
 
@@ -130,7 +187,7 @@ overlap and cannot be added to recover prompt size. Availability, selected/requi
 loaded/called and applied/validated are separate evidence states; missing evidence is unknown,
 not zero or proof that an installed skill was used.
 
-![Synthetic 0.7.0 context budget detail](images/tui/12-context-budget.svg)
+![Historical synthetic 0.7.0 context budget detail](images/tui/12-context-budget.svg)
 
 ## Project-local setup
 
@@ -170,7 +227,7 @@ revalidate the plan; retrying apply still checks the shared service's exact pins
 replaces the plan and visible budget together. Cancelling confirmation restores detail focus
 so compact-screen scrolling remains usable.
 
-![Synthetic provider-off setup diff; no provider or apply action](images/tui/13-headless-setup.svg)
+![Historical synthetic provider-off setup diff; no provider or apply action](images/tui/13-headless-setup.svg)
 
 Setup only writes managed local blocks after confirmation. It does not change owner mappings,
 install tools or skills, authenticate, modify home configuration or perform external actions.
@@ -181,7 +238,9 @@ hash checks validate structure and freshness, not the wisdom of the proposed tex
 
 | View | Keys |
 |---|---|
-| Sessions | `Enter` resume · `n` fresh · `b` bootstrap · `m` multi · `/` filter · `Tab` scope · `?` help · `q` quit |
+| Workspace | `r` Resume · `n` default New · `c` Custom · `p` project creation · `f` refresh · `?` help · `q` quit |
+| Workspace Work/provider | `Enter` select exact row · `Esc` Workspace · `n`/`c` after preview revalidate and apply |
+| Resume | `Enter` exact saved session · `n` provider-free fresh · `b` bootstrap · `m` multi · `/` filter · `Tab` scope · `?` help · `q` quit |
 | New session | `Space`/`Enter` choose path · `a` add path · `Tab` purpose · `Enter` create · `Esc` cancel |
 | Work | Type question · `/` actions · `Ctrl+N` fresh · `Tab` work · `Ctrl+P` providers · `?` help · `Esc` sessions |
 | Bootstrap | `Tab` next field · `Enter` on name creates · `Esc` cancel |
@@ -196,10 +255,22 @@ For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The de
 
 ## Screenshot provenance
 
-The nine current SVGs above are Textual captures generated by [the capture script](../examples/tui-screenshots/capture.py). It creates a temporary synthetic `atlas` project and private state, creates sessions through the local service, and opens the launcher, fresh home, prepared-context, budget, setup-diff, bootstrap-form, runtime conversation, dormant mailbox, and staged-context views. Runtime captures use deterministic frozen display states. The script does not call the guide, start a provider, use a user project, connect to Orca, or use an external connector. Regenerate them from the repository root:
+The current `17`–`18` SVGs are Textual captures generated by
+[the capture script](../examples/tui-screenshots/capture.py) from a temporary synthetic Git
+project and private state. `17` shows a real managed start preview without applying it;
+`18` shows a synthetic blocked lifecycle after a deliberately failing finish-check fixture.
+The latter is a status visualization, not a production claim that every failed preview
+persists a blocker event. The script does not call the guide, start a provider, use a user
+project, connect to Orca, or use an external connector. Regenerate the current pair:
 
 ```sh
 PYTHONPATH=. python3 examples/tui-screenshots/capture.py
 ```
 
-The current images demonstrate local UI behavior and fit, not AI quality, provider receipt or compliance, external delivery, provider execution, or a real-case acceptance result. The retained `01`–`07` SVGs are **historical 0.5.0** captures; they do not document current fast entry, context, or runtime views. See [verification](VERIFICATION.md) for the tested boundary and [session guide](ASTRA-SESSION.md) for the full CLI.
+The current images demonstrate local rendering, not AI quality, provider receipt or compliance,
+remote credentials/publication, semantic acceptance, hosted behavior, or Orca layout. `08`–`16`
+are retained **historical 0.7.0 or earlier** captures; `01`–`07` are **historical 0.5.0**.
+They do not document the current Workspace first screen. The browser inspector has its own
+temporary authenticated capture script; its PNG is likewise only rendering evidence.
+See [verification](VERIFICATION.md) for the tested boundary and
+[session guide](ASTRA-SESSION.md) for the full CLI.

@@ -11,8 +11,9 @@ import os
 import stat
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .project import (
     directory_identity,
@@ -25,6 +26,9 @@ from .project import (
 _REPLICA_PATH = ".astra/state/replica.json"
 _SCHEMA = "astra-replica-v1"
 _MAX_IDENTITY_BYTES = 16_384
+
+if TYPE_CHECKING:
+    from .project_scope import ProjectRef
 
 
 @dataclass(frozen=True)
@@ -49,7 +53,7 @@ def _uuid(value: object, label: str) -> str:
 def _read_identity(path: Path, expected_project_id: str) -> ReplicaIdentity:
     if path.is_symlink():
         raise ValueError("Symlink replica identity refused")
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
@@ -158,6 +162,48 @@ def load_or_create_replica(project: Path) -> ReplicaIdentity:
         return identity
 
 
+def initialize_project_replica(ref: ProjectRef, replica_id: str) -> ProjectRef:
+    """Publish one explicit checkout-local identity without opening or copying a DB."""
+    from .project_scope import load_project_ref
+
+    replica_id = _uuid(replica_id, "replica identity")
+    load_project_ref(ref)
+    repository = ref.repository
+    target = ref.private_state_root
+    checkout_identity = directory_identity(repository)
+    with project_lock(repository):
+        if directory_identity(repository) != checkout_identity:
+            raise ValueError("Project directory identity changed during replica creation")
+        if ref.kind == "internal":
+            base = target.parent.parent
+            if target != base / "projects" / ref.project_id:
+                raise ValueError("Internal private state path mismatch")
+        else:
+            base = target
+        for path in (base, base / "projects" if ref.kind == "internal" else base, target):
+            if path.is_symlink():
+                raise ValueError("Symlink private state path refused")
+            path.mkdir(mode=0o700, exist_ok=True)
+            if not path.is_dir():
+                raise ValueError("Private state path must be a directory")
+        with state_directory_lock(target):
+            identity_path = target / "replica.json"
+            if identity_path.exists() or identity_path.is_symlink():
+                saved = _read_identity(identity_path, ref.project_id)
+                if (
+                    saved.replica_id != replica_id
+                    or (saved.device, saved.inode) != checkout_identity
+                ):
+                    raise ValueError("Existing project replica identity mismatch")
+            else:
+                _write_identity(
+                    identity_path,
+                    ref.project_id,
+                    ReplicaIdentity(replica_id, *checkout_identity),
+                )
+    return replace(ref, replica_id=replica_id)
+
+
 def load_replica(project: Path, *, expected_project_id: str | None = None) -> ReplicaIdentity:
     """Read an existing replica while validating its current checkout directory."""
     supplied = project.expanduser().absolute()
@@ -226,4 +272,10 @@ def rebind_replica(project: Path, expected_replica_id: str) -> ReplicaIdentity:
             return rebound
 
 
-__all__ = ["ReplicaIdentity", "load_or_create_replica", "load_replica", "rebind_replica"]
+__all__ = [
+    "ReplicaIdentity",
+    "initialize_project_replica",
+    "load_or_create_replica",
+    "load_replica",
+    "rebind_replica",
+]

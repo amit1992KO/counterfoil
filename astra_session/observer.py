@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .project_scope import ProjectRef
+
 Json = dict[str, Any]
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = 1024 * 1024
@@ -460,12 +462,12 @@ class _Observer:
                 },
             )
 
-    def project_primitives(self) -> None:
+    def project_primitives(self, target: Path | ProjectRef, manifest: Json) -> None:
         """Project manifest maps existing owners; only fallback rows are read here."""
-        from .project import load_project, primitive_store, safe_path
+        from .assessment_sources import owner_store
 
-        manifest = load_project(self.project)
-        path = safe_path(self.project, manifest["database"])
+        store = owner_store(target)
+        path = store.path
         self.source(path, "astra-primitives")
         mapping = {
             "work": ("WS01",),
@@ -481,7 +483,7 @@ class _Observer:
         }
         records = [
             r
-            for r in primitive_store(self.project).list_records()
+            for r in store.list_records()
             if manifest["bindings"][r["kind"]]["kind"] == "sqlite"
         ]
         self.stats["primitive_records"] = len(records)
@@ -1325,24 +1327,49 @@ def _value_line(body: str, value: Any, key: str) -> int:
     return body.count("\n", 0, max(0, offset)) + 1
 
 
-def snapshot(project: Path, sources: list[Json]) -> Json:
+def snapshot(project: Path | ProjectRef, sources: list[Json]) -> Json:
     """Return an attributed evidence projection without modifying any source."""
-    project = project.expanduser().resolve()
+    from .assessment_sources import _internal_scopes, admitted_path, owner_manifest
+
+    target = project
+    project = (
+        target.repository if isinstance(target, ProjectRef) else target.expanduser().resolve()
+    )
+    if isinstance(target, ProjectRef) and target.kind == "internal":
+        if any(
+            not isinstance(source, dict) or source.get("project_id") != target.project_id
+            for source in sources
+        ):
+            raise ValueError("Native source is not bound to the selected project")
     observer = _Observer(project)
     manifest = None
-    if (project / ".astra/project.json").exists():
-        from .project import load_project
-
+    if isinstance(target, ProjectRef):
+        # A selected internal identity must fail closed; it cannot fall back to main.
+        manifest = owner_manifest(target)
+    elif (project / ".astra/project.json").exists():
         try:
-            manifest = load_project(project)
-            observer.project_primitives()
+            manifest = owner_manifest(target)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            observer.errors.append(f"Project primitive observation unavailable: {exc}")
+    if manifest:
+        try:
+            observer.project_primitives(target, manifest)
         except (OSError, ValueError, sqlite3.Error) as exc:
             observer.errors.append(f"Project primitive observation unavailable: {exc}")
     if manifest and manifest.get("observation", {}).get("roster"):
-        observer.roster(project / manifest["observation"]["roster"])
+        try:
+            observer.roster(admitted_path(target, manifest["observation"]["roster"]))
+        except (OSError, ValueError) as exc:
+            observer.errors.append(f"Declared roster unavailable: {exc}")
     observer.logs(sources)
     if manifest:
-        from .owner_config import declared_files, observation_roots, owner_path
+        from .owner_config import (
+            declared_files,
+            observation_roots,
+            owner_path,
+            same_scope_directory,
+            scoped_owner_path,
+        )
 
         observation = manifest.get("observation", {})
         try:
@@ -1358,8 +1385,19 @@ def snapshot(project: Path, sources: list[Json]) -> Json:
                     "review",
                 }:
                     roots.append(binding["path"])
+            excluded = (
+                _internal_scopes(project)
+                if not isinstance(target, ProjectRef) or target.kind == "main"
+                else ()
+            )
             for relative in dict.fromkeys(roots):
-                path = owner_path(project, relative)
+                if any(same_scope_directory(project, relative, scope) for scope in excluded):
+                    continue
+                path = (
+                    scoped_owner_path(target, relative)
+                    if isinstance(target, ProjectRef) and target.kind == "internal"
+                    else owner_path(project, relative)
+                )
                 if path.is_file() and path.suffix not in {".json", ".jsonl"}:
                     observer.limits.append(
                         f"External owner format is not projected: {relative}; "
@@ -1368,14 +1406,15 @@ def snapshot(project: Path, sources: list[Json]) -> Json:
             work_binding = manifest["bindings"].get("work", {})
             priority = (work_binding["path"],) if work_binding.get("kind") == "files" else ()
             observer.records(
-                [project / p for p in declared_files(project, roots)], priority=priority
+                [project / p for p in declared_files(project, roots, excluded=excluded)],
+                priority=priority,
             )
             ledgers = list(observation.get("ledgers", []))
             review = manifest["bindings"]["review"]
             if review["kind"] == "files" and review["path"].endswith(".jsonl"):
                 ledgers.append(review["path"])
             for relative in dict.fromkeys(ledgers):
-                observer.ledger(owner_path(project, relative))
+                observer.ledger(admitted_path(target, relative))
         except (OSError, ValueError) as exc:
             observer.errors.append(f"Declared observation unavailable: {exc}")
     else:
@@ -1384,6 +1423,14 @@ def snapshot(project: Path, sources: list[Json]) -> Json:
             "for read-only review"
         )
     result = observer.finish()
+    result["scope"] = "project"
+    result["coverage"] = {
+        "status": "partial",
+        "label": "legacy-capped",
+        "total_known": False,
+        "limits": {"records": RECORD_CAP, "items_per_workstream": MAX_ITEMS},
+        "reason": "Compatibility overview samples declared project owners and bounded logs",
+    }
     if manifest:
         result["primitive_owners"] = manifest["bindings"]
         result["project_id"] = manifest["project_id"]

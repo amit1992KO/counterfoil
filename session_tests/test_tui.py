@@ -4,17 +4,29 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from contextlib import nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
+from textual.pilot import Pilot
 from textual.widgets import Input, OptionList
 
 from astra_session.guide import GuideAnswer
 from astra_session.project import initialize, primitive_store
 from astra_session.store import Store
-from astra_session.tui import AstraTui
+from astra_session.tui import AstraTui as WorkspaceTui
 from astra_session.tui_state import new_single_session, read_multi_session
+
+
+class AstraTui(WorkspaceTui):
+    """Exercise historical flows after explicitly entering the preserved Resume route."""
+
+    @asynccontextmanager
+    async def run_test(self, size: tuple[int, int] = (80, 24)) -> AsyncIterator[Pilot]:
+        async with super().run_test(size=size) as pilot:
+            await pilot.press("r")
+            yield pilot
 
 
 class TuiTests(unittest.IsolatedAsyncioTestCase):

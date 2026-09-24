@@ -1,4 +1,5 @@
 // Explicit work inspection is browser-local. Only named check/review actions write.
+import { workSelectionEvent } from "/workstream_state.js";
 export function createWorkReview({ api, openMethod }) {
 	const $ = (id) => document.getElementById(id);
 	const list = (value) => (Array.isArray(value) ? value : []);
@@ -203,6 +204,10 @@ export function createWorkReview({ api, openMethod }) {
 		if (s.busy) return;
 		const generation = ++s.generation;
 		s.ref = ref;
+		const selection = workSelectionEvent(ref, generation);
+		document.dispatchEvent(
+			new CustomEvent(selection.type, { detail: selection.detail }),
+		);
 		s.detail = null;
 		s.receipt = null;
 		s.receiptId = null;

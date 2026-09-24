@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .primitives import FIELDS
+
+if TYPE_CHECKING:
+    from .project_scope import ProjectRef
 
 MAX_CONFIG_BYTES = 64_000
 DATABASE = ".astra/state/work.db"
@@ -47,6 +54,67 @@ def owner_path(project: Path, relative: str) -> Path:
     ):
         raise ValueError("Secret or excluded owner path refused")
     return path
+
+
+def same_scope_directory(project: Path, relative: str, scope: str) -> bool:
+    """Match normalized components only when their scope prefixes are one directory."""
+    from .project_scope import _path_key
+
+    prefix = _path_key(scope)
+    if _path_key(relative)[: len(prefix)] != prefix:
+        return False
+    candidate = project.joinpath(*Path(relative).parts[: len(prefix)])
+    return candidate.is_dir() and candidate.samefile(project / scope)
+
+
+def scoped_owner_path(ref: ProjectRef, relative: str) -> Path:
+    """Resolve a file owner only inside the selected internal content scope."""
+    from .project_scope import load_project_ref
+
+    load_project_ref(ref)
+    path = owner_path(ref.repository, relative)
+    if ref.kind == "internal" and not any(
+        same_scope_directory(ref.repository, relative, scope) for scope in ref.content_scope
+    ):
+        raise ValueError("File owner is outside selected project content scope")
+    return path
+
+
+def load_owner_config_for(ref: ProjectRef) -> dict:
+    """Validate selected bindings without borrowing another project's owners."""
+    from .project_scope import load_project_ref
+
+    manifest = load_project_ref(ref)
+    if ref.kind == "main":
+        return validate_config(
+            ref.repository,
+            {
+                "schema": "astra-owners-v1",
+                "bindings": manifest["bindings"],
+                "observation": manifest.get("observation", {}),
+                "context": manifest.get("context", []),
+            },
+        )
+    expected_database = f".astra/state/projects/{ref.project_id}/work.db"
+    declared = manifest["bindings"]
+    for binding in declared.values():
+        if binding["kind"] == "sqlite":
+            if binding["path"] != expected_database:
+                raise ValueError("SQLite owner must use selected project private database")
+        else:
+            path = scoped_owner_path(ref, binding["path"])
+            if not (path.is_file() or path.is_dir()):
+                raise ValueError("Declared owner is missing or not a regular file/directory")
+    bindings = {
+        kind: {"kind": "sqlite", "path": expected_database} for kind in (*FIELDS, "graph")
+    }
+    bindings.update(declared)
+    return {
+        "schema": "astra-owners-v1",
+        "bindings": dict(bindings),
+        "observation": {"records": [], "ledgers": []},
+        "context": [],
+    }
 
 
 def validate_config(project: Path, value: object) -> dict:
@@ -141,11 +209,23 @@ def read_config(project: Path, path: Path) -> dict:
     return validate_config(project, json.loads(data, object_pairs_hook=unique_pairs))
 
 
-def declared_files(project: Path, roots: list[str], *, suffix: str = ".json") -> list[str]:
+def declared_files(
+    project: Path,
+    roots: list[str],
+    *,
+    suffix: str = ".json",
+    excluded: tuple[str, ...] = (),
+) -> list[str]:
     """Walk only selected roots, rejecting unsafe paths and oversized traversal."""
     result: set[str] = set()
     visited = 0
+
+    def excluded_path(relative: str) -> bool:
+        return any(same_scope_directory(project, relative, scope) for scope in excluded)
+
     for relative in dict.fromkeys(roots):
+        if excluded_path(relative):
+            continue
         root = owner_path(project, relative)
         if root.is_file():
             if root.name.endswith(suffix):
@@ -160,6 +240,7 @@ def declared_files(project: Path, roots: list[str], *, suffix: str = ".json") ->
                 if not DENIED.search(d)
                 and d not in {".git", ".ssh", ".aws", "node_modules"}
                 and not (Path(directory) / d).is_symlink()
+                and not excluded_path(str((Path(directory) / d).relative_to(project)))
             )
             visited += 1
             if visited > 1000:
@@ -173,6 +254,171 @@ def declared_files(project: Path, roots: list[str], *, suffix: str = ".json") ->
                     if len(result) > 500:
                         raise ValueError("Owner listing exceeds 500 files")
     return sorted(result)
+
+
+def bounded_owner_file_heads(
+    project: Path,
+    roots: list[str],
+    *,
+    excluded: tuple[str, ...] = (),
+    ceiling: int = 2048,
+) -> tuple[list[dict], bool]:
+    """Admit a fair bounded set across roots and typed file schemas.
+
+    Discovery itself is capped. Each admitted head pins bytes; an overflow flag
+    marks a partial membership fence with no claim about undiscovered files.
+    """
+    if not 1 <= ceiling <= 4096:
+        raise ValueError("Invalid owner enumeration ceiling")
+    visited = 0
+    overflow = False
+    discovered: list[tuple[str, str, dict]] = []
+    seen: set[str] = set()
+    discovered_bytes = 0
+
+    def excluded_path(relative: str) -> bool:
+        return any(same_scope_directory(project, relative, scope) for scope in excluded)
+
+    def paths(relative: str):
+        nonlocal visited, overflow
+        if excluded_path(relative):
+            return
+        root = owner_path(project, relative)
+        if root.exists() and not root.is_dir():
+            yield relative
+            return
+        if not root.is_dir():
+            raise ValueError("Declared owner root is unavailable")
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            visited += 1
+            if visited > 4096:
+                overflow = True
+                return
+            dirs[:] = sorted(
+                name
+                for name in dirs
+                if not DENIED.search(name)
+                and name not in {".git", ".ssh", ".aws", "node_modules"}
+                and not (Path(directory) / name).is_symlink()
+                and not excluded_path(str((Path(directory) / name).relative_to(project)))
+            )
+            for name in sorted(files):
+                candidate = Path(directory) / name
+                relative_path = str(candidate.relative_to(project))
+                if (
+                    candidate.is_symlink()
+                    or excluded_path(relative_path)
+                    or candidate.suffix not in {".json", ".jsonl", ".md", ".txt"}
+                ):
+                    continue
+                yield relative_path
+
+    def head(relative: str) -> tuple[dict, str, int]:
+        path = owner_path(project, relative)
+        try:
+            fd = os.open(
+                path,
+                os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
+            )
+            with os.fdopen(fd, "rb") as stream:
+                mode = os.fstat(stream.fileno()).st_mode
+                if not stat.S_ISREG(mode):
+                    return (
+                        {
+                            "path": relative,
+                            "sha256": None,
+                            "bytes": None,
+                            "reason": "nonregular-owner-file",
+                            "file_type": stat.S_IFMT(mode),
+                        },
+                        "nonregular",
+                        0,
+                    )
+                raw = stream.read(1_000_001)
+        except OSError:
+            return (
+                {
+                    "path": relative,
+                    "sha256": None,
+                    "bytes": None,
+                    "reason": "owner-unavailable",
+                },
+                "unavailable",
+                0,
+            )
+        if len(raw) > 1_000_000:
+            return (
+                {"path": relative, "sha256": None, "bytes": None, "reason": "owner-byte-cap"},
+                "oversize",
+                len(raw),
+            )
+        schema_kind = "unsupported"
+        if path.suffix in {".json", ".jsonl"}:
+            try:
+                parsed = (
+                    json.loads(raw)
+                    if path.suffix == ".json"
+                    else json.loads(raw.splitlines()[0])
+                )
+                schema = parsed.get("schema") if isinstance(parsed, dict) else None
+                schema_kind = next(
+                    (kind for kind in FIELDS if schema == f"astra-{kind}-v1"), "unsupported"
+                )
+                if schema == "astra-handoff-record-v1":
+                    schema_kind = "handoff"
+            except (ValueError, IndexError, UnicodeError, RecursionError):
+                pass
+        return (
+            {
+                "path": relative,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw),
+            },
+            schema_kind,
+            len(raw),
+        )
+
+    active = deque(
+        (root, iter(paths(root))) for root in sorted(set(roots)) if not excluded_path(root)
+    )
+    while active and len(discovered) < ceiling * 4 and discovered_bytes < 32_000_000:
+        root, iterator = active.popleft()
+        try:
+            relative = next(iterator)
+        except StopIteration:
+            continue
+        active.append((root, iterator))
+        if relative in seen:
+            continue
+        seen.add(relative)
+        entry, schema_kind, size = head(relative)
+        if discovered_bytes + size > 32_000_000:
+            overflow = True
+            break
+        discovered_bytes += size
+        discovered.append((root, schema_kind, entry))
+    if active:
+        overflow = True
+
+    groups: dict[tuple[str, str], deque[dict]] = defaultdict(deque)
+    for root, schema_kind, entry in discovered:
+        groups[(root, schema_kind)].append(entry)
+    result: list[dict] = []
+    admitted_bytes = 0
+    while len(result) < ceiling and any(groups.values()):
+        for key in sorted(groups):
+            if not groups[key] or len(result) >= ceiling:
+                continue
+            entry = groups[key].popleft()
+            size = entry["bytes"] or 0
+            if admitted_bytes + size > 8_000_000:
+                overflow = True
+                continue
+            admitted_bytes += size
+            result.append(entry)
+    if len(result) < len(discovered):
+        overflow = True
+    return sorted(result, key=lambda entry: entry["path"]), overflow
 
 
 def observation_roots(manifest: dict, primitive: str = "work") -> list[str]:

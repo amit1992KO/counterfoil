@@ -25,6 +25,24 @@ verified. It does not claim successful model behavior. Cross-runtime private-con
 isolation is false for every baseline below because no A-private -> B sentinel test has
 been run.
 
+## Managed-session skill evidence in Astra 0.8.0
+
+The bundled `astra-work-session` skill is an Astra-owned, versioned input to a managed
+launch. Its installer copy and launch receipt pin exact bytes and SHA-256. For a
+project-defined skill, `selected` means the loadout requested it; `supplied` means
+Astra included pinned text in the rendered launch input. Neither establishes
+provider-native discovery, loading, invocation,
+or instruction compliance. `loaded`, `called`, or `applied` requires separate exact
+provider-native evidence; when absent, activation is **unknown**. A discoverable or
+missing skill is never silently upgraded to supplied. The version-pinned provider matrix
+below is a dated adapter baseline, not a fresh 0.8.0 provider probe.
+
+Managed work-session start and finish are Astra-owned local Git/lifecycle operations.
+The application neither owns provider history nor treats provider exit as finish. A
+local-only finish says nothing about a remote; remote-required publication requires its
+own checked non-force push and receipt. Authenticated Work/project inspector pages
+show bounded local projection and source coverage, not model cognition or delivery.
+
 ## Installed baseline
 
 The probes were run on 2026-09-22 at `2026-09-22T00:04:36+03:00`. They invoked no

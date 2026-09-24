@@ -4,11 +4,23 @@ After adoption, Evergreen entities use independent lazy runtime identities in th
 replica. Registration and migration are explicit and preview-first; adoption never creates a
 provider session or silently promotes legacy records. See the [runtime operations contract](EVERGREEN-RUNTIME-OPERATIONS.md).
 
-Astra 0.7.0 shares an executable while each project owns its identity, method and data.
+Astra 0.8.0 shares an executable while each project owns its identity, method and data.
 For a new project with no external owners, `astra init .` provisions missing primitives
 in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or
 supported package root; explicit `init PATH` adopts that exact directory. Nested Git and
-package roots remain separate. Home and filesystem-root entry use the session picker.
+package roots remain separate. Home and filesystem-root entry open the read-only Workspace
+overview; **r** opens the preserved saved-session picker. Workspace lists only the current
+adopted repository and explicitly registered repositories, not arbitrary nearby directories.
+
+After adoption, a committed Git repository may declare a managed `work_session` policy,
+project-owned context packages, loadouts, and requested skills. The Workspace **n** and **c**
+flows require exact file-owned Work and a provider before a digest-pinned start can apply;
+they never turn a missing choice into an unmanaged saved session. A main project with no
+declared loadout has a read-only virtual default; internal projects need an explicit default.
+Internal-project creation under `.astra/projects/<slug>/` is separate from `astra bootstrap`:
+preview checks an existing content scope, exact project ID and entry bytes; apply remains
+`pending-integration` until the declaration is committed on the authorized integration ref.
+Existing runtime-v2 projects reject worktree managed start rather than partially provisioning.
 
 ## Declare owners before adoption
 
@@ -103,3 +115,11 @@ Session identity includes canonical checkout path. Private fallback records, cre
 and session history do not travel automatically with a Git clone. Each clone needs its
 own local setup and explicitly selected handoff. Existing project authorization governs
 native actions; owner declarations and review verdicts cannot grant credentials or authority.
+Managed lifecycle journals and launch receipts live in private external state and bind the
+exact repository, project, replica, Work and checkout. A saved-session ID and managed
+work-session ID are distinct. Finish requires its own checked preview, revision, digest and
+retry key; `local-only` does not prove remote publication, while `remote-required` verifies a
+non-force push before local main advances. An interrupted intent remains recoverable without
+deleting the work checkout, branch or project-private state. Source text and the bundled
+`astra-work-session` skill can be supplied exactly; actual provider loading and use remain
+unknown without provider-native evidence.

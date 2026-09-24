@@ -405,6 +405,88 @@ main {
 .capture-strip #capture-time {
 	margin-left: auto;
 }
+
+.scope-panel {
+	display: flex;
+	justify-content: space-between;
+	gap: 20px;
+	align-items: center;
+	margin: 12px 0 18px;
+	padding: 16px 18px;
+	border: 1px solid #b9cce7;
+	border-left: 4px solid var(--blue);
+	border-radius: var(--radius);
+	background: #f8fbff;
+}
+.scope-panel strong,
+.scope-panel code,
+.scope-panel p {
+	display: block;
+}
+.scope-panel strong {
+	font-size: 16px;
+}
+.scope-panel code {
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+.scope-panel p,
+.scope-context p {
+	color: var(--muted);
+	font-size: 12px;
+}
+.scope-kicker {
+	color: var(--blue);
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+}
+.scope-actions {
+	display: flex;
+	flex-shrink: 0;
+	gap: 8px;
+}
+.scope-actions button[aria-pressed="true"] {
+	border-color: var(--blue);
+	background: var(--blue-tint);
+}
+.scope-context {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+	margin-top: 18px;
+}
+.scope-context section {
+	padding: 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--paper);
+}
+.scope-context .context-entry {
+	margin-top: 8px;
+	padding: 8px;
+	border-left: 3px solid var(--amber);
+	background: #fcf8f1;
+	overflow-wrap: anywhere;
+}
+.scope-context .scoped-edge {
+	border-left-color: var(--blue);
+	background: var(--blue-tint);
+}
+.scope-context #unattributed-context .context-entry {
+	border-left-color: var(--muted);
+	background: #f4f6f7;
+}
+@media (max-width: 700px) {
+	.scope-panel,
+	.scope-actions {
+		flex-wrap: wrap;
+	}
+	.scope-context {
+		grid-template-columns: 1fr;
+	}
+}
 .section-heading {
 	display: flex;
 	align-items: flex-start;

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .loadouts import LoadoutResolution
 
 EXCLUDED_SURFACES = (
     "provider system instructions",
@@ -34,6 +39,43 @@ class TokenEstimate:
     value: int
     method: str = "ceil-utf8-bytes-divided-by-4"
     exact: bool = False
+
+
+@dataclass(frozen=True)
+class RenderedLoadoutInput:
+    text: str
+    utf8_bytes: int
+    sha256: str
+
+
+def render_loadout_input(resolution: LoadoutResolution) -> RenderedLoadoutInput:
+    """Render pinned supplied source text without rereading source files."""
+    pieces = []
+    for source in resolution.sources:
+        if source.transport != "supplied":
+            if source.supplied_text is not None:
+                raise ValueError("Non-supplied source unexpectedly carries copied text")
+            continue
+        if source.supplied_text is None:
+            raise ValueError("Supplied source is missing pinned text")
+        raw = source.supplied_text.encode("utf-8")
+        if len(raw) != source.utf8_bytes or hashlib.sha256(raw).hexdigest() != source.sha256:
+            raise ValueError("Supplied source text no longer matches its pin")
+        label = json.dumps(
+            {
+                "source_id": source.source_id,
+                "path": source.path,
+                "utf8_bytes": source.utf8_bytes,
+                "sha256": source.sha256,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        pieces.append(f"Source {label}\n{source.supplied_text}\nEnd source\n")
+    text = "".join(pieces)
+    data = text.encode("utf-8")
+    return RenderedLoadoutInput(text, len(data), hashlib.sha256(data).hexdigest())
 
 
 def estimate_tokens(utf8_bytes: int) -> TokenEstimate:

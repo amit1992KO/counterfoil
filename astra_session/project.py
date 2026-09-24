@@ -10,32 +10,53 @@ import re
 import stat
 import tempfile
 import threading
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from .owner_config import DATABASE, read_config, read_context, validate_config
+from .owner_config import (
+    DATABASE,
+    load_owner_config_for,
+    read_config,
+    read_context,
+    validate_config,
+)
 from .primitives import FIELDS, PrimitiveStore
 from .store import DEFAULT_METHOD, RevisionConflict, atomic_json, now
 
 if TYPE_CHECKING:
+    from .project_scope import ProjectRef
     from .runtime_registry import RuntimeRegistry
 
 MANIFEST = ".astra/project.json"
+MAX_MANIFEST_BYTES = 8_000_000
 METHOD_VERSION = "2.1.0"
 START = "<!-- ASTRA PROJECT START -->"
 END = "<!-- ASTRA PROJECT END -->"
 PENDING = ".astra/.adoption.json"
 ENTRY_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
-BRIDGE = (
+LEGACY_BRIDGE = (
     "\n" + START + "\n"
     "Apply this project’s Astra method in `.astra/METHOD.md` and its owner mappings in "
     "`.astra/project.json`. Read `.astra/method.json` for the current WS00–WS05 revision. "
     "Existing project instructions, permissions and domain owners remain authoritative. "
     "Do not substitute another project’s context. Record actual capability loads, evidence "
     "limits, corrections and the owner of the next action.\n" + END + "\n"
+)
+BRIDGE = (
+    "\n" + START + "\n"
+    "Use the Astra project identity named by the launch snapshot. Main uses "
+    "`.astra/METHOD.md`, `.astra/method.json`, and `.astra/project.json`; an internal "
+    "project uses its declared `.astra/projects/<slug>/` method and declaration files. "
+    "Read only the selected project's method and owner mappings. Existing project "
+    "instructions, permissions, and domain owners remain authoritative. Record actual "
+    "capability loads, evidence limits, corrections, and the owner of the next action.\n"
+    + END
+    + "\n"
 )
 BASE_GUIDE_2_0 = """# Astra in this project
 
@@ -131,6 +152,116 @@ _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_DEPTH = threading.local()
 _STATE_LOCKS: dict[str, threading.RLock] = {}
 _STATE_LOCK_DEPTH = threading.local()
+
+
+@dataclass(frozen=True)
+class CheckCommand:
+    id: str
+    argv: tuple[str, ...]
+    timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class WorkSessionPolicy:
+    integration_ref: str
+    publication: Literal["local-only", "remote-required"]
+    remote: str | None
+    required_checks: tuple[CheckCommand, ...]
+
+
+_POLICY_KEYS = {"integration_ref", "publication", "remote", "required_checks"}
+_CHECK_KEYS = {"id", "argv", "timeout_seconds"}
+_SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_SAFE_REF = re.compile(r"[A-Za-z0-9._/+\-]+\Z")
+
+
+def _valid_integration_ref(value: object) -> bool:
+    if not isinstance(value, str) or not value.startswith("refs/heads/") or len(value) > 255:
+        return False
+    branch = value.removeprefix("refs/heads/")
+    if not branch or not _SAFE_REF.fullmatch(branch) or ".." in branch or "//" in branch:
+        return False
+    if branch.endswith(".") or any(
+        not part or part.startswith((".", "-")) or part.endswith((".", ".lock"))
+        for part in branch.split("/")
+    ):
+        return False
+    return True
+
+
+def _valid_remote_name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(_SAFE_NAME.fullmatch(value))
+        and ".." not in value
+        and not value.endswith((".", ".lock"))
+    )
+
+
+def work_session_policy(manifest: dict) -> WorkSessionPolicy | None:
+    """Normalize an explicit managed-session policy without changing legacy manifests."""
+    if "work_session" not in manifest:
+        return None
+    raw = manifest["work_session"]
+    if not isinstance(raw, dict) or set(raw) != _POLICY_KEYS:
+        raise ValueError("Invalid work_session policy fields")
+    integration_ref = raw["integration_ref"]
+    if not _valid_integration_ref(integration_ref):
+        raise ValueError("Invalid work_session integration_ref")
+    publication = raw["publication"]
+    if publication not in ("local-only", "remote-required"):
+        raise ValueError("Invalid work_session publication")
+    remote = raw["remote"]
+    if publication == "local-only":
+        if remote is not None:
+            raise ValueError("Local-only work_session policy cannot name a remote")
+    elif not _valid_remote_name(remote):
+        raise ValueError("Remote-required work_session policy needs a safe remote name")
+    checks = raw["required_checks"]
+    if not isinstance(checks, list) or not 1 <= len(checks) <= 16:
+        raise ValueError("work_session requires 1–16 check commands")
+    normalized_checks = []
+    seen_ids: set[str] = set()
+    for check in checks:
+        if not isinstance(check, dict) or set(check) != _CHECK_KEYS:
+            raise ValueError("Invalid work_session check fields")
+        check_id = check["id"]
+        if not isinstance(check_id, str) or not _SAFE_NAME.fullmatch(check_id):
+            raise ValueError("Invalid work_session check ID")
+        if check_id in seen_ids:
+            raise ValueError("Duplicate work_session check ID")
+        seen_ids.add(check_id)
+        argv = check["argv"]
+        if (
+            not isinstance(argv, list)
+            or not 1 <= len(argv) <= 32
+            or not isinstance(argv[0], str)
+            or not argv[0].strip()
+            or any(
+                not isinstance(argument, str)
+                or len(argument) > 1000
+                or any(
+                    unicodedata.category(character) == "Cc"
+                    or 0xD800 <= ord(character) <= 0xDFFF
+                    for character in argument
+                )
+                for argument in argv
+            )
+        ):
+            raise ValueError("Invalid work_session check argv")
+        timeout = check["timeout_seconds"]
+        if type(timeout) is not int or not 1 <= timeout <= 3600:
+            raise ValueError("Invalid work_session check timeout")
+        normalized_checks.append(CheckCommand(check_id, tuple(argv), timeout))
+    return WorkSessionPolicy(integration_ref, publication, remote, tuple(normalized_checks))
+
+
+def require_work_session_policy(manifest: dict) -> WorkSessionPolicy:
+    """Refuse a managed start when an otherwise valid legacy manifest has no policy."""
+    policy = work_session_policy(manifest)
+    if policy is None:
+        raise ValueError("policy-required: add a reviewed work_session manifest policy")
+    return policy
 
 
 def safe_path(project: Path, relative: str) -> Path:
@@ -254,7 +385,16 @@ def state_directory_lock(state: Path, *, write: bool = True) -> Iterator[None]:
 def read_json(path: Path, limit: int = 100_000) -> dict:
     if path.stat().st_size > limit:
         raise ValueError(f"Configuration too large: {path.name}")
-    value = json.loads(path.read_text())
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict:
+        fields = {}
+        for key, item in pairs:
+            if key in fields:
+                raise ValueError(f"Duplicate configuration field: {key}")
+            fields[key] = item
+        return fields
+
+    value = json.loads(path.read_text(), object_pairs_hook=unique_fields)
     if not isinstance(value, dict):
         raise ValueError(f"Expected object: {path.name}")
     return value
@@ -278,7 +418,7 @@ def load_project(project: Path) -> dict:
                 "Interrupted method upgrade; run astra method upgrade --apply with"
                 " its original expected revision/digest to recover"
             )
-        manifest = read_json(safe_path(project, MANIFEST))
+        manifest = read_json(safe_path(project, MANIFEST), MAX_MANIFEST_BYTES)
         validate_manifest(project, manifest)
         return manifest
 
@@ -289,6 +429,20 @@ def project_identity(project: Path) -> str:
     if not isinstance(project_id, str):  # Kept explicit at this public boundary.
         raise ValueError("Invalid project identity")
     return project_id
+
+
+def main_project_ref(project: Path) -> ProjectRef:
+    """Resolve the main Astra project from an exact repository root."""
+    from .project_scope import main_project_ref as resolve_main
+
+    return resolve_main(project)
+
+
+def load_project_ref(ref: ProjectRef) -> dict:
+    """Load the declaration selected by a scoped project reference."""
+    from .project_scope import load_project_ref as load_selected
+
+    return load_selected(ref)
 
 
 def validate_manifest(project: Path, manifest: dict) -> None:
@@ -336,6 +490,7 @@ def validate_manifest(project: Path, manifest: dict) -> None:
     )
     if not isinstance(manifest.get("providers", {}), dict):
         raise ValueError("providers must be an adapter mapping")
+    work_session_policy(manifest)
     runtime_contract = manifest.get("runtime_contract")
     if runtime_contract is not None:
         required = {
@@ -367,6 +522,9 @@ def validate_manifest(project: Path, manifest: dict) -> None:
         if str(parsed_replica) != runtime_contract["replica_id"]:
             raise ValueError("Invalid runtime contract pointer")
         safe_path(project, runtime_contract["database"])
+    from .loadouts import validate_loadout_declarations
+
+    validate_loadout_declarations(project, manifest, kind="main")
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -390,7 +548,11 @@ def validate_bridges(project: Path) -> None:
         if not path.is_file() or path.stat().st_size > 300_000:
             raise ValueError(f"Managed Astra bridge missing or invalid: {name}")
         text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
-        if text.count(START) != 1 or text.count(END) != 1 or BRIDGE not in text:
+        if (
+            text.count(START) != 1
+            or text.count(END) != 1
+            or (BRIDGE not in text and LEGACY_BRIDGE not in text)
+        ):
             raise ValueError(f"Managed Astra bridge changed in {name}; restore it explicitly")
 
 
@@ -594,9 +756,49 @@ def project_context(project: Path) -> dict:
         return _project_context(project)
 
 
+def project_context_for(ref: ProjectRef, *, displayed_root: Path | None = None) -> dict:
+    """Build selected project context; the optional root label changes no file read."""
+    if displayed_root is not None and (
+        not isinstance(displayed_root, Path) or not displayed_root.is_absolute()
+    ):
+        raise ValueError("Displayed project root must be an absolute path")
+    manifest = load_project_ref(ref)
+    if ref.kind == "main":
+        _guard_main_context(ref.repository, manifest.get("context", []))
+    config = load_owner_config_for(ref)
+    return _build_project_context(
+        ref.repository,
+        {**manifest, "bindings": config["bindings"]},
+        config,
+        ref=ref,
+        displayed_root=displayed_root,
+    )
+
+
 def _project_context(project: Path) -> dict:
     project = project.expanduser().resolve(strict=True)
     manifest = load_project(project)
+    _guard_main_context(project, manifest.get("context", []))
+    config = validate_config(
+        project,
+        {
+            "schema": "astra-owners-v1",
+            "bindings": manifest["bindings"],
+            "observation": manifest.get("observation", {}),
+            "context": manifest.get("context", []),
+        },
+    )
+    return _build_project_context(project, manifest, config)
+
+
+def _build_project_context(
+    project: Path,
+    manifest: dict,
+    config: dict,
+    *,
+    ref: ProjectRef | None = None,
+    displayed_root: Path | None = None,
+) -> dict:
     methodpath = safe_path(project, manifest["method_file"])
     method = read_json(methodpath, 2_000_000)
     validate_method_document(method)
@@ -610,11 +812,17 @@ def _project_context(project: Path) -> dict:
     )
     local = "\n".join(
         f"Declared project context: {relative}\n" + read_context(safe_path(project, relative))
-        for relative in manifest.get("context", [])
+        for relative in config["context"]
     )
+    version = manifest.get("method_version", "internal")
+    root_label = displayed_root or project
     context = (
-        f"Project root: {project}\nProject identity: {manifest['project_id']}\n"
-        f"Project method version: {manifest['method_version']}; "
+        f"Project root: {root_label}\nProject identity: {manifest['project_id']}\n"
+        f"Project declaration: "
+        f"{ref.declaration_path.relative_to(project) if ref else MANIFEST}\n"
+        f"Project method file: {manifest['method_file']}\n"
+        f"Project method guide: {manifest['guide_file']}\n"
+        f"Project method version: {version}; "
         f"revision {method['revision']}.\n"
         f"Authoritative project mappings:\n{owners}\n{local}\n\n{guide}"
     )
@@ -632,7 +840,7 @@ def _project_context(project: Path) -> dict:
     ).hexdigest()
     result = {
         "project_id": manifest["project_id"],
-        "project_manifest": MANIFEST,
+        "project_manifest": str(ref.declaration_path.relative_to(project)) if ref else MANIFEST,
         "method_source": "project",
         "method_revision": method["revision"],
         "method": method["method"],
@@ -643,6 +851,29 @@ def _project_context(project: Path) -> dict:
     if "runtime_contract" in manifest:
         result["runtime_contract"] = manifest["runtime_contract"]
     return result
+
+
+def _guard_main_context(project: Path, context_paths: list[str]) -> None:
+    if not context_paths:
+        return
+    from .project_scope import declared_internal_content_scopes
+
+    scopes = declared_internal_content_scopes(project) if (project / ".git").exists() else ()
+    reject_main_context_overlap(project, context_paths, scopes)
+
+
+def reject_main_context_overlap(
+    project: Path, context_paths: list[str], internal_scopes: tuple[str, ...]
+) -> None:
+    """Keep explicitly declared main context out of internal content directories."""
+    from .owner_config import same_scope_directory
+
+    if any(
+        same_scope_directory(project, relative, scope)
+        for relative in context_paths
+        for scope in internal_scopes
+    ):
+        raise ValueError("Main project context belongs to an internal project content scope")
 
 
 def validate_method(expected: int, method: dict, reason: str) -> None:
@@ -720,6 +951,16 @@ def revise_method(
 def primitive_store(project: Path) -> PrimitiveStore:
     manifest = load_project(project)
     return PrimitiveStore(safe_path(project, manifest["database"]), manifest["project_id"])
+
+
+def primitive_store_for(ref: ProjectRef) -> PrimitiveStore:
+    """Open only the selected checkout replica's fallback primitive namespace."""
+    load_project_ref(ref)
+    ref.require_replica()
+    path = ref.private_state_root / "work.db"
+    if path.is_symlink() or ref.private_state_root.is_symlink():
+        raise ValueError("Symlink private database path refused")
+    return PrimitiveStore(path, ref.project_id)
 
 
 def load_runtime_registry(project: Path) -> RuntimeRegistry:

@@ -1,36 +1,58 @@
-"""Capture Astra 0.7.0 Textual flows using only temporary synthetic projects."""
+"""Capture current Workspace TUI states using temporary synthetic Git projects."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
+import json
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
+from astra_session.lifecycle import apply_work_session_start, preview_work_session_start
 from astra_session.project import initialize
+from astra_session.project_scope import resolve_project
 from astra_session.store import Store
 from astra_session.tui import AstraTui
-from astra_session.tui_runtime import build_capture_state
-from astra_session.tui_state import new_single_session
+from astra_session.work_session_finish import preview_work_session_finish
+from astra_session.work_session_store import WorkSessionStore
 
-CURRENT_CAPTURES = (
-    "08-bonded-launcher.svg",
-    "09-fresh-session-home.svg",
-    "10-project-context.svg",
-    "11-bootstrap-project.svg",
-    "12-context-budget.svg",
-    "13-headless-setup.svg",
-    "14-entity-runtime.svg",
-    "15-runtime-messages.svg",
-    "16-staged-context.svg",
+CAPTURES = (
+    "17-work-session-start.svg",
+    "18-work-session-finish-blocked.svg",
 )
 
 
-async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
+def _git(repository: Path, *arguments: str) -> None:
+    subprocess.run(
+        ["git", *arguments],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def _normalize(screenshot: Path) -> None:
+    """Replace only variable IDs, times, paths, and hashes in a synthetic SVG."""
+    clean = "\n".join(line.rstrip() for line in screenshot.read_text().splitlines())
+    clean = re.sub(r"terminal-\d+", f"terminal-astra-{screenshot.stem}", clean)
+    clean = re.sub(r"\d{8}-[0-9a-f]{10}", "20260923-0123456789", clean)
+    clean = re.sub(r"/private/tmp/as-[^/]+", "/private/tmp/as-demo", clean)
+    clean = re.sub(
+        r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?\+00:00",
+        "2026-09-23T12:00:00+00:00",
+        clean,
+    )
+    clean = re.sub(r"[0-9a-f]{64}", "a" * 64, clean)
+    screenshot.write_text(clean + "\n")
+
+
+async def capture(output: Path) -> None:
+    """Render a real start preview and an explicitly staged failed-check blocker."""
     output.mkdir(parents=True, exist_ok=True)
     short_temp = Path("/private/tmp")
     with tempfile.TemporaryDirectory(
@@ -39,101 +61,130 @@ async def capture(output: Path, size: tuple[int, int] = (112, 28)) -> None:
         root = Path(temporary).resolve()
         atlas = root / "atlas"
         atlas.mkdir()
+        _git(atlas, "init", "-b", "main")
+        _git(atlas, "config", "user.name", "Synthetic Operator")
+        _git(atlas, "config", "user.email", "synthetic@example.invalid")
         with (
-            patch(
-                "astra_session.project.now",
-                return_value="2026-09-21T12:00:00+00:00",
-            ),
+            patch("astra_session.project.now", return_value="2026-09-23T12:00:00+00:00"),
             patch(
                 "astra_session.project.uuid.uuid4",
                 return_value=UUID("00000000-0000-4000-8000-000000000001"),
             ),
         ):
             initialize(atlas)
-        fixed_mtime = 1_789_992_000_000_000_000
-        for source in (
-            atlas / "AGENTS.md",
-            atlas / "CLAUDE.md",
-            atlas / "GEMINI.md",
-            atlas / ".astra/project.json",
-            atlas / ".astra/method.json",
-            atlas / ".astra/METHOD.md",
-        ):
-            os.utime(source, ns=(fixed_mtime, fixed_mtime))
+        (atlas / "work").mkdir()
+        (atlas / "work/item.json").write_text(
+            '{"title":"Exact Work","outcome":"A reviewed result","acceptance":["done"]}\n'
+        )
+        (atlas / "context").mkdir()
+        (atlas / "context/guide.md").write_text("Synthetic, non-secret context.\n")
+        declaration = atlas / ".astra/project.json"
+        manifest = json.loads(declaration.read_text())
+        manifest["bindings"]["work"] = {"kind": "files", "path": "work"}
+        manifest["work_session"] = {
+            "integration_ref": "refs/heads/main",
+            "publication": "local-only",
+            "remote": None,
+            "required_checks": [
+                {
+                    "id": "synthetic-failing-check",
+                    "argv": ["git", "rev-parse", "refs/heads/absent-check"],
+                    "timeout_seconds": 10,
+                }
+            ],
+        }
+        manifest["context_packages"] = {
+            "core": {
+                "display_name": "Core context",
+                "purpose": "Synthetic launch",
+                "revision": 1,
+                "sources": [
+                    {
+                        "source_id": "guide",
+                        "path": "context/guide.md",
+                        "required": True,
+                        "transport": "supplied",
+                    }
+                ],
+            }
+        }
+        manifest["loadouts"] = {
+            "default": {
+                "display_name": "Default",
+                "purpose": "Synthetic launch",
+                "revision": 1,
+                "package_ids": ["core"],
+                "requested_skill_ids": [],
+            }
+        }
+        manifest["default_loadout_id"] = "default"
+        declaration.write_text(json.dumps(manifest, sort_keys=True) + "\n")
+        _git(atlas, "add", ".")
+        _git(atlas, "commit", "-m", "synthetic managed project")
+
         store = Store(root / "private-state")
-        new_single_session(store, atlas, "Existing synthetic session")
-
         app = AstraTui(store, atlas)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause()
-            app.save_screenshot("08-bonded-launcher.svg", str(output))
-
-            app.action_new_session()
-            await pilot.pause()
-            app.save_screenshot("09-fresh-session-home.svg", str(output))
-
-            app.action_context()
-            await pilot.pause()
-            app.save_screenshot("10-project-context.svg", str(output))
-
-            app.query_one("#context-filter").value = "budget"
-            await pilot.pause()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.press("n", "enter")
+            picker = app.query_one("#workspace-picker-list")
+            picker.highlighted = 1  # Codex is selected for preview, never spawned.
             await pilot.press("enter")
-            app.save_screenshot("12-context-budget.svg", str(output))
+            if app.workspace_plan is None or not app.workspace_plan.ready:
+                raise AssertionError("Synthetic managed start preview is not ready")
+            app.save_screenshot(CAPTURES[0], str(output))
 
-            await pilot.press("escape", "escape", "ctrl+s", "enter")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
-            await pilot.press("down", "enter")
-            await pilot.pause()
-            app.save_screenshot("13-headless-setup.svg", str(output))
-
-            app.action_launcher()
-            app._show_bootstrap()
-            app.query_one("#bootstrap-parent").value = "/tmp/astra-demo-projects"
-            app.query_one("#bootstrap-name").value = "new-project"
-            await pilot.pause()
-            app.save_screenshot("11-bootstrap-project.svg", str(output))
-
-        for name, scene, runtime_size in (
-            ("14-entity-runtime.svg", "entity-runtime", (120, 32)),
-            ("15-runtime-messages.svg", "runtime-messages", (80, 24)),
-            ("16-staged-context.svg", "staged-context", (60, 20)),
+        start = preview_work_session_start(
+            atlas,
+            "file:work/item.json",
+            state_root=store.root,
+            retry_key="capture-start",
+        )
+        if not start.ready:
+            raise AssertionError(f"Synthetic provider-free start blocked: {start.findings}")
+        receipt = apply_work_session_start(
+            atlas,
+            "file:work/item.json",
+            state_root=store.root,
+            expected_digest=start.digest,
+            retry_key="capture-start",
+        )
+        checkout = Path(receipt.worktree_path)
+        (checkout / "work/item.json").write_text(
+            '{"title":"Exact Work","outcome":"Completed synthetic result",'
+            '"acceptance":["done"]}\n'
+        )
+        _git(checkout, "add", "work/item.json")
+        _git(checkout, "commit", "-m", "synthetic work")
+        finish = preview_work_session_finish(
+            resolve_project(atlas, receipt.project_id),
+            receipt.work_session_id,
+            state_root=store.root,
+        )
+        if (
+            finish.ready
+            or "required-check-failed:synthetic-failing-check" not in finish.findings
         ):
-            runtime_app = AstraTui(
-                store,
-                atlas,
-                runtime_state=build_capture_state(scene),
-            )
-            async with runtime_app.run_test(size=runtime_size) as pilot:
-                await pilot.pause()
-                runtime_app.save_screenshot(name, str(output))
-
-    # Textual leaves whitespace on blank SVG lines; keep generated assets Git-clean.
-    for name in CURRENT_CAPTURES:
-        screenshot = output / name
-        clean = "\n".join(line.rstrip() for line in screenshot.read_text().splitlines())
-        stable_prefix = f"terminal-astra-{screenshot.stem}"
-        clean = re.sub(r"terminal-\d+", stable_prefix, clean)
-        clean = re.sub(r"\d{8}-[0-9a-f]{10}", "20260921-0123456789", clean)
-        clean = re.sub(
-            r">[0-9a-f]{6}&#160;·&#160;method",
-            ">456789&#160;·&#160;method",
-            clean,
+            raise AssertionError(f"Synthetic finish check did not block: {finish.findings}")
+        journal = WorkSessionStore(store.root)
+        current = journal.read(receipt.work_session_id)
+        # Stage a valid blocked-checks lifecycle event to exercise Workspace's status
+        # rendering. A failed finish preview alone does not persist this blocker.
+        journal.append(
+            receipt.work_session_id,
+            expected_revision=current.revision,
+            kind="blocked-checks",
+            request_digest=finish.digest,
+            retry_key="capture-blocked-finish-check",
+            payload={"check_id": "synthetic-failing-check"},
         )
-        clean = re.sub(r"(&#160;·&#160;)[0-9a-f]{6}(</text>)", r"\g<1>456789\g<2>", clean)
-        clean = re.sub(r"/private/tmp/as-[^/]+", "/private/tmp/as-demo", clean)
-        clean = re.sub(
-            r"created&#160;\d{4}-\d{2}-\d{2}T[0-9:.]+\+00:00",
-            "created&#160;2026-09-21T12:00:00+00:00",
-            clean,
-        )
-        clean = re.sub(
-            r"mtime&#160;\(Unix&#160;ns\):&#160;\d+",
-            "mtime&#160;(Unix&#160;ns):&#160;1789992000000000000",
-            clean,
-        )
-        screenshot.write_text(clean + "\n")
+        blocked_app = AstraTui(store, atlas)
+        async with blocked_app.run_test(size=(60, 20)) as pilot:
+            await pilot.pause()
+            if "blocked 1" not in str(blocked_app.query_one("#workspace-detail").render()):
+                raise AssertionError("Synthetic blocked lifecycle is not visible")
+            blocked_app.save_screenshot(CAPTURES[1], str(output))
+    for name in CAPTURES:
+        _normalize(output / name)
 
 
 def main() -> None:
@@ -143,13 +194,9 @@ def main() -> None:
         type=Path,
         default=Path(__file__).resolve().parents[2] / "docs/images/tui",
     )
-    parser.add_argument("--width", type=int, default=112)
-    parser.add_argument("--height", type=int, default=28)
     args = parser.parse_args()
-    if args.width < 60 or args.height < 20:
-        parser.error("Capture needs at least 60 columns and 20 rows")
-    asyncio.run(capture(args.output, (args.width, args.height)))
-    for name in CURRENT_CAPTURES:
+    asyncio.run(capture(args.output))
+    for name in CAPTURES:
         print(args.output / name)
 
 

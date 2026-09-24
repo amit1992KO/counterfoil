@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
+import io
 import json
 import os
 import shlex
@@ -328,6 +330,7 @@ def shell(store: Store, session_id: str) -> int:
             command, *rest = parts
             if command in ("exit", "detach", "quit"):
                 return 0
+            selected_ref = store.project_ref_for_session(session_id)
             if command in provider_names(current):
                 code = launch(store, session_id, command, rest)
                 print(f"{command} exited with code {code}. Returned to Astra.")
@@ -341,11 +344,20 @@ def shell(store: Store, session_id: str) -> int:
                 elif command == "method":
                     from .project_cli import dispatch
 
+                    if selected_ref is not None:
+                        raise ValueError(
+                            "Internal method commands require a scoped project command"
+                        )
                     dispatch(args, store, project=Path(current["project"]))
                 else:
                     from .review_cli import dispatch
 
-                    dispatch(args, store, Path(current["project"]), session_id)
+                    dispatch(
+                        args,
+                        store,
+                        selected_ref or Path(current["project"]),
+                        session_id,
+                    )
             elif command in ("help", "?"):
                 print(HELP)
             elif command == "inspect":
@@ -503,6 +515,9 @@ def parser() -> argparse.ArgumentParser:
     from .project_cli import configure
 
     configure(commands)
+    from .workspace_cli import configure as configure_workspace
+
+    configure_workspace(commands)
     from .review_cli import configure as configure_review
 
     configure_review(commands)
@@ -510,7 +525,22 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    requested = list(sys.argv[1:] if argv is None else argv)
+    from .workspace_cli import requested_json
+
+    if requested_json(requested):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                args = parser().parse_args(requested)
+            except SystemExit as exc:
+                if exc.code == 0:
+                    raise
+                print(
+                    json.dumps({"schema": "astra-cli-error-v1", "error": "invalid-arguments"})
+                )
+                return 2
+    else:
+        args = parser().parse_args(requested)
     store = Store(state_root(args.state_dir))
     try:
         if args.command is None:
@@ -540,6 +570,11 @@ def main(argv: list[str] | None = None) -> int:
             from .project import discover_project
 
             return run_tui(store, discover_project(Path.cwd()))
+        from .workspace_cli import dispatch as dispatch_workspace
+        from .workspace_cli import handles as handles_workspace
+
+        if handles_workspace(args):
+            return dispatch_workspace(args, store)
         from .review_cli import COMMANDS as REVIEW_COMMANDS
         from .review_cli import dispatch as dispatch_review
 

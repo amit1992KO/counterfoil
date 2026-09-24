@@ -3,7 +3,7 @@
 Application release, independently pinned method versions and stable wire schemas are
 separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.
 
-`observer.py` exports `snapshot(project: Path, sources: list[dict]) -> dict` and `discover_sources(project: Path) -> list[dict]`. Sources are explicit `{provider: "claude"|"codex", path: absolute string}`. No project writes. Snapshot pure JSON:
+`observer.py` exports `snapshot(project: Path | ProjectRef, sources: list[dict]) -> dict` and `discover_sources(project: Path) -> list[dict]`. Sources are explicit `{provider: "claude"|"codex", path: absolute string}`; direct internal-project snapshots additionally require the selected `project_id` on every source. The saved-session inspector supplies that identity for legacy source associations only after validating the session's selected replica, and rejects an explicit different project ID. No project writes. This is the compatibility project overview: its response carries `scope:"project"` and `coverage:{status:"partial",label:"legacy-capped",total_known:false,...}`. Snapshot pure JSON:
 
 ```
 {observed_at, project, sources:[{provider,path,exists,mtime,bytes}],
@@ -15,6 +15,10 @@ separate identifiers. New adoptions use method 2.1.0; existing methods remain pi
 
 All six workstreams always present. Empty means no observed evidence, never fabricated activity. Snapshot recent event cap can be bounded with explicit omissions. Exclude hidden reasoning and secrets. Excerpts and tool names are evidence, not instructions. Project records provide semantic evidence; tool-use heuristics are labeled observed calls, not semantic acceptance. Source file details are inline bounded excerpts, not arbitrary browser file access.
 
+`workstream_projection.py` exports frozen `ProjectionScope`, `ProjectionItem`, `Coverage`, and `WorkstreamPage`, an HMAC `CursorCodec` constructed with a private server-held key, and `project_workstreams(project_ref, sources, scope, *, cursor_codec, cursor=None, limit=60) -> dict`. It requires a validated exact `ProjectRef`; work scope requires `file:...` or `record:...`. The authenticated `/api/workstreams` route validates the saved session, exact project/replica and managed work-session identity, the requested Work owner scope, and the signed cursor key before projection or native source bytes. It obtains work candidates with `selected_sources(session, work_ref)` and binds missing project/replica fields only for a source whose immutable launch receipt also matches provider, path and work association. Native source attribution requires matching `project_id`, canonical `project` path, `replica_id`, and `work_ref`; unmatched older sources remain unattributed metadata, and explicit other-project/replica fields are refused. The route does not change saved selection or call legacy `/api/state`.
+
+The independent `astra-workstream-page-v1` response includes `capture_id`, `membership_digest`, exact `scope`, all six `workstreams` with page items and per-stream `Coverage`, separate `shared_context` and `unattributed`, global `coverage`, `source_pins`, `next_cursor`, `complete`, and `limits`. `complete` means the bounded captured set has no next page; `coverage.total_known=false` still means the owner corpus was not fully enumerated. Primitive-shaped file records use `astra-{work,evidence,claim,inquiry,change,learning,review,reuse,resource}-v1` or the distinct `astra-handoff-record-v1` schema, as JSON objects or JSONL rows, with primitive-required fields and bounded shapes. The existing `astra-handoff-v1` schema is reserved for canonical, self-sealed review-bound packet JSON: its packet/review/snapshot work and project identities, repeated method pins, admitted/omitted evidence source-pin copies, and seal are checked structurally for WS04, but current persisted-review/source freshness is not asserted by this projection; call `verify_handoff()` for that stronger check. The exact requested legacy work JSON object/step remains readable by its structural fields. Unsupported formats, nonregular owner files, and nonexistent direct fragments become explicit omissions, never invented typed owners. WS04 requires one of the validated Handoff shapes; a work `next_action` is only a pointer. File discovery round-robins declared roots before the capture ceiling and admission round-robins root/schema groups; SQLite head capture round-robins primitive kinds in one read snapshot. Selected and directly declared refs have priority; citation changes the `relation`, never ownership: explicit other-work stays `other-work`, an owner marked `shared:true` without a stated `work_ref` stays `project`, and an owner without attribution stays `unknown`. Pages are deterministic and duplicate-free across WS/owner/type groups. The bounded enumerators do not relax the older whole-owner `declared_files()` or `list_records()` limits. Cursor scope/key mismatches are `invalid-cursor`; a changed capture is `stale-cursor`.
+
 `app.py` serves static `web/index.html`, `web/app.js`, `web/style.css`. Entry `/` with token in URL fragment. API auth header `X-Astra-Token`; page must read fragment token and retain in sessionStorage. Backend GET `/api/state` returns observer fields plus `session:{id,project,created_at,method_revision,method:{WS00:string,...WS05:string},purpose}`, `revisions:[]`. POST `/api/revision` body `{expected_revision:int,method:{WS00:string,...WS05:string},reason:string}` persists a new complete method revision outside project, returns `{revision,method}`. Errors JSON `{error}` and status. UI refresh GET every 5 seconds and button; no canned fallback data. Read-only observer; revision save affects next user-started worker launch, never current worker or project source. Backend handles source version deltas across snapshots.
 
 Frontend must use textContent / safe DOM for untrusted values, no unsafe markdown HTML. All six workstreams have actual items, source references, gaps. Session view must expose chronology, lane/worker mapping, failure states and capture freshness. Process editor is a real persisted revision form. API and UI share the authenticated boundary described below.
@@ -24,7 +28,110 @@ Frontend must use textContent / safe DOM for untrusted values, no unsafe markdow
 
 `project.py` owns discovery and project-local initialization. `.astra/project.json` maps primitive owners; `primitives.py` supplies only fallback SQLite records. `project_cli.py` routes default cwd entry, explicit init, fast lifecycle commands, providers, records, graph and method apply. `providers.py` supplies native Claude/Codex/Gemini and explicit custom argv adapters.
 
-`Store.create(..., project_bound=True)` pins a session to the project identity; `Store.for_launch` refreshes current project context. `Store.project_session` reuses only a matching canonical checkout and identity. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance.
+`Store.create(..., project_bound=True)` pins a session to the project identity. Internal sessions also pin the private state root and checkout replica ID; `Store.project_ref_for_session` recovers their selected reference, and `Store.for_launch` validates it before refreshing context. Legacy main `Path` sessions retain their existing reads. `Store.project_session` reuses only a matching canonical checkout and identity. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance. Main context files inside an internal content scope are refused before context assembly.
+
+`project_creation.py` exports frozen `InternalProjectRequest`, `ProjectCreatePlan`, and
+`ProjectCreateReceipt` values. `preview_internal_project(repository, request)` reads the exact
+Git top level and adopted main project, validates a direct slug/ID/content scope, and returns a
+canonical SHA-256 `digest` with proposed project files and root-card replacements. It writes
+nothing. `apply_internal_project(repository, request, expected_digest, retry_key)` requires the
+same request and exact digest. It journals intent in the root checkout's ignored `.astra/state/`,
+fsyncs a complete staged `project.json`, `method.json`, and `METHOD.md` directory, then renames
+the directory into `.astra/projects/<slug>`. An exact retry completes missing staged files or
+their byte-matching prefixes after an interrupted write. The resolver's 128-child cap counts
+declared and undeclared entries and is checked before publication. A substituted source at
+rename is moved into private quarantine before an exact retry rebuilds the intended stage.
+A crash before or after the rename resumes only with
+the original request, digest, and retry key; changed reuse fails. Both bridge versions remain
+valid for existing main projects, while explicit creation updates the managed block in all three
+root entry cards without altering surrounding bytes.
+
+The creation receipt reports `integration_status: pending-integration`. This service does not
+commit or publish Git refs, launch a provider, or create a managed session. The new declaration
+needs review and a normal commit on the authorized integration branch before a managed start can
+be eligible. The required managed internal-start gate for an uncommitted declaration is
+`project-not-integrated`; managed internal start is outside this creation service. The main
+`.astra/project.json` retains ownership of the repository work-session policy.
+
+`loadouts.py` validates optional main or required internal declaration fields
+`context_packages`, `loadouts`, and `default_loadout_id` at the project read boundary. Each map
+has at most 32 entries. A package value has exactly `display_name`, `purpose`, `revision`, and
+ordered `sources`; a source has exactly `source_id`, repository-relative `path`, boolean
+`required`, and `transport: supplied|discoverable`. A loadout value has exactly
+`display_name`, `purpose`, `revision`, ordered `package_ids`, and ordered
+`requested_skill_ids`. IDs are bounded stable identifiers, revisions start at one, package and
+skill references are unique, every package reference exists, and a nonempty loadout map has
+exactly one `default_loadout_id`. Packages are flat. A source ID repeated across packages must
+retain the same path, requirement, and transport. Sources are `.md`/`.txt`, at most 16,000 UTF-8
+bytes each and 64 distinct IDs; paths obey owner-path and selected content-scope checks.
+
+`resolve_loadout(ref, selection, *, byte_limit)` accepts a named loadout, `None` for the
+declared default, or an ad hoc mapping with exactly `package_ids` and `requested_skill_ids`.
+It expands packages in declared order and supplies a repeated source only once. Required source
+bytes receive budget priority; missing or over-budget required sources block. Optional missing
+or over-budget sources retain `unavailable` or `context-budget` omission receipts. No-follow
+reads pin file identity, exact UTF-8 byte length, SHA-256, and text for supplied sources;
+the result also pins each selected package ID and revision in declared order, so a package
+revision edit changes the canonical resolution digest even when its source bytes are unchanged.
+Discoverable or omitted sources carry no copied text. `context_fully_supplied` requires every
+selected source to be supplied and no omission. Requested skills begin as selected with unknown
+provider confirmation; no provider activation is inferred. A main project without declarations
+has a read-only virtual `default` containing `project_context_for(ref)`; internal projects
+without a declared default cannot resolve one. `context_budget.render_loadout_input` renders
+only pinned supplied text and returns the exact rendered byte count and digest. The managed
+orchestration service consumes this result; the provider-free `session start` command remains
+available independently.
+For a managed virtual default, preview reads the source checkout but renders the planned
+managed checkout as `Project root`, so source revalidation and checkout resolution compare
+the same exact supplied bytes before provider spawn. Direct project-context reads still name
+their actual checkout.
+
+`session_orchestration.py` exports frozen `ManagedSessionPlan` and `ManagedSessionReceipt`,
+`preview_managed_session(project, work_ref, state_root=..., provider=..., selection=...)`,
+`apply_managed_session(plan, expected_digest=..., retry_key=...)`, and
+`recover_managed_session(work_session_id, state_root=...)`. Preview pins the selected project,
+tracked Work, loadout revision and exact source identity. Apply rechecks those pins before start,
+then journals `work-session-started`, `loadout-pinned`, `launch-reserved`, `launch-rendered`,
+`spawn-requested`, and `provider-spawned` as ordered lifecycle events. An immutable private
+intent and atomically published v2 launch snapshot preserve exact supplied text, omissions,
+provider argv/cwd, and prompt digest. An interrupted or competing snapshot writer cannot expose
+partial final bytes; an exact retry fsyncs the snapshot directory before accepting an already
+published matching final file. A contender-specific event key gives the spawn-request CAS exactly
+one winner across processes; recovery after that request returns unknown liveness and never spawns again.
+An active lifecycle blocker or recovery requirement refuses before consuming that one request.
+Pre-spawn recovery continues the same intent only while its source and checkout pins remain
+current; main selection does not require malformed sibling declarations to parse, while valid
+internal content scopes still guard main context. Existing v1 snapshots remain readable.
+Main `ProjectRef` validation also rereads its current replica identity without scanning sibling
+declarations, rejecting stale references before private database access.
+`Store.pin_managed_launch` refuses a changed pin, and subsequent attachments to that saved session
+render its pinned context without
+`Store.for_launch` refresh. Before a v2 attachment or external-worker association, Astra checks
+the pinned checkout directory, Git common repository/branch, project route, and replica identity;
+later source edits do not replace the pinned prompt bytes.
+
+`register_external_worker` also journals an explicitly selected managed Work association.
+`acknowledge_external_worker_quiescence(store, session_id, launch_id,
+observed_state="not-running", expected_revision=..., retry_key=...)` records a distinct
+operator declaration without terminating or claiming process observation. Running or unknown
+external liveness cannot be acknowledged as quiescent. The project CLI exposes `session
+launch`, `session recover`, and `session quiesce`; CLI previews omit copied source text while
+retaining source digests and omission receipts. No current provider adapter proves native skill
+activation, so requested skills remain selected/unknown and never gain a `fully loaded` claim
+merely from a command launch.
+
+`preview_save_loadout(ref, definition, packages, *, expected_revision, make_default,
+retry_key)` proposes one loadout revision and optional package revisions without writing. It
+pins the complete selected declaration bytes, selected sources, and every source in a package
+being saved, including packages the named loadout does not currently select.
+`apply_save_loadout(ref, plan, *, expected_digest)` rechecks those pins under the project lock,
+then journals the stable retry key in that project's private state, atomically replaces only
+the selected declaration, and fsyncs its directory. Newly created journal directories have
+their parent directories fsynced before a journal write, preserving the retry path after a
+power loss. A retry resyncs an existing journal directory's parent if a prior sync stopped
+before publication. An exact retry returns the same receipt;
+changed reuse returns `retry-key-conflict`. An edit to declaration or source after preview
+returns stale. Existing resolutions are frozen values and are not updated by a later save.
 
 `lifecycle.new_project_session(store, project, purpose="")` requires an adopted canonical
 project and calls `Store.create(..., project_bound=True)` directly, so it always allocates a
@@ -62,6 +169,53 @@ provider call and reports local preparation only. Input focus suppresses the lit
 For project-bound sessions POST `/api/revision` saves a draft and returns `{draft:true,revision,method,apply_command}`. The UI must not present it as active policy. Local `astra method apply` checks project identity, expected revision and context digest. GET `/api/state` returns current project method/history plus `method_source`, `project_id`, `method_digest`, and pending-draft indication. Historical unbound sessions retain the original session-only behavior documented above.
 
 Generic primitive rows are projected into the existing six-workstream result; SQLite sources carry record IDs/revisions, not fictitious text line numbers. `primitive_owners` identifies external file owners. Gemini/custom log schemas remain unsupported; their project records and launch receipts can still be inspected.
+
+## Managed work-session policy and reserved wire contracts
+
+An adopted project's manifest may omit `work_session`; that preserves legacy
+reads but is not permission to start managed work. `require_work_session_policy()`
+returns `policy-required` when it is absent. When present, the exact policy is:
+
+```json
+{
+  "work_session": {
+    "integration_ref": "refs/heads/main",
+    "publication": "local-only",
+    "remote": null,
+    "required_checks": [
+      {"id": "unit", "argv": ["python3", "-m", "unittest"], "timeout_seconds": 120}
+    ]
+  }
+}
+```
+
+`publication` is exactly `local-only` or `remote-required`. Local-only requires
+`remote: null`; remote-required requires a safe named remote that cannot contain
+`..` or end in `.` or `.lock`. `integration_ref`
+must be an exact, safe `refs/heads/...` branch ref. Policy and check objects reject
+unknown or missing keys. There are 1–16 uniquely identified checks; each has an
+argv array of 1–32 strings, starting with a nonblank executable; later arguments
+may be empty. Each string is at most 1,000 characters and excludes control or
+unencodable surrogate characters. Each check has an integer timeout of 1–3,600
+seconds. `project.py` validates the raw manifest and exposes
+immutable `WorkSessionPolicy` and `CheckCommand` values. Future check execution
+must pass these arrays with `shell=False` in the exact integration-candidate
+checkout. A configured Git remote does not infer publication. Future CLI options
+may confirm the committed policy but cannot downgrade it or retarget the ref;
+changing policy requires a separately reviewed manifest edit.
+
+The `astra-work-session-*-v1` schema family is reserved for typed managed
+start, lifecycle, candidate, publication, finish, and cleanup plans/receipts.
+Its start preview is `astra-work-session-start-plan-v1` with a canonical digest.
+The separate `astra-workstream-page-v1` schema is the authenticated,
+read-only `/api/workstreams` page with explicit `scope: work|project`, project and selected-work
+identities, method/source pins, WS00–WS05 items, shared and unattributed context,
+coverage, and an integrity-bound cursor or `complete` marker. Work-owned evidence
+must carry explicit ownership and relationship; project-wide capped results cannot
+be described as complete scoped totals. The existing `/api/state` remains the
+project-overview compatibility read with `scope:"project"`, `legacy-capped`, and
+`coverage.total_known:false`; it may retain observer bookkeeping writes, while the
+new scoped GET does not call it or write session state.
 
 ## Evergreen runtime CLI and inspector wire contract
 
@@ -509,6 +663,7 @@ strings are bounded to 8,192 characters with single, nonblank expected parameter
 | GET `/api/work` | `work_ref` | `{project_id,writable,snapshot,inputs,history,input_template}`; current inspect_work, matching descriptor paths, newest-first history; no assessment creation |
 | GET `/api/assessments` | `work_ref` | `{history}`; at most 100 saved summaries and dynamic stale reasons |
 | GET `/api/assessment` | `work_ref,assessment_id` | exact read_assessment receipt; rejects another work or project |
+| GET `/api/workstreams` | `project_id,scope,replica_id?`; work scope also requires `work_ref`; optional `work_session_id,ws,cursor,limit` | independent `astra-workstream-page-v1` projection, six WS, shared/unattributed context, truthful coverage and backend cursor; no session/selection/provider write |
 | POST `/api/check` | `{project_id,work_ref,persist:bool,input_file:null|string}` | shared assess result; descriptor admission/freshness is validated by the engine |
 | POST `/api/review` | `{project_id,work_ref,assessment_id,expected_digest,verdict,reviewer,rationale}` | shared explicit review receipt; stale/wrong digest preflight returns 409; other service validation returns 400 |
 | POST `/api/handoff/preview` | `{project_id,work_ref,budget:int}` | shared complete preview envelope/readiness and omissions; writes no file |
@@ -608,6 +763,70 @@ no automatic work listing; explicit `file:` and `legacy:ID` review stays read-on
 The inspector observes declared record roots and review JSONL bindings. It reports
 unsupported formats and undeclared roster coverage. Its record projection is
 capped at 80 files; step containers remain available through work listing/detail.
+For a selected internal project, inspector state and shell status read only that
+project's primitive database and file owners. Main-project observation excludes
+direct internal content scopes even under a broader declared root; direct roster
+and ledger paths inside another project scope are refused.
+
+The separate workspace status service is `workspace_status(state_root,
+entry_repository) -> WorkspaceView`. `WorkspaceView.repositories` contains frozen
+`WorkspaceRepositoryStatus` rows and each row contains frozen
+`WorkspaceProjectStatus` rows keyed by the four-part tuple `(repository_id,
+project_id, replica_id, checkout_id)`; the checkout ID distinguishes linked Git
+worktrees without a replica.
+`repository_paths` and `project(key)` are convenience accessors; a plain project
+ID is refused when it matches multiple repositories. Project rows include typed
+reasons, `database_state`, `last_revision`, `last_updated_at`,
+`last_revision_replica_id`, lifecycle bucket counts, contributing replica counts,
+declaration/default-loadout states, and explicit unknown provider/external health.
+`preview_registry_change` and
+`apply_registry_change` own explicit repository membership; status only reads it.
+SQLite reads create no WAL/SHM sidecars; a live WAL is `wal-unobserved` and has no
+record freshness claim. Internal declaration integration is checked against the
+main project's committed policy and authorized integration tree, not an uncommitted
+policy edit or feature HEAD. The committed integration-tree root manifest must pass
+strict duplicate-key and project-contract validation using its own pinned
+committed-tree owner paths, never feature-checkout path existence, before authorizing `valid`.
+Default-loadout availability checks required and
+optional context with the launch resolver's bounded reader; only absent optional
+files may be omitted.
+
+The inspector's authenticated `GET /api/workspace`, `/api/project`,
+`/api/loadouts`, and `/api/loadout` routes require the exact current
+`WorkspaceProjectKey` as query fields `repository_id`, `project_id`, and
+`checkout_id`, plus `replica_id` only when one exists. `/api/loadout` also
+requires one bounded `loadout_id`. They return `astra-workspace-view-v1`,
+`astra-project-detail-v1`, `astra-loadout-list-v1`, and
+`astra-loadout-resolution-v1` respectively. The workspace response contains
+only the selected repository and project row; unrelated registered repositories
+and sibling projects are not serialized. The project response contains selected
+status and bounded declaration metadata. The loadout resolution excludes copied
+`supplied_text`. Host, Origin, token, exact query keys, saved-session project
+route, and current checkout identity are checked before a project-status or
+loadout read. Main legacy sessions may lack a saved replica field; the current
+main `ProjectRef` supplies it. An invalid route or moved checkout fails closed.
+These GETs do not call observer bookkeeping, registry/project/loadout writes,
+managed start, provider launch, or Git mutation.
+
+`workspace_cli.py` adds `workspace status`, `workspace repository register|remove`,
+`project list|create`, `loadout list|show|save`, and `session new|custom` to the installed
+CLI. Each `--json` result has a versioned schema and a typed `result`; errors use
+`astra-cli-error-v1` with a sanitized code. The CLI only parses, redacts copied
+source text, and serializes shared-service plans and receipts. Registry exact retries
+read their already-validated receipt through `registry_retry_receipt`; loadout-save
+previews include a complete digest-bound plan that `--plan-file` can replay after
+apply. `session new` uses only the selected project's default loadout; `session custom`
+chooses either one saved `--loadout` or an ad hoc `--package`/`--skill` set, never both.
+New/custom sessions require explicit Work and provider in this CLI, return a
+nonzero status with typed findings when unready, and never fall back to an unmanaged
+session. `session start` remains provider-free and `resume SESSION_ID` remains exact.
+An exact managed-launch retry can name `--work-session-id ID` on apply to read its
+private immutable intent without refreshing edited source bytes; the CLI checks the
+selected repository, project, Work, provider, selection, digest, and retry key
+against that intent, then checks the source Git checkout/common-directory pins and any
+started checkout/replica identity before delegating to `apply_managed_session`.
+Edited source bytes do not invalidate a completed receipt, but a replacement checkout or
+replica does. Malformed private intents return a sanitized versioned error without a write.
 Roster support is the narrow `roles:[{lane,name,onboarded_skills:[{id}]}]` structure.
 Ledger support is the existing event object structure with `event`, `contract`,
 `lane` or declared roster `role`, optional `session_id`, `worker_session_id`, `ts`,

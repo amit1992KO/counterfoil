@@ -17,7 +17,14 @@ from unittest.mock import patch
 
 from astra_session import setup
 from astra_session.context_budget import measure_launch_context
-from astra_session.project import initialize, load_project, project_context
+from astra_session.project import (
+    BRIDGE,
+    LEGACY_BRIDGE,
+    initialize,
+    load_project,
+    project_context,
+    validate_bridges,
+)
 from astra_session.setup import (
     SETUP_END,
     SETUP_START,
@@ -343,6 +350,26 @@ class SetupApplyTests(SetupTestCase):
         self.assertNotIn(b"\n", path.read_bytes().replace(b"\r\n", b""))
         self.assertEqual(load_project(self.project)["project_id"], self.manifest["project_id"])
         self.assertFalse((self.project / ".astra/state/.setup-apply.json").exists())
+
+    def test_setup_preserves_all_root_card_surroundings_with_either_bridge(self) -> None:
+        for routed in (False, True):
+            with self.subTest(routed=routed):
+                for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+                    path = self.project / name
+                    original = path.read_text()
+                    original = original.replace(BRIDGE, LEGACY_BRIDGE)
+                    if routed:
+                        original = original.replace(LEGACY_BRIDGE, BRIDGE)
+                    path.write_text(f"PREFIX {name}\n" + original + f"SUFFIX {name}\n")
+                validate_bridges(self.project.resolve())
+                plan = preview_setup(self.project, self.proposal())
+                self.apply(plan)
+                for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+                    data = (self.project / name).read_text()
+                    self.assertTrue(data.startswith(f"PREFIX {name}\n"))
+                    self.assertIn(f"SUFFIX {name}\n", data)
+                    self.assertEqual(data.count("<!-- ASTRA PROJECT START -->"), 1)
+                validate_bridges(self.project.resolve())
 
     def test_every_changed_pin_refuses_before_target_writes(self) -> None:
         for name in (

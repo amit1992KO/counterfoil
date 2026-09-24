@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -47,6 +48,86 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(created["project"], str(self.project))
         self.assertEqual(created["method_source"], "project")
         self.assertEqual(len(Store(self.state).sessions()), 2)
+
+    def test_session_start_cli_prints_retry_key_and_requires_exact_apply_digest(self) -> None:
+        project = self.root / "managed"
+        project.mkdir()
+
+        def git(*argv: str) -> None:
+            subprocess.run(["git", *argv], cwd=project, check=True, capture_output=True)
+
+        git("init", "-b", "main")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        (project / "work").mkdir()
+        (project / "work/item.json").write_text('{"title":"CLI work"}\n')
+        owners = self.root / "owners.json"
+        owners.write_text(
+            json.dumps(
+                {
+                    "schema": "astra-owners-v1",
+                    "bindings": {"work": {"kind": "files", "path": "work"}},
+                }
+            )
+        )
+        initialize(project, owners=owners)
+        manifest_path = project / ".astra/project.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["work_session"] = {
+            "integration_ref": "refs/heads/main",
+            "publication": "local-only",
+            "remote": None,
+            "required_checks": [
+                {"id": "check", "argv": ["git", "status"], "timeout_seconds": 10}
+            ],
+        }
+        manifest_path.write_text(json.dumps(manifest) + "\n")
+        git("add", ".")
+        git("commit", "-m", "base")
+
+        code, output, errors = self.invoke(
+            "session", "start", str(project), "--work", "file:work/item.json", "--json"
+        )
+        self.assertEqual(code, 0, errors)
+        plan = json.loads(output)
+        self.assertTrue(plan["ready"])
+        self.assertTrue(plan["retry_key"])
+        self.assertFalse(self.state.exists())
+
+        code, output, errors = self.invoke(
+            "session",
+            "start",
+            str(project),
+            "--work",
+            "file:work/item.json",
+            "--apply",
+            "--expected-digest",
+            "0" * 64,
+            "--retry-key",
+            plan["retry_key"],
+            "--json",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("digest", errors)
+
+        code, output, errors = self.invoke(
+            "session",
+            "start",
+            str(project),
+            "--work",
+            "file:work/item.json",
+            "--apply",
+            "--expected-digest",
+            plan["digest"],
+            "--retry-key",
+            plan["retry_key"],
+            "--json",
+        )
+        self.assertEqual(code, 0, errors)
+        receipt = json.loads(output)
+        self.assertEqual(receipt["work_session_id"], plan["work_session_id"])
+        self.assertEqual(receipt["plan_digest"], plan["digest"])
 
     def test_bootstrap_defaults_to_projects_under_home_and_adopts_the_result(self) -> None:
         home = self.root / "home"

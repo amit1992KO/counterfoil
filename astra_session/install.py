@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
+from .builtin_skill import load as load_builtin_skill
 
 MARKER = "# Astra session shell installer v1"
 RECEIPT_FORMAT = 2
@@ -123,6 +124,7 @@ def install(prefix: Path, *, allow_dirty: bool = False) -> Path:
                     "source_status": revision["status"],
                     "source_changed_paths": revision["changed_paths"],
                     "installed_from_dirty_tree": revision["status"] == "dirty",
+                    "builtin_skill": load_builtin_skill("astra-work-session").metadata(),
                 },
                 indent=2,
             )

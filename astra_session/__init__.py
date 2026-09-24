@@ -34,7 +34,7 @@ from .runtime_contracts import (
     snapshot_json_object,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "AttributedInputPin",

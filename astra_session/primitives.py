@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import stat
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -615,6 +616,149 @@ class PrimitiveStore:
                 )
                 for row in rows
             ]
+
+    def bounded_record_heads(
+        self, *, ceiling: int = 2048, priority_ids: tuple[str, ...] = ()
+    ) -> tuple[list[dict], bool]:
+        """Read a bounded, revision-pinned head set in one SQLite snapshot.
+
+        This is a projection reader. The legacy ``list_records`` whole-owner
+        safeguard remains unchanged for its existing callers.
+        """
+        if not 1 <= ceiling <= 4096:
+            raise ValueError("Invalid record enumeration ceiling")
+        if len(priority_ids) > 100 or any(
+            not isinstance(value, str) or IDENTIFIER.fullmatch(value) is None
+            for value in priority_ids
+        ):
+            raise ValueError("Invalid prioritized record IDs")
+        if not self.path.exists():
+            return [], False
+        with self._connect(readonly=True) as db:
+            db.execute("BEGIN")
+            self._identity(db)
+            query = (
+                "SELECT r.* FROM records r JOIN (SELECT id, MAX(revision) revision "
+                "FROM records GROUP BY id) h ON r.id=h.id AND r.revision=h.revision "
+            )
+            prioritized = []
+            for record_id in dict.fromkeys(priority_ids):
+                row = db.execute(query + "WHERE r.id=?", (record_id,)).fetchone()
+                if row is not None:
+                    prioritized.append(row)
+            overflow = False
+            seen = {row["id"] for row in prioritized}
+            result = []
+            total_bytes = 0
+
+            def add(row: sqlite3.Row) -> bool:
+                nonlocal total_bytes
+                size = len(row["body"].encode()) + len(row["links"].encode())
+                if total_bytes + size > 16_000_000:
+                    return False
+                total_bytes += size
+                if size > 256_000:
+                    result.append(
+                        {
+                            "id": row["id"],
+                            "revision": row["revision"],
+                            "kind": row["kind"],
+                            "body": None,
+                            "links": None,
+                            "created_at": row["created_at"],
+                            "sha256": None,
+                        }
+                    )
+                    return True
+                result.append(
+                    {
+                        "id": row["id"],
+                        "revision": row["revision"],
+                        "kind": row["kind"],
+                        "body": json.loads(row["body"]),
+                        "links": json.loads(row["links"]),
+                        "created_at": row["created_at"],
+                        "sha256": hashlib.sha256(
+                            (row["body"] + "\0" + row["links"]).encode()
+                        ).hexdigest(),
+                    }
+                )
+                return True
+
+            for row in prioritized:
+                if len(result) >= ceiling:
+                    overflow = True
+                    break
+                if not add(row):
+                    overflow = True
+                    break
+            if not overflow:
+                # A global ORDER BY/LIMIT can spend the whole capture budget on
+                # one primitive kind. Keep one lookahead head per kind and admit
+                # them round-robin inside this same SQLite snapshot.
+                active: deque[tuple[sqlite3.Row, sqlite3.Cursor]] = deque()
+
+                def next_unseen(cursor: sqlite3.Cursor) -> sqlite3.Row | None:
+                    row = cursor.fetchone()
+                    while row is not None and row["id"] in seen:
+                        row = cursor.fetchone()
+                    return row
+
+                for kind in sorted(FIELDS):
+                    cursor = db.execute(
+                        query + "WHERE r.kind=? ORDER BY r.id LIMIT ?",
+                        (kind, ceiling + len(seen) + 1),
+                    )
+                    row = next_unseen(cursor)
+                    if row is not None:
+                        active.append((row, cursor))
+                while active and len(result) < ceiling:
+                    row, cursor = active.popleft()
+                    seen.add(row["id"])
+                    if not add(row):
+                        overflow = True
+                        break
+                    following = next_unseen(cursor)
+                    if following is not None:
+                        active.append((following, cursor))
+                if active:
+                    overflow = True
+            return result, overflow
+
+    def record_head(self, record_id: str) -> dict | None:
+        """Read one exact head for a directly declared dependency beyond a page ceiling."""
+        if not isinstance(record_id, str) or IDENTIFIER.fullmatch(record_id) is None:
+            raise ValueError("Invalid record ID")
+        if not self.path.exists():
+            return None
+        with self._connect(readonly=True) as db:
+            db.execute("BEGIN")
+            self._identity(db)
+            row = db.execute(
+                "SELECT * FROM records WHERE id=? ORDER BY revision DESC LIMIT 1", (record_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            raw = (row["body"] + "\0" + row["links"]).encode()
+            if len(raw) > 256_000:
+                return {
+                    "id": row["id"],
+                    "revision": row["revision"],
+                    "kind": row["kind"],
+                    "body": None,
+                    "links": None,
+                    "created_at": row["created_at"],
+                    "sha256": None,
+                }
+            return {
+                "id": row["id"],
+                "revision": row["revision"],
+                "kind": row["kind"],
+                "body": json.loads(row["body"]),
+                "links": json.loads(row["links"]),
+                "created_at": row["created_at"],
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
 
     def graph(self) -> dict:
         records = self.list_records()

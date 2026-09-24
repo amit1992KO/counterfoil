@@ -8,11 +8,29 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import TypeAlias
 
 from .observer import HIDDEN_KEYS, SECRET_KEY, _safe_text, discover_sources
-from .owner_config import declared_files, observation_roots, owner_path, work_entries
+from .owner_config import (
+    declared_files,
+    load_owner_config_for,
+    observation_roots,
+    owner_path,
+    same_scope_directory,
+    scoped_owner_path,
+    work_entries,
+)
 from .primitives import IDENTIFIER
-from .project import MANIFEST, load_project, primitive_store, project_context, safe_path
+from .project import (
+    MANIFEST,
+    load_project,
+    primitive_store,
+    primitive_store_for,
+    project_context,
+    project_context_for,
+    safe_path,
+)
+from .project_scope import ProjectRef, _declared_project_refs, load_project_ref
 
 MAX_FILE_BYTES = 1_000_000
 MAX_TOTAL_BYTES = 8_000_000
@@ -21,6 +39,39 @@ MAX_ROWS = 500
 MAX_EVENTS = 1000
 TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt"}
 DENIED = re.compile(r"(?i)(?:^\.env|secret|credential|password|token|^id_rsa|^id_ed25519)")
+ProjectTarget: TypeAlias = Path | ProjectRef
+
+
+def project_root(target: ProjectTarget) -> Path:
+    if isinstance(target, ProjectRef):
+        load_project_ref(target)
+        return target.repository
+    return target.expanduser().resolve(strict=True)
+
+
+def owner_manifest(target: ProjectTarget) -> dict:
+    if isinstance(target, ProjectRef):
+        manifest = load_project_ref(target)
+        config = load_owner_config_for(target)
+        return {**manifest, "bindings": config["bindings"]}
+    return load_project(project_root(target))
+
+
+def owner_store(target: ProjectTarget):
+    if isinstance(target, ProjectRef):
+        return primitive_store_for(target)
+    return primitive_store(project_root(target))
+
+
+def _internal_scopes(project: Path) -> tuple[str, ...]:
+    if not (project / ".git").exists():
+        return ()
+    return tuple(
+        scope
+        for ref in _declared_project_refs(project)
+        if ref.kind == "internal"
+        for scope in ref.content_scope
+    )
 
 
 def encoded(value: object) -> bytes:
@@ -81,8 +132,45 @@ def public(value: object, depth: int = 0) -> object:
     return value
 
 
-def admitted_path(project: Path, relative: str) -> Path:
-    path = owner_path(project, relative)
+def admitted_path(target: ProjectTarget, relative: str) -> Path:
+    if isinstance(target, ProjectRef):
+        path = scoped_owner_path(target, relative)
+        if target.kind == "main" and any(
+            same_scope_directory(target.repository, relative, scope)
+            for scope in _internal_scopes(target.repository)
+        ):
+            raise ValueError("File belongs to an internal project content scope")
+    else:
+        project = project_root(target)
+        path = owner_path(project, relative)
+        if any(
+            same_scope_directory(project, relative, scope)
+            for scope in _internal_scopes(project)
+        ):
+            raise ValueError("File belongs to an internal project content scope")
+    if path.suffix not in TEXT_SUFFIXES:
+        raise ValueError("Only admitted text/JSON evidence paths are supported")
+    return path
+
+
+def capture_admitted_path(
+    ref: ProjectRef, relative: str, *, excluded_scopes: tuple[str, ...]
+) -> Path:
+    """Resolve another file in a validated project capture without rediscovery.
+
+    The caller validates ``ProjectRef`` once and passes its already enumerated
+    internal-project exclusions. This retains the same file admission rules as
+    ``admitted_path`` while avoiding a Git repository probe for every file head.
+    """
+    path = owner_path(ref.repository, relative)
+    if ref.kind == "internal" and not any(
+        same_scope_directory(ref.repository, relative, scope) for scope in ref.content_scope
+    ):
+        raise ValueError("File is outside selected project content scope")
+    if ref.kind == "main" and any(
+        same_scope_directory(ref.repository, relative, scope) for scope in excluded_scopes
+    ):
+        raise ValueError("File belongs to an internal project content scope")
     if path.suffix not in TEXT_SUFFIXES:
         raise ValueError("Only admitted text/JSON evidence paths are supported")
     return path
@@ -99,7 +187,10 @@ def read_bytes(path: Path, limit: int = MAX_FILE_BYTES) -> bytes:
     return data
 
 
-def identity(project: Path) -> dict:
+def identity(project: ProjectTarget) -> dict:
+    if isinstance(project, ProjectRef):
+        return {**project_context_for(project), "adopted": True}
+    project = project_root(project)
     if safe_path(project, MANIFEST).exists():
         return {**project_context(project), "adopted": True}
     # Read-only identity is local to this canonical checkout; it is not adoption.
@@ -163,26 +254,50 @@ def _summary(ref: str, body: dict, owner: str) -> dict:
     }
 
 
-def _owner_files(project: Path) -> list[str]:
+def _owner_files(project: ProjectTarget) -> list[str]:
+    if isinstance(project, ProjectRef):
+        manifest = owner_manifest(project)
+        roots = observation_roots(manifest)
+        for relative in roots:
+            scoped_owner_path(project, relative)
+        return declared_files(
+            project.repository,
+            roots,
+            excluded=_internal_scopes(project.repository) if project.kind == "main" else (),
+        )
     if not safe_path(project, MANIFEST).exists():
         return []
     manifest = load_project(project)
-    return declared_files(project, observation_roots(manifest))
+    return declared_files(
+        project, observation_roots(manifest), excluded=_internal_scopes(project)
+    )
 
 
-def list_work(project: Path) -> list[dict]:
+def list_work(project: ProjectTarget) -> list[dict]:
     """Compatibility rows-only view; work_listing also reports omitted coverage."""
     return work_listing(project)["works"]
 
 
-def work_listing(project: Path) -> dict:
+def work_listing(project: ProjectTarget) -> dict:
     """Keep supported owners available while exposing each unsupported candidate."""
-    project = project.expanduser().resolve(strict=True)
+    target = project
+    project = project_root(target)
     result, omitted = [], []
+    excluded_scopes = (
+        _internal_scopes(project)
+        if not isinstance(target, ProjectRef) or target.kind == "main"
+        else ()
+    )
     if safe_path(project, MANIFEST).exists():
-        manifest = load_project(project)
+        manifest = owner_manifest(target)
         for relative in dict.fromkeys(observation_roots(manifest)):
-            path = owner_path(project, relative)
+            if any(same_scope_directory(project, relative, scope) for scope in excluded_scopes):
+                continue
+            path = (
+                scoped_owner_path(target, relative)
+                if isinstance(target, ProjectRef)
+                else owner_path(project, relative)
+            )
             if path.is_file() and path.suffix != ".json" and relative != ".astra/work.db":
                 omitted.append(
                     {
@@ -192,13 +307,25 @@ def work_listing(project: Path) -> dict:
                     }
                 )
         if manifest["bindings"]["work"]["kind"] == "sqlite":
-            result.extend(
-                _summary("record:" + r["id"], r["body"], "fallback work record")
-                for r in primitive_store(project).list_records("work")
-            )
-    for relative in _owner_files(project):
+            store = owner_store(target)
+            if store.path.exists() or not (
+                isinstance(target, ProjectRef) and target.kind == "internal"
+            ):
+                result.extend(
+                    _summary("record:" + r["id"], r["body"], "fallback work record")
+                    for r in store.list_records("work")
+                )
+            else:
+                omitted.append(
+                    {
+                        "path": manifest["bindings"]["work"]["path"],
+                        "status": "unsupported-or-unavailable",
+                        "reason": "Selected private work database is absent",
+                    }
+                )
+    for relative in _owner_files(target):
         try:
-            body = json.loads(read_bytes(admitted_path(project, relative)))
+            body = json.loads(read_bytes(admitted_path(target, relative)))
             entries = work_entries(body)
         except (OSError, ValueError, RecursionError) as exc:
             omitted.append(
@@ -238,8 +365,9 @@ def work_listing(project: Path) -> dict:
 class Capture:
     """One bounded immutable projection, with pins for every byte/record consumed."""
 
-    def __init__(self, project: Path) -> None:
-        self.project = project
+    def __init__(self, project: ProjectTarget) -> None:
+        self.target = project
+        self.project = project_root(project)
         self.pins: list[dict] = []
         self.evidence: list[dict] = []
         self.total = 0
@@ -247,7 +375,11 @@ class Capture:
         self.declared_hash_mismatches: list[dict] = []
 
     def file(self, relative: str, *, role: str = "evidence", mandatory: bool = True) -> bytes:
-        path = admitted_path(self.project, relative)
+        path = (
+            _assessment_input_path(self.target, relative)
+            if role == "assessment input"
+            else admitted_path(self.target, relative)
+        )
         data = read_bytes(path)
         pin = {
             "kind": "file",
@@ -565,7 +697,7 @@ def _trace_assertions(
         }
         if run in runs:
             relative = f".astra/runs/{run}/verification.json"
-            path = admitted_path(capture.project, relative)
+            path = admitted_path(capture.target, relative)
             if path.exists():
                 document = json.loads(capture.file(relative, role="dated trace receipt"))
                 if not isinstance(document, dict):
@@ -712,18 +844,34 @@ def _evidence_graph(graph: dict, evidence: list[dict], owners: list[tuple[str, d
     }
 
 
-def _input_path(project: Path, input_file: str | Path) -> str:
+def _input_directory(project: ProjectTarget) -> str:
+    if isinstance(project, ProjectRef) and project.kind == "internal":
+        return f".astra/projects/{project.slug}/review-inputs"
+    return ".astra/review-inputs"
+
+
+def _assessment_input_path(project: ProjectTarget, relative: str) -> Path:
+    if not relative.startswith(_input_directory(project) + "/"):
+        raise ValueError("Assessment input belongs to another project")
+    path = owner_path(project_root(project), relative)
+    if path.suffix != ".json":
+        raise ValueError("Assessment input must be JSON")
+    return path
+
+
+def _input_path(project: ProjectTarget, input_file: str | Path) -> str:
     relative = str(input_file)
     parts = Path(relative).parts
+    expected = Path(_input_directory(project)).parts
     if (
-        len(parts) != 3
-        or parts[:2] != (".astra", "review-inputs")
+        len(parts) != len(expected) + 1
+        or parts[: len(expected)] != expected
         or not relative.endswith(".json")
     ):
         raise ValueError(
-            "Assessment input must be a project-relative .astra/review-inputs/*.json file"
+            "Assessment input must be in the selected project's review-inputs directory"
         )
-    admitted_path(project, relative)
+    _assessment_input_path(project, relative)
     return relative
 
 
@@ -742,7 +890,7 @@ def _validate_input(descriptor: object, project_id: str, work_ref: str) -> None:
 
 
 def assessment_input_template(
-    project: Path,
+    project: ProjectTarget,
     work_ref: str,
     *,
     sources: list[dict] | None = None,
@@ -769,19 +917,20 @@ def assessment_input_template(
     return json.loads(raw)
 
 
-def list_assessment_inputs(project: Path, work_ref: str) -> list[dict]:
+def list_assessment_inputs(project: ProjectTarget, work_ref: str) -> list[dict]:
     """List matching descriptors without applying them; never create a directory."""
-    project = project.expanduser().resolve(strict=True)
-    context = identity(project)
-    directory = safe_path(project, ".astra/review-inputs")
+    target = project
+    project = project_root(target)
+    context = identity(target)
+    directory = safe_path(project, _input_directory(target))
     if not directory.exists():
         return []
     result = []
     for index, path in enumerate(sorted(directory.glob("*.json"))):
         if index >= 100:
             raise ValueError("Assessment input listing exceeds 100 descriptors")
-        relative = _input_path(project, path.relative_to(project))
-        descriptor = json.loads(read_bytes(admitted_path(project, relative)))
+        relative = _input_path(target, path.relative_to(project))
+        descriptor = json.loads(read_bytes(_assessment_input_path(target, relative)))
         if not isinstance(descriptor, dict):
             raise ValueError("Assessment input must be an object")
         if (
@@ -821,17 +970,18 @@ def _definition_files(capture: Capture, checks: dict) -> None:
 
 
 def inspect_work(
-    project: Path,
+    project: ProjectTarget,
     work_ref: str,
     *,
     sources: list[dict] | None = None,
     input_file: str | Path | None = None,
 ) -> dict:
-    project = project.expanduser().resolve(strict=True)
+    target = project
+    project = project_root(target)
     if not isinstance(work_ref, str) or len(work_ref) > 700 or ":" not in work_ref:
         raise ValueError("A bounded explicit work reference is required")
-    context = identity(project)
-    capture = Capture(project)
+    context = identity(target)
+    capture = Capture(target)
     kind, ref = work_ref.split(":", 1)
     related, traces = [], []
     if kind == "file":
@@ -848,10 +998,10 @@ def inspect_work(
     elif kind == "record":
         if not context["adopted"] or not IDENTIFIER.fullmatch(ref):
             raise ValueError("Fallback work requires an adopted project and valid ID")
-        manifest = load_project(project)
+        manifest = owner_manifest(target)
         if manifest["bindings"]["work"]["kind"] != "sqlite":
             raise ValueError("This project has an external work owner")
-        rows = primitive_store(project).list_records()
+        rows = owner_store(target).list_records()
         row = next((r for r in rows if r["id"] == ref and r["kind"] == "work"), None)
         if row is None:
             raise ValueError("Work record not found")
@@ -860,6 +1010,8 @@ def inspect_work(
             capture.record(item, "record")
         body, owner = row["body"], "record:" + ref
     elif kind == "legacy":
+        if isinstance(target, ProjectRef) and target.kind == "internal":
+            raise ValueError("Legacy work belongs to the main project")
         if not IDENTIFIER.fullmatch(ref):
             raise ValueError("Invalid legacy work ID")
         rows = legacy_rows(project)
@@ -940,12 +1092,25 @@ def inspect_work(
     if not isinstance(original_checks, dict):
         raise ValueError("checks must be an object")
     _definition_files(capture, original_checks)
-    source_specs = discover_sources(project) if sources is None else sources
+    source_specs = (
+        ([] if isinstance(target, ProjectRef) else discover_sources(project))
+        if sources is None
+        else sources
+    )
+    if (
+        isinstance(target, ProjectRef)
+        and target.kind == "internal"
+        and any(
+            not isinstance(spec, dict) or spec.get("project_id") != target.project_id
+            for spec in source_specs
+        )
+    ):
+        raise ValueError("Native source is not bound to the selected project")
     events, log_coverage = _native_events(project, source_specs, capture)
     checks = original_checks
     input_assertions = []
     if input_file is not None:
-        relative_input = _input_path(project, input_file)
+        relative_input = _input_path(target, input_file)
         # Compare all base versions before admitting the separate metadata descriptor.
         base_versions = list(capture.pins)
         descriptor = json.loads(capture.file(relative_input, role="assessment input"))
@@ -1022,24 +1187,25 @@ def inspect_work(
     snapshot["method_projection"] = "redacted" if public(metadata) != metadata else "exact"
     snapshot = public(snapshot)
     # Fail closed on mutation during capture. Record heads and all file bytes rechecked.
-    assert_pins(project, snapshot["source_versions"])
-    if identity(project)["method_digest"] != context["method_digest"]:
+    assert_pins(target, snapshot["source_versions"])
+    if identity(target)["method_digest"] != context["method_digest"]:
         raise ValueError("Method changed during inspection")
     if len(encoded(snapshot)) > 12_000_000:
         raise ValueError("Normalized snapshot exceeds 12 MB")
     return snapshot
 
 
-def assert_pins(project: Path, pins: list[dict]) -> None:
+def assert_pins(project: ProjectTarget, pins: list[dict]) -> None:
     records = None
     legacy = None
     for pin in pins:
         if pin["kind"] in {"file", "log"}:
-            path = (
-                admitted_path(project, pin["path"])
-                if pin["kind"] == "file"
-                else Path(pin["path"])
-            )
+            if pin["kind"] == "log":
+                path = Path(pin["path"])
+            elif pin["path"].startswith(_input_directory(project) + "/"):
+                path = _assessment_input_path(project, pin["path"])
+            else:
+                path = admitted_path(project, pin["path"])
             if pin["kind"] == "log" and any(
                 p.is_symlink() for p in (path, *path.parents) if str(p) not in {"/tmp", "/var"}
             ):
@@ -1053,11 +1219,11 @@ def assert_pins(project: Path, pins: list[dict]) -> None:
             )
         elif pin["kind"] == "record":
             if records is None:
-                records = {r["id"]: r for r in primitive_store(project).list_records()}
+                records = {r["id"]: r for r in owner_store(project).list_records()}
             current = digest(records[pin["id"]]) if pin["id"] in records else None
         elif pin["kind"] == "legacy":
             if legacy is None:
-                legacy = {r["id"]: r for r in legacy_rows(project)}
+                legacy = {r["id"]: r for r in legacy_rows(project_root(project))}
             current = digest(legacy[pin["id"]]) if pin["id"] in legacy else None
         else:
             raise ValueError("Unknown source pin kind")

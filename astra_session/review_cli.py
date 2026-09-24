@@ -9,7 +9,9 @@ import sys
 from pathlib import Path
 
 from . import assessment
+from .assessment_sources import ProjectTarget, project_root
 from .handoff import pack_handoff, preview_handoff, verify_handoff
+from .project_scope import ProjectRef
 from .store import Store, launch_source_binding
 
 COMMANDS = {"work", "check", "review", "handoff"}
@@ -64,16 +66,21 @@ def configure(commands: argparse._SubParsersAction) -> None:
             action.add_argument("--output", required=True)
 
 
-def project_sessions(store: Store, project: Path) -> list[dict]:
+def project_sessions(store: Store, project: ProjectTarget) -> list[dict]:
     """Every durable session bound to this exact project identity, newest first."""
     from .project import load_project
 
-    if not (project / ".astra/project.json").exists():
+    root = project_root(project)
+    if not (root / ".astra/project.json").exists():
         return []
-    identity = load_project(project)["project_id"]
+    identity = (
+        project.project_id
+        if isinstance(project, ProjectRef)
+        else load_project(root)["project_id"]
+    )
     result = []
     for entry in store.sessions():
-        if entry["project"] != str(project):
+        if entry["project"] != str(root):
             continue
         current = store.read(entry["id"])
         if current.get("project_id") == identity and current.get("method_source") == "project":
@@ -97,16 +104,22 @@ def explicit_session(args: argparse.Namespace, session_id: str | None) -> str | 
     return session_id or requested or os.environ.get("ASTRA_SESSION_ID") or None
 
 
-def _session(store: Store, project: Path, session_id: str | None) -> dict | None:
+def _session(store: Store, project: ProjectTarget, session_id: str | None) -> dict | None:
+    root = project_root(project)
     if session_id:
         try:
-            current = store.for_launch(session_id)
+            current = store.for_launch(
+                session_id,
+                project_ref=project if isinstance(project, ProjectRef) else None,
+            )
         except FileNotFoundError as exc:
             raise ValueError(
                 f"Session {session_id} is not saved in {store.root}; "
                 "list the sessions this state directory holds"
             ) from exc
-        if Path(current["project"]) != project:
+        if Path(current["project"]) != root or (
+            isinstance(project, ProjectRef) and current.get("project_id") != project.project_id
+        ):
             raise ValueError("Session belongs to a different project")
         return current
     # Reads never create a session or select one from another project — and never
@@ -124,7 +137,10 @@ def _session(store: Store, project: Path, session_id: str | None) -> dict | None
             f"{len(bound)} Astra sessions are bound to this project. Name one with "
             "--session ID or ASTRA_SESSION_ID; Astra does not choose for you:\n" + listing
         )
-    return store.for_launch(bound[0]["id"])
+    return store.for_launch(
+        bound[0]["id"],
+        project_ref=project if isinstance(project, ProjectRef) else None,
+    )
 
 
 def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
@@ -157,16 +173,20 @@ def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
 
 
 def dispatch(
-    args: argparse.Namespace, store: Store, project: Path, session_id: str | None = None
+    args: argparse.Namespace,
+    store: Store,
+    project: ProjectTarget,
+    session_id: str | None = None,
 ) -> int:
-    project = project.expanduser().resolve(strict=True)
+    target = project
+    project = project_root(target)
     chosen = explicit_session(args, session_id)
     if args.command == "work" and args.work_action == "list":
         # A project-wide listing needs no session selected, but a session that was
         # named explicitly is still checked against this project before reading.
         if chosen:
-            _session(store, project, chosen)
-        listing = assessment.work_listing(project)
+            _session(store, target, chosen)
+        listing = assessment.work_listing(target)
         result = listing["works"]
         for item in listing["coverage"]["omitted"]:
             print(f"Coverage omitted: {item['path']} — {item['reason']}", file=sys.stderr)
@@ -179,9 +199,11 @@ def dispatch(
             return 0
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    session = _session(store, project, chosen)
+    session = _session(store, target, chosen)
     if args.command == "work":
         if session is None:
+            if isinstance(target, ProjectRef) and target.kind == "internal":
+                raise ValueError("Internal work selection requires a saved project session")
             from .project import load_project
 
             load_project(project)  # Adoption must already be explicit.
@@ -191,10 +213,17 @@ def dispatch(
             args.ref if args.work_action == "select" else None,
             lane=getattr(args, "lane", None),
             worker=getattr(args, "worker", None),
+            project_ref=target if isinstance(target, ProjectRef) else None,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     ref = getattr(args, "work", None) or (session or {}).get("work_ref")
+    if (
+        isinstance(target, ProjectRef)
+        and target.kind == "internal"
+        and args.command == "handoff"
+    ):
+        raise ValueError("Internal handoff requires a project-scoped handoff service")
     if args.command == "handoff" and args.handoff_action == "verify":
         result = verify_handoff(project, args.file, getattr(args, "work", None))
     else:
@@ -204,24 +233,29 @@ def dispatch(
             )
         if args.command == "check":
             sources = selected_sources(session, ref)
+            if isinstance(target, ProjectRef) and target.kind == "internal":
+                sources = [
+                    {**source, "project_id": source.get("project_id", target.project_id)}
+                    for source in sources
+                ]
             if args.input_template:
                 if args.input:
                     raise ValueError("Use --input-template or --input, not both")
-                result = assessment.assessment_input_template(project, ref, sources=sources)
+                result = assessment.assessment_input_template(target, ref, sources=sources)
             else:
                 result = assessment.assess(
-                    project,
+                    target,
                     ref,
                     sources=sources,
                     persist=not args.read_only,
                     input_file=args.input,
                 )
         elif args.command == "review":
-            history = assessment.assessment_history(project, ref)
+            history = assessment.assessment_history(target, ref)
             assessment_id = args.assessment or (history[0]["id"] if history else None)
             if not assessment_id:
                 raise ValueError("No saved assessment; run astra check first")
-            receipt = assessment.read_assessment(project, assessment_id)
+            receipt = assessment.read_assessment(target, assessment_id)
             if receipt["work_ref"] != ref:
                 raise ValueError("Assessment belongs to another work reference")
             fields = (args.reviewer, args.rationale, args.expected_digest)
@@ -231,7 +265,7 @@ def dispatch(
                         "Review mutation requires --reviewer, --rationale and --expected-digest"
                     )
                 result = assessment.review_assessment(
-                    project,
+                    target,
                     assessment_id,
                     args.verdict,
                     args.reviewer,

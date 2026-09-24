@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .assessment_rules import evaluate
 from .assessment_sources import (
+    ProjectTarget,
     assessment_input_template,
     digest,
     encoded,
@@ -23,9 +24,12 @@ from .assessment_sources import (
     inspect_work,
     list_assessment_inputs,
     list_work,
+    owner_manifest,
+    owner_store,
+    project_root,
     work_listing,
 )
-from .project import load_project, primitive_store, project_lock, safe_path
+from .project import project_lock
 from .store import now
 
 __all__ = [
@@ -52,12 +56,12 @@ def receipt_digest(receipt: dict) -> str:
 
 
 @contextmanager
-def _connection(project: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-    manifest = load_project(project)
+def _connection(project: ProjectTarget, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    manifest = owner_manifest(project)
     # The assessment database must always be Astra's metadata DB, never a bound owner.
-    if manifest["database"] != ".astra/state/work.db":
+    if manifest.get("database", ".astra/state/work.db") != ".astra/state/work.db":
         raise ValueError("Assessment persistence requires the dedicated .astra/state/work.db")
-    store = primitive_store(project)
+    store = owner_store(project)
     with store._connect(readonly=not write) as db:
         if write:
             db.execute("BEGIN IMMEDIATE")
@@ -142,7 +146,7 @@ def _load(db: sqlite3.Connection, project_id: str, assessment_id: str) -> dict:
     return receipt
 
 
-def _freshness(project: Path, receipt: dict) -> list[str]:
+def _freshness(project: ProjectTarget, receipt: dict) -> list[str]:
     try:
         current = identity(project)
         if current["project_id"] != receipt["project_id"]:
@@ -165,9 +169,10 @@ def _freshness(project: Path, receipt: dict) -> list[str]:
     return []
 
 
-def assert_fresh(project: Path, receipt_or_id: dict | str) -> dict:
+def assert_fresh(project: ProjectTarget, receipt_or_id: dict | str) -> dict:
     """Return an integrity-checked fresh receipt, or raise before review/handoff reuse."""
-    project = project.expanduser().resolve(strict=True)
+    if isinstance(project, Path):
+        project = project_root(project)
     receipt = (
         read_assessment(project, receipt_or_id)
         if isinstance(receipt_or_id, str)
@@ -191,14 +196,15 @@ def assert_fresh(project: Path, receipt_or_id: dict | str) -> dict:
 
 
 def assess(
-    project: Path,
+    project: ProjectTarget,
     work_ref: str,
     *,
     sources: list[dict] | None = None,
     persist: bool = True,
     input_file: str | Path | None = None,
 ) -> dict:
-    project = project.expanduser().resolve(strict=True)
+    if isinstance(project, Path):
+        project = project_root(project)
     snapshot = inspect_work(project, work_ref, sources=sources, input_file=input_file)
     result = evaluate(snapshot)
     receipt = {
@@ -235,7 +241,7 @@ def assess(
                 "Assessment persistence requires explicit project adoption; use "
                 "persist=False for a read-only pilot"
             )
-        with project_lock(project), _connection(project, write=True) as db:
+        with project_lock(project_root(project)), _connection(project, write=True) as db:
             assert_fresh(project, receipt)
             db.execute(
                 "INSERT INTO astra_assessments VALUES (?, ?, ?, ?, ?, ?)",
@@ -257,11 +263,12 @@ def assess(
     }
 
 
-def assessment_history(project: Path, work_ref: str) -> list[dict]:
-    project = project.expanduser().resolve(strict=True)
+def assessment_history(project: ProjectTarget, work_ref: str) -> list[dict]:
+    if isinstance(project, Path):
+        project = project_root(project)
     # Validate the work ref even if no receipt database exists; reads never adopt.
     snapshot = inspect_work(project, work_ref, sources=[])
-    if not snapshot["adopted"] or not safe_path(project, ".astra/state/work.db").exists():
+    if not snapshot["adopted"] or not owner_store(project).path.exists():
         return []
     with _connection(project) as db:
         if not _has_tables(db):
@@ -298,8 +305,9 @@ def assessment_history(project: Path, work_ref: str) -> list[dict]:
     return result
 
 
-def read_assessment(project: Path, assessment_id: str) -> dict:
-    project = project.expanduser().resolve(strict=True)
+def read_assessment(project: ProjectTarget, assessment_id: str) -> dict:
+    if isinstance(project, Path):
+        project = project_root(project)
     context = identity(project)
     if not context["adopted"]:
         raise ValueError("No persisted assessments in an unadopted project")
@@ -310,7 +318,7 @@ def read_assessment(project: Path, assessment_id: str) -> dict:
 
 
 def review_assessment(
-    project: Path,
+    project: ProjectTarget,
     assessment_id: str,
     verdict: str,
     reviewer: str,
@@ -318,7 +326,8 @@ def review_assessment(
     *,
     expected_digest: str,
 ) -> dict:
-    project = project.expanduser().resolve(strict=True)
+    if isinstance(project, Path):
+        project = project_root(project)
     if not isinstance(verdict, str) or verdict not in VERDICTS:
         raise ValueError("Invalid explicit review verdict")
     for label, value, limit in (("reviewer", reviewer, 200), ("rationale", rationale, 8000)):
@@ -332,7 +341,7 @@ def review_assessment(
     context = identity(project)
     if not context["adopted"]:
         raise ValueError("Review persistence requires explicit project adoption")
-    with project_lock(project), _connection(project, write=True) as db:
+    with project_lock(project_root(project)), _connection(project, write=True) as db:
         receipt = _load(db, context["project_id"], assessment_id)
         if receipt["digest"] != expected_digest:
             raise ValueError(

@@ -12,6 +12,7 @@ import hashlib
 import json
 import shlex
 import sqlite3
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
@@ -38,6 +39,13 @@ from .lifecycle import (
 )
 from .method_upgrade import _sync_directory
 from .project import load_project
+from .project_creation import (
+    InternalProjectRequest,
+    ProjectCreatePlan,
+    apply_internal_project,
+    preview_internal_project,
+)
+from .project_scope import ProjectRef, resolve_project
 from .review_cli import selected_sources
 from .runtime_facade import (
     InvocationFocusRequest,
@@ -45,6 +53,11 @@ from .runtime_facade import (
     OpaqueCursor,
     PageRequest,
     ProjectionLookupRequest,
+)
+from .session_orchestration import (
+    ManagedSessionPlan,
+    apply_managed_session,
+    preview_managed_session,
 )
 from .setup import _target_bytes, apply_setup, propose_setup
 from .store import Store, atomic_json
@@ -74,6 +87,19 @@ from .tui_state import (
     read_multi_session,
     session_choices,
     switch_multi_project,
+)
+from .workspace_status import (
+    WorkspaceProjectStatus,
+    WorkspaceView,
+    workspace_status,
+)
+from .workspace_tui_state import (
+    WorkspaceSelection,
+    clear_custom,
+    select_project,
+    select_provider,
+    select_work,
+    set_custom,
 )
 
 
@@ -114,8 +140,9 @@ class AstraTui(App[None]):
     CSS = """
     Screen { background: #0b1419; color: #b8c5cc; }
     .hidden { display: none; }
-    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context, #setup,
-    #runtime-workbench {
+    #workspace, #workspace-picker, #workspace-custom, #workspace-project-create,
+    #launcher, #create, #home, #focus-view, #review-view, #bootstrap, #context,
+    #setup, #runtime-workbench {
         height: 1fr; padding: 1 2;
     }
     .title { height: auto; text-style: bold; color: #e6edf2; }
@@ -163,6 +190,8 @@ class AstraTui(App[None]):
     #runtime-status { height: auto; color: #9daebb; }
     #runtime-banner { height: auto; max-height: 3; color: #e6b566; }
     #runtime-notice { height: auto; max-height: 3; color: #d6ad64; }
+    #workspace-detail { height: auto; max-height: 11; }
+    #workspace-notice { height: auto; max-height: 2; }
     """
 
     BINDINGS = [
@@ -185,7 +214,13 @@ class AstraTui(App[None]):
         self.store = store
         self.entry_project = project.resolve() if project else None
         self.only_current = self.entry_project is not None
-        self.view = "launcher"
+        self.view = "workspace"
+        self.workspace_view: WorkspaceView | None = None
+        self.workspace_selection = WorkspaceSelection()
+        self.workspace_rows: dict[str, tuple[Path, WorkspaceProjectStatus]] = {}
+        self.workspace_plan: ManagedSessionPlan | None = None
+        self.workspace_project_plan: ProjectCreatePlan | None = None
+        self.workspace_picker_rows: dict[str, str] = {}
         self.focus_kind = ""
         self.focus_return = "home"
         self.form_kind = ""
@@ -224,7 +259,64 @@ class AstraTui(App[None]):
         self.runtime_rows = ()
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="launcher"):
+        with Vertical(id="workspace"):
+            yield Static("astra  Workspace", id="workspace-title", classes="title")
+            yield Static("Projects in this workspace", id="workspace-scope", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield OptionList(id="workspace-list")
+            yield Static(id="workspace-detail", classes="detail")
+            yield Static(
+                "n New session   c Custom   r Resume   p Projects\n"
+                "↑↓ select   f Refresh   ? help   q quit",
+                id="workspace-hint",
+                classes="hint",
+            )
+            yield Static(id="workspace-notice", classes="notice")
+        with Vertical(id="workspace-picker", classes="hidden"):
+            yield Static(id="workspace-picker-title", classes="title")
+            yield Static(id="workspace-picker-scope", classes="scope")
+            yield Static("─" * 48, classes="line")
+            yield OptionList(id="workspace-picker-list")
+            yield Static("Enter select   Esc Workspace", classes="hint")
+            yield Static(id="workspace-picker-notice", classes="notice")
+        with Vertical(id="workspace-custom", classes="hidden"):
+            yield Static("astra  Custom session", classes="title")
+            yield Static(
+                "Use one saved loadout ID, or list ad hoc package and skill IDs.",
+                classes="scope",
+            )
+            yield Static("─" * 48, classes="line")
+            yield Input(
+                placeholder="Saved loadout ID (optional)", id="workspace-custom-loadout"
+            )
+            yield Input(
+                placeholder="Package IDs, comma separated", id="workspace-custom-packages"
+            )
+            yield Input(placeholder="Skill IDs, comma separated", id="workspace-custom-skills")
+            yield Static("Enter preview selection   Esc Workspace", classes="hint")
+            yield Static(id="workspace-custom-notice", classes="notice")
+        with Vertical(id="workspace-project-create", classes="hidden"):
+            yield Static("astra  Create project", classes="title")
+            yield Static(
+                "Create an internal project in the selected repository.", classes="scope"
+            )
+            yield Static("─" * 48, classes="line")
+            yield Input(placeholder="Project ID", id="workspace-project-id")
+            yield Input(placeholder="Slug", id="workspace-project-slug")
+            yield Input(placeholder="Display name", id="workspace-project-name")
+            yield Input(
+                placeholder="Existing content scopes, comma separated",
+                id="workspace-project-scope",
+            )
+            yield Static(
+                "Enter preview  ·  exact digest to apply  ·  Esc Workspace", classes="hint"
+            )
+            yield Static(id="workspace-project-preview", classes="detail")
+            yield Input(
+                placeholder="Paste exact plan digest to apply", id="workspace-project-confirm"
+            )
+            yield Static(id="workspace-project-notice", classes="notice")
+        with Vertical(id="launcher", classes="hidden"):
             yield Static("astra  Sessions", id="launcher-title", classes="title")
             yield Static(id="launcher-scope", classes="scope")
             yield Static("─" * 48, classes="line")
@@ -354,13 +446,14 @@ class AstraTui(App[None]):
 
     def on_mount(self) -> None:
         self._refresh_launcher()
+        self._refresh_workspace()
         self._set_layout()
         if self.runtime_state is not None:
             self._show("runtime")
             self._render_runtime_workbench()
             self.query_one("#runtime-input", Input).focus()
         else:
-            self.query_one("#session-list", OptionList).focus()
+            self.query_one("#workspace-list", OptionList).focus()
 
     def on_resize(self) -> None:
         self._set_layout()
@@ -368,6 +461,10 @@ class AstraTui(App[None]):
     def _set_layout(self) -> None:
         compact = self.size.width < 80 or self.size.height < 24
         for widget_id in (
+            "workspace",
+            "workspace-picker",
+            "workspace-custom",
+            "workspace-project-create",
             "launcher",
             "create",
             "home",
@@ -407,7 +504,12 @@ class AstraTui(App[None]):
 
     def _show(self, view: str) -> None:
         self.view = view
+        visible = "workspace-picker" if view.startswith("workspace-pick-") else view
         for name, widget_id in (
+            ("workspace", "workspace"),
+            ("workspace-picker", "workspace-picker"),
+            ("workspace-custom", "workspace-custom"),
+            ("workspace-project-create", "workspace-project-create"),
             ("launcher", "launcher"),
             ("create", "create"),
             ("home", "home"),
@@ -419,7 +521,383 @@ class AstraTui(App[None]):
             ("runtime", "runtime-workbench"),
         ):
             widget = self.query_one(f"#{widget_id}")
-            widget.set_class(name != view, "hidden")
+            widget.set_class(name != visible, "hidden")
+
+    def _refresh_workspace(self, *, invalidate_plan: bool = False) -> None:
+        if invalidate_plan:
+            self.workspace_plan = None
+        self.workspace_view = workspace_status(self.store.root, self.entry_project)
+        self.query_one("#workspace-notice", Static).update(
+            ", ".join(reason.code for reason in self.workspace_view.reasons[:2])
+        )
+        listing = self.query_one("#workspace-list", OptionList)
+        listing.clear_options()
+        self.workspace_rows = {}
+        for repository in self.workspace_view.repositories:
+            for project in repository.projects:
+                key = project.key
+                row_id = ":".join(
+                    (
+                        key.repository_id,
+                        key.project_id,
+                        key.replica_id or "none",
+                        key.checkout_id,
+                    )
+                )
+                self.workspace_rows[row_id] = (repository.path, project)
+                listing.add_option(
+                    Option(
+                        Text(
+                            f"{repository.display_label} / {project.display_label}  "
+                            f"{project.database_state}  {project.availability}"
+                        ),
+                        id=row_id,
+                    )
+                )
+        if listing.option_count:
+            selected = next(
+                (
+                    row_id
+                    for row_id, (_, project) in self.workspace_rows.items()
+                    if project.key == self.workspace_selection.project
+                ),
+                None,
+            )
+            if selected is None:
+                selected = next(
+                    (
+                        row_id
+                        for row_id, (_, project) in self.workspace_rows.items()
+                        if project.availability == "available"
+                    ),
+                    next(iter(self.workspace_rows)),
+                )
+            listing.highlighted = tuple(self.workspace_rows).index(selected)
+            self._select_workspace_row(selected)
+        else:
+            self.workspace_selection = WorkspaceSelection()
+            self.query_one("#workspace-detail", Static).update(
+                "No adopted project is available. Adopt one with astra init PATH."
+            )
+
+    def _select_workspace_row(self, row_id: str) -> None:
+        if self.workspace_view is None or row_id not in self.workspace_rows:
+            return
+        _, project = self.workspace_rows[row_id]
+        previous = self.workspace_selection.project
+        self.workspace_selection = select_project(
+            self.workspace_selection,
+            project.key,
+            tuple(item.key for item in self.workspace_view.projects),
+        )
+        if self.workspace_selection.project != previous:
+            self.workspace_plan = None
+        self._render_workspace_detail(project)
+
+    def _render_workspace_detail(self, project: WorkspaceProjectStatus) -> None:
+        reasons = ", ".join(reason.code for reason in project.reasons[:2]) or "none"
+        counts = (
+            ", ".join(f"{name} {count}" for name, count in project.lifecycle_counts if count)
+            or "none"
+        )
+        base = (
+            f"Availability {project.availability} · DB {project.database_state}"
+            f" · updated {project.last_updated_at or 'no durable revision'}\n"
+            f"Default loadout {project.default_loadout_state} · reasons {reasons}\n"
+            f"Work {self.workspace_selection.work_ref or 'required'}"
+            f" · provider {self.workspace_selection.provider or 'required'}\n"
+            f"Sessions {counts} · provider health {project.provider_health}"
+        )
+        detail = f"{project.display_label} · {project.key.project_id}\n{base}"
+        if self.workspace_plan is not None:
+            resolution = self.workspace_plan.resolution
+            loadout = resolution.loadout_id or "ad hoc"
+            revision = "virtual" if resolution.revision is None else f"r{resolution.revision}"
+            context = (
+                "context fully supplied"
+                if resolution.context_fully_supplied
+                else f"context partial; {len(resolution.omissions)} omission(s)"
+            )
+            skills = "none requested"
+            if resolution.requested_skills:
+                skills = ", ".join(
+                    f"{item.skill_id} {item.state}; activation "
+                    f"{'confirmed' if item.provider_confirmed is True else 'unknown'}"
+                    for item in resolution.requested_skills[:2]
+                )
+                remaining = len(resolution.requested_skills) - 2
+                if remaining > 0:
+                    skills += f" · {remaining} more requested"
+            detail = (
+                f"{project.display_label} · {project.key.project_id}\n"
+                f"Start {'ready' if self.workspace_plan.ready else 'blocked'}"
+                f" · digest {self.workspace_plan.digest}\n"
+            )
+            if not self.workspace_plan.ready:
+                findings = ", ".join(self.workspace_plan.start.findings[:2]) or "unknown"
+                detail += f"Findings {findings}\n"
+            detail += f"Loadout {loadout} {revision} · {context}\nSkills {skills}\n{base}"
+        self.query_one("#workspace-detail", Static).update(detail)
+
+    def _workspace_target(self) -> tuple[Path, ProjectRef, WorkspaceProjectStatus]:
+        key = self.workspace_selection.project
+        if key is None:
+            raise ValueError("project-required")
+        fresh = workspace_status(self.store.root, self.entry_project)
+        status = fresh.project(key)
+        repository = next(
+            (
+                row.path
+                for row in fresh.repositories
+                if row.repository_id == key.repository_id and status in row.projects
+            ),
+            None,
+        )
+        if repository is None:
+            raise ValueError("project-repository-stale")
+        ref = resolve_project(repository, key.project_id)
+        if ref.replica_id != key.replica_id:
+            raise ValueError("project-replica-stale")
+        return repository, ref, status
+
+    def _open_workspace_picker(self, kind: str) -> None:
+        repository, ref, _ = self._workspace_target()
+        listing = self.query_one("#workspace-picker-list", OptionList)
+        listing.clear_options()
+        self.workspace_picker_rows = {}
+        if kind == "work":
+            rows = assessment.work_listing(ref)["works"]
+            for row in rows:
+                work_ref = row["work_ref"]
+                if not work_ref.startswith("file:"):
+                    continue
+                self.workspace_picker_rows[work_ref] = work_ref
+                listing.add_option(Option(Text(f"{row['title']} · {work_ref}"), id=work_ref))
+            title = "Choose Work"
+            scope = f"{repository.name} / {ref.project_id} · file-owned Work only"
+        else:
+            for provider in ("claude", "codex", "gemini"):
+                self.workspace_picker_rows[provider] = provider
+                listing.add_option(Option(Text(provider.title()), id=provider))
+            title = "Choose provider"
+            scope = f"{repository.name} / {ref.project_id} · native provider"
+        self.query_one("#workspace-picker-title", Static).update(f"astra  {title}")
+        self.query_one("#workspace-picker-scope", Static).update(scope)
+        self.query_one("#workspace-picker-notice", Static).update(
+            "No eligible file-owned Work. Add a tracked Work owner first."
+            if kind == "work" and listing.option_count == 0
+            else ""
+        )
+        self._show(f"workspace-pick-{kind}")
+        if listing.option_count:
+            listing.highlighted = 0
+        listing.focus()
+
+    def _preview_workspace_plan(self) -> None:
+        try:
+            repository, ref, status = self._workspace_target()
+            selection = self.workspace_selection
+            if selection.work_ref is None or selection.provider is None:
+                raise ValueError("work-required or provider-required")
+            custom = selection.custom_loadout_id is not None or bool(
+                selection.custom_package_ids or selection.custom_skill_ids
+            )
+            choice: str | dict | None = None
+            if custom:
+                choice = (
+                    selection.custom_loadout_id
+                    if selection.custom_loadout_id is not None
+                    else {
+                        "package_ids": list(selection.custom_package_ids),
+                        "requested_skill_ids": list(selection.custom_skill_ids),
+                    }
+                )
+            self.workspace_plan = preview_managed_session(
+                repository,
+                selection.work_ref,
+                state_root=self.store.root,
+                provider=selection.provider,
+                project_id=ref.project_id,
+                selection=choice,
+            )
+            self._render_workspace_detail(status)
+            self.query_one("#workspace-notice", Static).update(
+                f"Press {'c' if choice is not None else 'n'} to start the displayed plan"
+                if self.workspace_plan.ready
+                else "Managed start blocked; review the findings above"
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.workspace_plan = None
+            self.query_one("#workspace-notice", Static).update(f"Start preview refused: {exc}")
+
+    def _workspace_new(self) -> None:
+        try:
+            selection = self.workspace_selection
+            if selection.custom_loadout_id or (
+                selection.custom_package_ids or selection.custom_skill_ids
+            ):
+                self.workspace_selection = clear_custom(selection)
+                self.workspace_plan = None
+            self._workspace_target()
+            if self.workspace_selection.work_ref is None:
+                self._open_workspace_picker("work")
+            elif self.workspace_selection.provider is None:
+                self._open_workspace_picker("provider")
+            elif self.workspace_plan is None:
+                self._preview_workspace_plan()
+            else:
+                self._apply_workspace_plan()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#workspace-notice", Static).update(f"Start refused: {exc}")
+
+    def _apply_workspace_plan(self) -> None:
+        plan = self.workspace_plan
+        if plan is None:
+            return
+        if not plan.ready:
+            self.query_one("#workspace-notice", Static).update(
+                "Managed start blocked; review the displayed findings"
+            )
+            return
+        receipt = apply_managed_session(
+            plan, expected_digest=plan.digest, retry_key=plan.retry_key
+        )
+        self.session_id = receipt.saved_session_id
+        self.workspace_plan = None
+        self._refresh_workspace()
+        self.query_one("#workspace-notice", Static).update(
+            f"Started managed session {receipt.work_session_id}"
+        )
+
+    def _workspace_custom(self) -> None:
+        if self.workspace_plan is not None and self.workspace_plan.selection is not None:
+            try:
+                self._workspace_target()
+                self._apply_workspace_plan()
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.query_one("#workspace-notice", Static).update(
+                    f"Custom start refused: {exc}"
+                )
+            return
+        try:
+            self._workspace_target()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#workspace-notice", Static).update(f"Custom refused: {exc}")
+            return
+        self.workspace_plan = None
+        for widget_id in (
+            "workspace-custom-loadout",
+            "workspace-custom-packages",
+            "workspace-custom-skills",
+        ):
+            self.query_one(f"#{widget_id}", Input).value = ""
+        self._show("workspace-custom")
+        self.query_one("#workspace-custom-notice", Static).update("")
+        self.query_one("#workspace-custom-loadout", Input).focus()
+
+    def _accept_workspace_custom(self) -> None:
+        def identifiers(widget_id: str) -> tuple[str, ...]:
+            value = self.query_one(widget_id, Input).value
+            return tuple(part.strip() for part in value.split(",") if part.strip())
+
+        try:
+            loadout_id = self.query_one("#workspace-custom-loadout", Input).value.strip()
+            self.workspace_selection = set_custom(
+                self.workspace_selection,
+                identifiers("#workspace-custom-packages"),
+                identifiers("#workspace-custom-skills"),
+                loadout_id or None,
+            )
+            self.workspace_plan = None
+            if self.workspace_selection.work_ref is None:
+                self._open_workspace_picker("work")
+            elif self.workspace_selection.provider is None:
+                self._open_workspace_picker("provider")
+            else:
+                self._show("workspace")
+                self._preview_workspace_plan()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#workspace-custom-notice", Static).update(
+                f"Custom selection refused: {exc}"
+            )
+
+    def _workspace_create_project(self) -> None:
+        try:
+            self._workspace_target()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#workspace-notice", Static).update(f"Project create refused: {exc}")
+            return
+        self.workspace_project_plan = None
+        for widget_id in (
+            "workspace-project-id",
+            "workspace-project-slug",
+            "workspace-project-name",
+            "workspace-project-scope",
+            "workspace-project-confirm",
+        ):
+            self.query_one(f"#{widget_id}", Input).value = ""
+        self.query_one("#workspace-project-preview", Static).update("")
+        self.query_one("#workspace-project-notice", Static).update("")
+        self._show("workspace-project-create")
+        self.query_one("#workspace-project-id", Input).focus()
+
+    def _preview_workspace_project(self) -> None:
+        try:
+            repository, _, _ = self._workspace_target()
+            request = InternalProjectRequest(
+                project_id=self.query_one("#workspace-project-id", Input).value.strip(),
+                slug=self.query_one("#workspace-project-slug", Input).value.strip(),
+                display_name=self.query_one("#workspace-project-name", Input).value.strip(),
+                content_scope=tuple(
+                    scope.strip()
+                    for scope in self.query_one("#workspace-project-scope", Input).value.split(
+                        ","
+                    )
+                    if scope.strip()
+                ),
+                retry_key=f"create-{uuid.uuid4().hex}",
+            )
+            self.workspace_project_plan = preview_internal_project(repository, request)
+            self.query_one("#workspace-project-preview", Static).update(
+                f"Project {request.project_id} · {request.display_name}\n"
+                f"Scopes {', '.join(request.content_scope)}\n"
+                f"Plan digest {self.workspace_project_plan.digest}\n"
+                "No files written. Confirm exact digest to create."
+            )
+            self.query_one("#workspace-project-notice", Static).update("")
+            self.query_one("#workspace-project-confirm", Input).focus()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.workspace_project_plan = None
+            self.query_one("#workspace-project-notice", Static).update(
+                f"Project preview refused: {exc}"
+            )
+
+    def _apply_workspace_project(self, confirmation: str) -> None:
+        plan = self.workspace_project_plan
+        if plan is None:
+            self.query_one("#workspace-project-notice", Static).update("Preview required")
+            return
+        if confirmation != plan.digest:
+            self.query_one("#workspace-project-notice", Static).update("Exact digest required")
+            return
+        try:
+            repository, _, _ = self._workspace_target()
+            if repository != plan.repository:
+                raise ValueError("stale-project-selection")
+            receipt = apply_internal_project(
+                repository, plan.request, plan.digest, plan.request.retry_key
+            )
+            self.workspace_project_plan = None
+            self._show("workspace")
+            self._refresh_workspace()
+            self.query_one("#workspace-notice", Static).update(
+                f"Project {receipt.project_id} · {receipt.integration_status}"
+            )
+            self.query_one("#workspace-list", OptionList).focus()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.query_one("#workspace-project-notice", Static).update(
+                f"Project apply stale/refused: {exc}"
+            )
 
     def _render_runtime_workbench(self) -> None:
         state = self.runtime_state
@@ -1587,7 +2065,26 @@ class AstraTui(App[None]):
         if isinstance(focused, (Input, Select)):
             return
         key = event.key
-        if self.view == "launcher":
+        if self.view == "workspace":
+            if key == "r":
+                self.action_launcher()
+            elif key == "n":
+                self._workspace_new()
+            elif key == "c":
+                self._workspace_custom()
+            elif key == "p":
+                self._workspace_create_project()
+            elif key == "f":
+                self._refresh_workspace(invalidate_plan=True)
+            elif key == "question_mark":
+                self.query_one("#workspace-notice", Static).update(
+                    "n default managed · c saved/ad hoc custom · r exact Resume · p create"
+                )
+            elif key == "q":
+                self.exit()
+            else:
+                return
+        elif self.view == "launcher":
             if key == "n":
                 self.action_new_session()
             elif key == "b":
@@ -1656,7 +2153,31 @@ class AstraTui(App[None]):
         key = event.option.id
         if key is None:
             return
-        if event.option_list.id == "session-list":
+        if event.option_list.id == "workspace-picker-list":
+            try:
+                if key not in self.workspace_picker_rows:
+                    raise ValueError("picker-row-stale")
+                self._workspace_target()
+                if self.view == "workspace-pick-work":
+                    self.workspace_selection = select_work(self.workspace_selection, key)
+                    self.workspace_plan = None
+                    self._open_workspace_picker("provider")
+                elif self.view == "workspace-pick-provider":
+                    self.workspace_selection = select_provider(self.workspace_selection, key)
+                    self.workspace_plan = None
+                    self._show("workspace")
+                    self._preview_workspace_plan()
+                    self.query_one("#workspace-list", OptionList).focus()
+            except (OSError, ValueError, KeyError, TypeError):
+                self.workspace_plan = None
+                self.workspace_selection = WorkspaceSelection()
+                self._show("workspace")
+                self._refresh_workspace()
+                self.query_one("#workspace-notice", Static).update(
+                    "selection-stale: refresh project and choose again"
+                )
+                self.query_one("#workspace-list", OptionList).focus()
+        elif event.option_list.id == "session-list":
             self._open_choice(key)
         elif event.option_list.id == "create-projects":
             self._toggle_project(int(key))
@@ -1681,7 +2202,9 @@ class AstraTui(App[None]):
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         key = event.option.id
-        if event.option_list.id == "session-list":
+        if event.option_list.id == "workspace-list" and key is not None:
+            self._select_workspace_row(key)
+        elif event.option_list.id == "session-list":
             choice = next((item for item in self.visible_choices if item.id == key), None)
             if choice:
                 self._show_choice_detail(choice)
@@ -1699,7 +2222,23 @@ class AstraTui(App[None]):
             self._show_setup_detail(key)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "launcher-filter" and self.view == "launcher":
+        if (
+            self.view == "workspace-project-create"
+            and event.input.id
+            in {
+                "workspace-project-id",
+                "workspace-project-slug",
+                "workspace-project-name",
+                "workspace-project-scope",
+            }
+            and self.workspace_project_plan is not None
+        ):
+            self.workspace_project_plan = None
+            self.query_one("#workspace-project-preview", Static).update(
+                "Project inputs changed. Preview again."
+            )
+            self.query_one("#workspace-project-confirm", Input).value = ""
+        elif event.input.id == "launcher-filter" and self.view == "launcher":
             self._render_launcher_choices()
         elif event.input.id == "context-filter" and self.view == "context":
             self._render_context_sources()
@@ -1714,7 +2253,13 @@ class AstraTui(App[None]):
             self._render_focus_options()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "launcher-filter":
+        if event.input.id and event.input.id.startswith("workspace-custom-"):
+            self._accept_workspace_custom()
+        elif event.input.id == "workspace-project-confirm":
+            self._apply_workspace_project(event.value)
+        elif event.input.id and event.input.id.startswith("workspace-project-"):
+            self._preview_workspace_project()
+        elif event.input.id == "launcher-filter":
             listing = self.query_one("#session-list", OptionList)
             if listing.highlighted is not None:
                 option = listing.get_option_at_index(listing.highlighted)
@@ -1907,16 +2452,25 @@ class AstraTui(App[None]):
             else:
                 self.query_one("#runtime-input", Input).focus()
         else:
-            self.focus_next()
+            self.screen.focus_next()
 
     def action_back(self) -> None:
-        if self.view == "launcher" and not self.query_one("#launcher-filter").has_class(
+        if self.view.startswith("workspace-pick-") or self.view in {
+            "workspace-custom",
+            "workspace-project-create",
+        }:
+            self._show("workspace")
+            self.query_one("#workspace-list", OptionList).focus()
+        elif self.view == "launcher" and not self.query_one("#launcher-filter").has_class(
             "hidden"
         ):
             field = self.query_one("#launcher-filter", Input)
             field.value = ""
             field.add_class("hidden")
             self.query_one("#session-list", OptionList).focus()
+        elif self.view == "launcher":
+            self._show("workspace")
+            self.query_one("#workspace-list", OptionList).focus()
         elif self.view == "focus":
             if self.focus_return == "launcher":
                 self._show("launcher")
@@ -1971,7 +2525,9 @@ class AstraTui(App[None]):
         self.query_one("#session-list", OptionList).focus()
 
     def action_refresh(self) -> None:
-        if self.session_id is None or self.view == "launcher":
+        if self.view == "workspace":
+            self._refresh_workspace(invalidate_plan=True)
+        elif self.session_id is None or self.view == "launcher":
             self._refresh_launcher()
         else:
             self._refresh_home()

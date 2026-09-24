@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -11,8 +12,10 @@ from astra_session.context_budget import (
     TokenEstimate,
     estimate_tokens,
     measure_launch_context,
+    render_loadout_input,
     source_transport,
 )
+from astra_session.loadouts import LoadoutResolution, SourceOmission, SourceResolution
 from astra_session.project import initialize, load_project
 
 
@@ -174,6 +177,78 @@ class ContextBudgetTests(unittest.TestCase):
             measure_launch_context(
                 self.session, "prompt", self.inventory, allocated_input_tokens=0
             )
+
+    def test_resolved_loadout_render_embeds_only_pinned_supplied_text(self) -> None:
+        source_text = "Café שלום\n"
+        source_digest = hashlib.sha256(source_text.encode()).hexdigest()
+        resolution = LoadoutResolution(
+            project_id="project-a",
+            loadout_id="default",
+            revision=2,
+            package_ids=("core",),
+            sources=(
+                SourceResolution(
+                    "brand",
+                    "content/brand.md",
+                    True,
+                    len(source_text.encode()),
+                    source_digest,
+                    "supplied",
+                    None,
+                    source_text,
+                ),
+                SourceResolution(
+                    "optional",
+                    "content/optional.md",
+                    False,
+                    99,
+                    "a" * 64,
+                    "omitted",
+                    "context-budget",
+                    None,
+                ),
+                SourceResolution(
+                    "native",
+                    "content/native.md",
+                    True,
+                    8,
+                    "b" * 64,
+                    "discoverable",
+                    None,
+                    None,
+                ),
+            ),
+            omissions=(SourceOmission("optional", "content/optional.md", "context-budget"),),
+            requested_skills=(),
+            context_fully_supplied=False,
+            digest="c" * 64,
+        )
+        rendered = render_loadout_input(resolution)
+        self.assertIn(source_text, rendered.text)
+        self.assertIn(source_digest, rendered.text)
+        self.assertNotIn("optional.md", rendered.text)
+        self.assertNotIn("native.md", rendered.text)
+        self.assertEqual(rendered.utf8_bytes, len(rendered.text.encode()))
+        self.assertEqual(rendered.sha256, hashlib.sha256(rendered.text.encode()).hexdigest())
+
+    def test_render_refuses_source_text_changed_after_pin(self) -> None:
+        resolution = LoadoutResolution(
+            "project-a",
+            "default",
+            1,
+            (),
+            (
+                SourceResolution(
+                    "brand", "brand.md", True, 5, "a" * 64, "supplied", None, "other"
+                ),
+            ),
+            (),
+            (),
+            True,
+            "b" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "pin"):
+            render_loadout_input(resolution)
 
 
 if __name__ == "__main__":

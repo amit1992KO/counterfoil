@@ -14,7 +14,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from .work_session import valid_work_session_id
+
+if TYPE_CHECKING:
+    from .project_scope import ProjectRef
 
 _SESSION_LOCK_GUARD = threading.Lock()
 _SESSION_LOCKS: dict[str, threading.RLock] = {}
@@ -242,15 +247,54 @@ class Store:
     def read(self, session_id: str) -> dict:
         return json.loads((self.directory(session_id) / "session.json").read_text())
 
+    def pin_managed_launch(self, session_id: str, snapshot: dict) -> dict:
+        """Publish one exact v2 resolution; a retry cannot replace pinned bytes."""
+        if snapshot.get("schema") != "astra-managed-session-snapshot-v2":
+            raise ValueError("Invalid managed launch snapshot")
+
+        def change(value: dict) -> dict:
+            if value.get("work_session_id") != snapshot.get("work_session_id"):
+                raise ValueError("Managed launch belongs to another work session")
+            if value.get("project_id") != snapshot.get("project_id"):
+                raise ValueError("Managed launch belongs to another project")
+            previous = value.get("managed_launch")
+            if previous is not None:
+                if json.dumps(previous, sort_keys=True) != json.dumps(snapshot, sort_keys=True):
+                    raise ValueError("Managed launch pin differs from saved session")
+                return previous
+            value["managed_launch"] = snapshot
+            return snapshot
+
+        return self.update(session_id, change)
+
     def create(
         self,
-        project: Path,
+        project: Path | ProjectRef,
         purpose: str = "",
         sources: list[dict] | None = None,
         *,
         project_bound: bool = False,
+        work_session_id: str | None = None,
     ) -> dict:
-        project = project.expanduser().resolve(strict=True)
+        from .project_scope import ProjectRef
+
+        if work_session_id is not None and not valid_work_session_id(work_session_id):
+            raise ValueError("Invalid work-session ID")
+        if work_session_id is not None and not project_bound:
+            raise ValueError("Managed saved sessions must be project-bound")
+        project_ref = project if isinstance(project, ProjectRef) else None
+        if project_ref is not None:
+            from .project_scope import load_project_ref
+
+            load_project_ref(project_ref)
+            if project_ref.kind == "internal" and not project_bound:
+                raise ValueError("Internal saved sessions must be project-bound")
+            replica_id = (
+                project_ref.require_replica() if project_ref.kind == "internal" else None
+            )
+            project = project_ref.repository
+        else:
+            project = project.expanduser().resolve(strict=True)
         if not project.is_dir():
             raise ValueError("Project must be a directory")
         if self.root.is_relative_to(project):
@@ -258,11 +302,41 @@ class Store:
         created_at = now()
         bound_context = None
         if project_bound:
-            from .project import project_context
+            from .project import project_context, project_context_for
 
-            bound_context = project_context(project)
+            bound_context = (
+                project_context_for(project_ref)
+                if project_ref is not None
+                else project_context(project)
+            )
+        if work_session_id is not None:
+            from .work_session import WorkSessionState
+            from .work_session_store import WorkSessionStore
+
+            # Journal read precedes the saved-session root lock in the global order.
+            lifecycle = WorkSessionStore(self.root).read(work_session_id)
+            if (
+                lifecycle.identity.project_id != bound_context["project_id"]
+                or lifecycle.identity.project_path != str(project)
+                or lifecycle.state in {WorkSessionState.FINISHED, WorkSessionState.ABANDONED}
+            ):
+                raise ValueError("Managed saved-session binding does not match active work")
+            if (
+                project_ref is not None
+                and project_ref.kind == "internal"
+                and (
+                    lifecycle.identity.project_kind != "internal"
+                    or lifecycle.identity.replica_id != project_ref.require_replica()
+                )
+            ):
+                raise ValueError("Managed saved-session replica binding differs")
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         with session_root_lock(self.root):
+            if work_session_id is not None and any(
+                self.read(item["id"]).get("work_session_id") == work_session_id
+                for item in self.sessions()
+            ):
+                raise ValueError("Managed work session already has a saved session")
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             root_fd = os.open(self.root, directory_flags)
             try:
@@ -313,6 +387,13 @@ class Store:
                             if bound_context is not None:
                                 value.update(bound_context)
                                 value["revisions"] = []
+                            if project_ref is not None and project_ref.kind == "internal":
+                                value["replica_id"] = replica_id
+                                value["private_state_root"] = str(
+                                    project_ref.private_state_root
+                                )
+                            if work_session_id is not None:
+                                value["work_session_id"] = work_session_id
                             fd = os.open(
                                 "session.json",
                                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -336,14 +417,75 @@ class Store:
             "Unable to allocate a unique session ID; existing sessions preserved"
         )
 
-    def for_launch(self, session_id: str) -> dict:
+    def project_ref_for_session(self, session_id: str) -> ProjectRef | None:
+        """Recover the selected internal project from one saved session identity."""
+        from .project_scope import resolve_project
+
+        value = self.read(session_id)
+        if value.get("method_source") != "project":
+            return None
+        manifest = value.get("project_manifest")
+        if manifest in (None, ".astra/project.json"):
+            return None
+        if not isinstance(manifest, str):
+            raise ValueError("Saved-session project route is invalid")
+        private_root = value.get("private_state_root")
+        if not isinstance(private_root, str):
+            raise ValueError("Saved-session private state root is missing")
+        private_path = Path(private_root)
+        if (
+            not private_path.is_absolute()
+            or private_path.parent.name != "projects"
+            or private_path.name != value.get("project_id")
+        ):
+            raise ValueError("Saved-session private state root is invalid")
+        ref = resolve_project(
+            Path(value["project"]),
+            value.get("project_id"),
+            state_root=private_path.parent.parent,
+        )
+        if (
+            ref.kind != "internal"
+            or manifest != str(ref.declaration_path.relative_to(ref.repository))
+            or ref.private_state_root != private_path
+        ):
+            raise ValueError("Saved-session project route changed")
+        return ref
+
+    def for_launch(self, session_id: str, *, project_ref: ProjectRef | None = None) -> dict:
         """Resolve project policy at launch; a session draft never overrides it."""
         value = self.read(session_id)
+        if project_ref is None:
+            project_ref = self.project_ref_for_session(session_id)
+        if project_ref is not None:
+            from .project_scope import load_project_ref
+
+            load_project_ref(project_ref)
+            if (
+                value.get("project") != str(project_ref.repository)
+                or value.get("project_id") != project_ref.project_id
+                or value.get("method_source") != "project"
+                or value.get("project_manifest")
+                != str(project_ref.declaration_path.relative_to(project_ref.repository))
+                or (
+                    project_ref.kind == "internal"
+                    and value.get("private_state_root") != str(project_ref.private_state_root)
+                )
+            ):
+                raise ValueError("Session belongs to a different project")
+            if project_ref.kind == "internal" and (
+                value.get("replica_id") != project_ref.require_replica()
+            ):
+                raise ValueError("Saved-session replica identity changed")
         if value.get("method_source") == "project":
-            from .project import load_runtime_registry, project_context
+            from .project import load_runtime_registry, project_context, project_context_for
             from .runtime_contracts import InvocationPrincipal, RecordScope
 
-            context = project_context(Path(value["project"]))
+            context = (
+                project_context_for(project_ref)
+                if project_ref is not None
+                else project_context(Path(value["project"]))
+            )
             if context["project_id"] != value["project_id"]:
                 raise ValueError("Project identity changed; select the intended project again")
             value.update(context)
@@ -409,7 +551,24 @@ class Store:
         with os.fdopen(fd, "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             value = self.read(session_id)
+            immutable = {
+                key: (key in value, value.get(key))
+                for key in (
+                    "id",
+                    "project",
+                    "project_id",
+                    "project_manifest",
+                    "private_state_root",
+                    "replica_id",
+                    "work_session_id",
+                )
+            }
             result = change(value)
+            if any(
+                (key in value, value.get(key)) != original
+                for key, original in immutable.items()
+            ):
+                raise ValueError("Saved-session project or work-session identity is immutable")
             with session_root_lock(self.root):
                 atomic_json(folder / "session.json", value)
                 _advance_session_generation(self.root)
@@ -498,10 +657,12 @@ class Store:
         *,
         lane: str | None = None,
         worker: str | None = None,
+        project_ref: ProjectRef | None = None,
     ) -> dict:
         from .assessment import inspect_work
 
-        session = self.for_launch(session_id)
+        selected_ref = project_ref or self.project_ref_for_session(session_id)
+        session = self.for_launch(session_id, project_ref=selected_ref)
         if session.get("method_source") != "project":
             raise ValueError("Work selection requires a project-bound session")
         for value in (lane, worker):
@@ -510,7 +671,7 @@ class Store:
             ):
                 raise ValueError("Lane and worker references need 1–500 characters")
         if work_ref is not None:
-            inspect_work(Path(session["project"]), work_ref, sources=[])
+            inspect_work(selected_ref or Path(session["project"]), work_ref, sources=[])
         association = {
             "work_ref": work_ref,
             "lane_ref": lane if work_ref else None,
@@ -518,6 +679,10 @@ class Store:
         }
 
         def change(value: dict) -> dict:
+            if selected_ref is not None:
+                from .project_scope import load_project_ref
+
+                load_project_ref(selected_ref)
             if value.get("project_id") != session["project_id"]:
                 raise ValueError("Session project identity changed")
             value.update(association)

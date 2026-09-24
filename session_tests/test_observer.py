@@ -101,6 +101,10 @@ class ObserverTests(unittest.TestCase):
 
     def test_empty_snapshot_has_six_honest_workstreams(self) -> None:
         result = observer.snapshot(self.project, [])
+        self.assertEqual(result["scope"], "project")
+        self.assertEqual(result["coverage"]["status"], "partial")
+        self.assertEqual(result["coverage"]["label"], "legacy-capped")
+        self.assertFalse(result["coverage"]["total_known"])
         self.assertEqual([w["id"] for w in result["workstreams"]], [w[0] for w in observer.WS])
         self.assertTrue(all(not w["items"] and w["gaps"] for w in result["workstreams"]))
         self.assertEqual(result["stats"]["events"], 0)

@@ -54,6 +54,38 @@ does not own project, entity, runtime, or agent identity.
 A durable, typed envelope from one runtime to another carrying an event, query,
 command, edit request, or response without transferring authority by itself.
 
+## Work sessions and integration
+
+**Saved session**:
+The existing external `session.json` container for a shell, launch sources, and mutable
+work selection. It may exist without a managed work session; its ID is not a work-attempt
+or provider-conversation ID.
+
+**Managed work session**:
+One bounded attempt on one immutable `work_ref`, with its own ID and one saved-session
+ID. Its lifecycle is separate from provider processes and runtime invocations.
+
+**Integration target**:
+An exact local Git branch ref, normally `refs/heads/main`, paired with an explicit
+`local-only` or `remote-required` publication policy. A configured remote does not
+choose the policy.
+
+**Base commit**:
+The exact integration-target commit from which a managed work checkout was created.
+
+**Work checkout**:
+The managed session's isolated Git worktree and branch. Its path, Git repository and
+checkout identities, branch, HEAD, project ID, and replica ID are pinned.
+
+**Integration candidate**:
+The exact commit and tree made by reconciling the frozen work head with the current
+integration target in a temporary integration worktree.
+
+**Finished**:
+The integration candidate is proven on the local integration ref and, when the
+policy is `remote-required`, on the configured remote ref. Cleanup occurs separately;
+provider exit and invocation completion are not finish evidence.
+
 ## Information and agency
 
 **Record scope**:

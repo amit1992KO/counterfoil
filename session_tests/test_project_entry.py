@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shlex
+import subprocess
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stdout
@@ -14,6 +15,13 @@ from unittest.mock import patch
 from astra_session.cli import main
 from astra_session.observer import snapshot
 from astra_session.project import initialize, primitive_store, project_context, revise_method
+from astra_session.project_creation import (
+    InternalProjectRequest,
+    apply_internal_project,
+    preview_internal_project,
+)
+from astra_session.project_scope import resolve_project
+from astra_session.replica import initialize_project_replica
 from astra_session.store import RevisionConflict, Store
 
 
@@ -59,6 +67,26 @@ class EntryTests(unittest.TestCase):
             self.assertEqual(launch.call_args.args[2], "gemini")
             self.assertEqual(self.store.for_launch(sid)["project"], str(self.project))
         self.assertTrue((self.project / "GEMINI.md").exists())
+
+    def test_internal_project_entry_uses_selected_method_and_declaration(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        initialize(self.project)
+        (self.project / "content/alpha").mkdir(parents=True)
+        request = InternalProjectRequest(
+            "project-alpha", "alpha", "Alpha", ("content/alpha",), "entry-alpha"
+        )
+        plan = preview_internal_project(self.project, request)
+        apply_internal_project(self.project, request, plan.digest, request.retry_key)
+        (self.project / ".astra/projects/alpha/METHOD.md").write_text("ALPHA_ENTRY_SENTINEL\n")
+        selected = initialize_project_replica(
+            resolve_project(self.project, "project-alpha"),
+            "00000000-0000-4000-8000-000000000001",
+        )
+        session = self.store.create(selected, "Alpha", project_bound=True)
+        launch = self.store.for_launch(session["id"], project_ref=selected)
+        self.assertEqual(launch["project_manifest"], ".astra/projects/alpha/project.json")
+        self.assertIn("ALPHA_ENTRY_SENTINEL", launch["context"])
+        self.assertNotIn(".astra/METHOD.md\n", launch["context"])
 
     def test_observation_open_does_not_adopt_project(self) -> None:
         self.assertEqual(

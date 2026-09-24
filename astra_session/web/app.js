@@ -1,6 +1,18 @@
 // A browser-native view over the observer. Source text is always rendered as text.
 // Nothing here can read arbitrary local files or control a running worker.
 import { createWorkReview } from "/review.js";
+import {
+	acceptPage,
+	failPage,
+	graphEdges,
+	initialWorkstreamState,
+	pageRequest,
+	safeText,
+	scopeCoverageLabel,
+	scopeEmptyMessage,
+	selectProject,
+	selectWork,
+} from "/workstream_state.js";
 
 (() => {
 	const WS_IDS = ["WS00", "WS01", "WS02", "WS03", "WS04", "WS05"];
@@ -34,6 +46,10 @@ import { createWorkReview } from "/review.js";
 		graphNodes: new Map(),
 		graphLinks: [],
 		editor: null,
+		scoped: initialWorkstreamState(),
+		scopeInitialized: false,
+		scopeRequest: 0,
+		reviewGeneration: 0,
 	};
 
 	const workReview = createWorkReview({ api, openMethod });
@@ -115,7 +131,7 @@ import { createWorkReview } from "/review.js";
 		return true;
 	}
 
-	function workstreams() {
+	function legacyWorkstreams() {
 		const observed = list(state.snapshot?.workstreams);
 		return WS_IDS.map(
 			(id) =>
@@ -127,6 +143,158 @@ import { createWorkReview } from "/review.js";
 					gaps: ["No workstream evidence was supplied by the observer."],
 				},
 		);
+	}
+
+	function workstreams() {
+		const observed = list(state.scoped.workstreams);
+		return WS_IDS.map(
+			(id) =>
+				observed.find((ws) => ws.id === id) || {
+					id,
+					name: id,
+					summary: "No scoped page has been captured yet.",
+					items: [],
+					coverage: null,
+				},
+		);
+	}
+
+	function renderScope() {
+		const scoped = state.scoped;
+		$("scope-label").textContent = scoped.scopeLabel;
+		$("scope-reference").textContent = scoped.workRef || "";
+		$("scope-status").textContent = scoped.error
+			? scoped.error
+			: scoped.loading
+				? "Reading an exact scoped page…"
+				: scoped.captureId
+					? `Capture ${scoped.captureId.slice(0, 12)} · ${scoped.nextCursor ? "More evidence is available from the server." : "No next page in the captured set."}`
+					: "No scoped page has been captured. Select a saved work or explicit project context.";
+		$("saved-work-scope").disabled = !state.snapshot?.session?.work_ref;
+		$("saved-work-scope").setAttribute(
+			"aria-pressed",
+			String(
+				scoped.scope === "work" &&
+					scoped.workRef === state.snapshot?.session?.work_ref,
+			),
+		);
+		$("project-scope").setAttribute(
+			"aria-pressed",
+			String(scoped.scope === "project"),
+		);
+		const shared = $("shared-context");
+		const edges = $("scoped-edges");
+		edges.replaceChildren();
+		const proven = scoped.workRef
+			? graphEdges(
+					scoped.workstreams.flatMap((ws) => list(ws.items)),
+					scoped.workRef,
+				)
+			: [];
+		for (const edge of proven)
+			edges.append(
+				make(
+					"p",
+					"context-entry scoped-edge",
+					`${safeText(edge.from)} → ${safeText(edge.to)} · ${cleanLabel(edge.relation)} · ${cleanLabel(edge.ownership)}`,
+				),
+			);
+		if (!proven.length)
+			edges.append(
+				make(
+					"p",
+					"",
+					scoped.error
+						? "Scoped relationships are unavailable."
+						: "No explicit owner relationship captured.",
+				),
+			);
+		shared.replaceChildren();
+		for (const item of list(scoped.sharedContext))
+			shared.append(
+				make(
+					"p",
+					"context-entry",
+					`${safeText(item.label || item.id)} · ${safeText(item.owner_ref)}`,
+				),
+			);
+		if (!scoped.sharedContext.length)
+			shared.append(
+				make(
+					"p",
+					"",
+					scoped.error
+						? "Shared context is unavailable."
+						: "No shared context captured in this page.",
+				),
+			);
+		const unknown = $("unattributed-context");
+		unknown.replaceChildren();
+		for (const item of list(scoped.unattributed))
+			unknown.append(
+				make(
+					"p",
+					"context-entry",
+					`${safeText(item.status || "unattributed")} · ${safeText(item.provider || item.owner_ref || "source unknown")}`,
+				),
+			);
+		if (!scoped.unattributed.length)
+			unknown.append(
+				make(
+					"p",
+					"",
+					scoped.error
+						? "Unattributed inputs are unavailable."
+						: "No unattributed inputs reported in this page.",
+				),
+			);
+		$("more-workstream-items").hidden =
+			!scoped.nextCursor || scoped.loading || !!scoped.error;
+	}
+
+	async function loadScopedPage(reset = false) {
+		if (!state.snapshot?.session?.project_id || state.scoped.scope === "none")
+			return;
+		if (reset) {
+			state.scoped =
+				state.scoped.scope === "work"
+					? selectWork(state.scoped, state.scoped.workRef)
+					: selectProject(state.scoped);
+		}
+		const generation = state.scoped.generation;
+		const cursor = state.scoped.nextCursor;
+		const request = ++state.scopeRequest;
+		const query = pageRequest(
+			state.scoped,
+			state.snapshot.session.project_id,
+			state.snapshot.session.replica_id,
+		);
+		state.scoped = { ...state.scoped, loading: true, error: "" };
+		renderScope();
+		try {
+			const page = await api(`/api/workstreams?${query}`);
+			if (
+				request !== state.scopeRequest ||
+				generation !== state.scoped.generation
+			)
+				return;
+			state.scoped = acceptPage(state.scoped, page, generation, cursor);
+			state.renderKeys.clear();
+			renderScope();
+			renderNavigation();
+			renderWorkstream();
+		} catch (error) {
+			if (
+				request !== state.scopeRequest ||
+				generation !== state.scoped.generation
+			)
+				return;
+			state.scoped = failPage(state.scoped, error, generation, cursor);
+			state.renderKeys.clear();
+			renderScope();
+			renderNavigation();
+			renderWorkstream();
+		}
 	}
 
 	function entityId(value) {
@@ -274,10 +442,32 @@ import { createWorkReview } from "/review.js";
 				state.selection = null;
 				state.scope = null;
 				state.renderKeys.clear();
+				state.scopeInitialized = false;
+				state.scopeRequest += 1;
+				state.scoped = initialWorkstreamState();
 				$("method-dialog").close();
 				$("event-filters").reset();
 			}
 			state.snapshot = snapshot;
+			if (!state.scopeInitialized) {
+				state.scopeInitialized = true;
+				const chosen = snapshot.session.work_ref
+					? selectWork(state.scoped, snapshot.session.work_ref)
+					: {
+							...initialWorkstreamState(),
+							scope: "none",
+							scopeLabel: "No selected work",
+						};
+				state.scoped =
+					chosen === state.scoped
+						? {
+								...initialWorkstreamState(),
+								scope: "none",
+								scopeLabel: "Saved work reference is unsupported",
+							}
+						: chosen;
+				if (state.scoped.scope === "work") loadScopedPage();
+			}
 			state.lastSuccess = Date.now();
 			state.lastFailure = "";
 			$("auth-panel").hidden = true;
@@ -371,6 +561,7 @@ import { createWorkReview } from "/review.js";
 		$("capture-time").title = dateLabel(snapshot.observed_at, true);
 		updateFreshness();
 		renderNavigation();
+		renderScope();
 		renderCoverage();
 		renderGraph();
 		renderWorkstream();
@@ -394,9 +585,11 @@ import { createWorkReview } from "/review.js";
 					ws.id,
 					ws.name,
 					list(ws.items).length,
-					list(ws.gaps).length,
+					ws.coverage,
 				]),
 				state.view,
+				state.scoped.error,
+				state.scoped.captureId,
 			])
 		) {
 			const nav = $("ws-navigation");
@@ -404,15 +597,23 @@ import { createWorkReview } from "/review.js";
 			for (const ws of streams) {
 				const button = make(
 					"button",
-					`nav-button ${state.view === ws.id ? "active" : ""} ${list(ws.gaps).length ? "has-gap" : ""}`,
+					`nav-button ${state.view === ws.id ? "active" : ""} ${Object.keys(ws.coverage?.omitted_by_reason || {}).length ? "has-gap" : ""}`,
 				);
 				button.type = "button";
-				button.title = `${ws.id} ${string(ws.name)}: ${list(ws.items).length} evidence items, ${list(ws.gaps).length} gaps`;
+				button.title = `${ws.id} ${string(ws.name)}: ${scopeCoverageLabel(state.scoped, ws.coverage, list(ws.items).length)}`;
 				if (state.view === ws.id) button.setAttribute("aria-current", "page");
 				button.append(
 					make("span", "ws-nav-code", ws.id),
 					make("span", "ws-nav-name", ws.name || ws.id),
-					make("span", "ws-nav-count", list(ws.items).length),
+					make(
+						"span",
+						"ws-nav-count",
+						scopeCoverageLabel(
+							state.scoped,
+							ws.coverage,
+							list(ws.items).length,
+						),
+					),
 				);
 				button.addEventListener("click", () => showView(ws.id));
 				nav.append(button);
@@ -432,7 +633,7 @@ import { createWorkReview } from "/review.js";
 	}
 
 	function renderCoverage() {
-		const streams = workstreams();
+		const streams = legacyWorkstreams();
 		const stats = state.snapshot.stats || {};
 		const captureProblems = [
 			["malformed_lines", "malformed log lines skipped"],
@@ -481,7 +682,9 @@ import { createWorkReview } from "/review.js";
 			for (const [key, label] of captureProblems)
 				parts.push(`${stats[key]} ${label}`);
 			const details = make("details");
-			details.append(make("summary", "", parts.join(" · ")));
+			details.append(
+				make("summary", "", `Project observer · ${parts.join(" · ")}`),
+			);
 			const items = make("ul");
 			for (const [key, label] of captureProblems)
 				items.append(make("li", "", `${stats[key]} ${label}.`));
@@ -559,7 +762,8 @@ import { createWorkReview } from "/review.js";
 		$("workstream-view").hidden = !WS_IDS.includes(view);
 		$("sources-view").hidden = view !== "sources";
 		$("work-review-view").hidden = view !== "work";
-		$("timeline-section").hidden = view === "sources" || view === "work";
+		$("timeline-section").hidden =
+			view === "sources" || view === "work" || WS_IDS.includes(view);
 		document.querySelector(".observation-label").textContent =
 			view === "work" ? "Explicit checks & reviews" : "Read-only observation";
 		$("page-title").textContent =
@@ -622,7 +826,7 @@ import { createWorkReview } from "/review.js";
 					addLink(`lane:${laneId}`, `workstream:${ws}`);
 			}
 		}
-		for (const ws of workstreams()) {
+		for (const ws of legacyWorkstreams()) {
 			for (const item of list(ws.items)) {
 				const laneId = entityId(item.lane);
 				if (laneId) {
@@ -652,7 +856,7 @@ import { createWorkReview } from "/review.js";
 				model.lanes,
 				model.workers,
 				model.links,
-				workstreams(),
+				legacyWorkstreams(),
 				state.graphExpanded,
 				state.selection?.type,
 				state.selection?.id,
@@ -706,7 +910,7 @@ import { createWorkReview } from "/review.js";
 			node.append(meta);
 			workerBox.append(node);
 		}
-		for (const ws of workstreams()) {
+		for (const ws of legacyWorkstreams()) {
 			const node = graphNode("workstream", ws, ws.name || ws.id);
 			node.classList.add("ws-node");
 			node.classList.toggle("has-evidence", !!list(ws.items).length);
@@ -716,7 +920,7 @@ import { createWorkReview } from "/review.js";
 			const meta = make(
 				"span",
 				"graph-node-meta",
-				`${list(ws.items).length} evidence items`,
+				`${list(ws.items).length} project-capped items`,
 			);
 			if (list(ws.gaps).length)
 				meta.append(status(`${list(ws.gaps).length} gaps`));
@@ -752,7 +956,7 @@ import { createWorkReview } from "/review.js";
 				`Showing ${lanes.length}/${model.lanes.length} lanes and ${workers.length}/${model.workers.length} workers.`,
 			);
 		parts.push(
-			`${displayedLinks.length} visible relationships. Select a node to inspect its evidence.`,
+			`${displayedLinks.length} visible project-context relationships. Legacy totals unknown.`,
 		);
 		$("graph-scope").textContent = parts.join(" ");
 		requestAnimationFrame(drawGraphEdges);
@@ -817,16 +1021,36 @@ import { createWorkReview } from "/review.js";
 		if (!WS_IDS.includes(state.view)) return;
 		const ws = workstreams().find((item) => item.id === state.view);
 		if (
-			!changed("workstream", [ws, state.selection?.type, state.selection?.id])
+			!changed("workstream", [
+				ws,
+				state.selection?.type,
+				state.selection?.id,
+				state.scoped.error,
+				state.scoped.captureId,
+			])
 		)
 			return;
 		$("workstream-title").textContent = ws.name || ws.id;
-		$("workstream-summary").textContent = string(ws.summary);
-		$("workstream-count").textContent =
-			`${list(ws.items).length} evidence items`;
+		$("workstream-summary").textContent = state.scoped.error
+			? "Scoped page unavailable."
+			: string(ws.summary);
+		$("workstream-count").textContent = scopeCoverageLabel(
+			state.scoped,
+			ws.coverage,
+			list(ws.items).length,
+		);
 		const gaps = $("workstream-gaps");
 		gaps.replaceChildren();
-		for (const gap of list(ws.gaps)) gaps.append(make("p", "gap-row", gap));
+		for (const [reason, amount] of Object.entries(
+			ws.coverage?.omitted_by_reason || {},
+		))
+			gaps.append(
+				make("p", "gap-row", `${amount} omitted · ${cleanLabel(reason)}`),
+			);
+		if (ws.coverage && !ws.coverage.total_known)
+			gaps.append(
+				make("p", "gap-row", "Total unknown; this capture is partial."),
+			);
 		const items = $("workstream-items");
 		items.replaceChildren();
 		for (const [index, item] of list(ws.items).entries()) {
@@ -837,8 +1061,8 @@ import { createWorkReview } from "/review.js";
 			};
 			const button = evidenceRow(
 				entity.label || entity.id,
-				`${entity.lane ? `${laneName(entityId(entity.lane))} · ` : ""}${sourceLabel(entity.source)}`,
-				entity.status,
+				`${entity.owner_ref || "Owner unknown"} · ${cleanLabel(entity.ownership || "unknown")} · ${cleanLabel(entity.relation || "unattributed")}`,
+				entity.ownership,
 			);
 			button.classList.toggle(
 				"selected",
@@ -851,9 +1075,15 @@ import { createWorkReview } from "/review.js";
 		if (!list(ws.items).length)
 			empty(
 				items,
-				"No evidence captured for this workstream",
-				"Inspect the capture gaps above and the source list. The observer has not established activity or acceptance here.",
+				state.scoped.error
+					? "Scoped evidence unavailable"
+					: state.scoped.captureId
+						? "No scoped evidence captured"
+						: "Awaiting scoped page",
+				scopeEmptyMessage(state.scoped, ws.coverage),
 			);
+		$("more-workstream-items").hidden =
+			!state.scoped.nextCursor || state.scoped.loading || !!state.scoped.error;
 	}
 
 	function evidenceRow(title, subtitle, stateValue) {
@@ -1324,7 +1554,22 @@ import { createWorkReview } from "/review.js";
 		title.tabIndex = -1;
 		panel.append(title);
 		if (entity.status) panel.append(status(entity.status));
-		if (type === "event" || type === "item") {
+		if (type === "item") {
+			addMeta(panel, [
+				["Owner reference", entity.owner_ref],
+				["Ownership", entity.ownership],
+				["Relation", entity.relation],
+				["Workstream", entity.workstream],
+			]);
+			panel.append(
+				make(
+					"p",
+					"inspector-description",
+					entity.summary || "No summary supplied",
+				),
+			);
+			addRaw(inspectorSection(panel, "Exact source pin"), entity.source_pin);
+		} else if (type === "event") {
 			addMeta(panel, [
 				["Time", entity.time ? dateLabel(entity.time, true) : ""],
 				["Kind", cleanLabel(entity.kind)],
@@ -1658,7 +1903,44 @@ import { createWorkReview } from "/review.js";
 		$("session-token").value = "";
 		refresh();
 	});
-	$("refresh-button").addEventListener("click", refresh);
+	$("refresh-button").addEventListener("click", async () => {
+		await refresh();
+		if (state.snapshot && state.scoped.scope !== "none") loadScopedPage(true);
+	});
+	$("saved-work-scope").addEventListener("click", () => {
+		const ref = state.snapshot?.session?.work_ref;
+		if (!ref) return;
+		const chosen = selectWork(state.scoped, ref);
+		if (chosen === state.scoped) return;
+		state.scopeRequest += 1;
+		state.scoped = chosen;
+		state.renderKeys.clear();
+		render();
+		loadScopedPage();
+	});
+	$("project-scope").addEventListener("click", () => {
+		state.scopeRequest += 1;
+		state.scoped = selectProject(state.scoped);
+		state.renderKeys.clear();
+		render();
+		loadScopedPage();
+	});
+	document.addEventListener("astra:work-selection", (event) => {
+		const { workRef, generation } = event.detail || {};
+		if (!Number.isInteger(generation) || generation <= state.reviewGeneration)
+			return;
+		const chosen = selectWork(state.scoped, workRef);
+		if (chosen === state.scoped) return;
+		state.reviewGeneration = generation;
+		state.scopeRequest += 1;
+		state.scoped = chosen;
+		state.renderKeys.clear();
+		render();
+		loadScopedPage();
+	});
+	$("more-workstream-items").addEventListener("click", () => {
+		if (state.scoped.nextCursor && !state.scoped.loading) loadScopedPage();
+	});
 	$("overview-nav").addEventListener(
 		"click",
 		() => state.snapshot && showView("overview"),

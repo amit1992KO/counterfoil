@@ -21,6 +21,7 @@ from .project import (
     BRIDGE,
     END,
     ENTRY_FILES,
+    LEGACY_BRIDGE,
     MANIFEST,
     SETUP_PENDING,
     START,
@@ -457,7 +458,11 @@ def _setup_body(after: bytes, name: str) -> str:
         raise ValueError("Invalid setup output markers")
     if name in ENTRY_FILES:
         text = after.decode().replace("\r\n", "\n")
-        if text.count(START) != 1 or text.count(END) != 1 or BRIDGE not in text:
+        if (
+            text.count(START) != 1
+            or text.count(END) != 1
+            or (BRIDGE not in text and LEGACY_BRIDGE not in text)
+        ):
             raise ValueError("Invalid setup adoption bridge")
     body = after[after.index(start) + len(start) : after.index(end)]
     ending = _line_ending(after)

@@ -17,7 +17,15 @@ from unittest.mock import patch
 from astra_session.app import make_server
 from astra_session.cli import terminal_command
 from astra_session.launch import launch, matching_codex_log, provider_command
-from astra_session.store import DEFAULT_METHOD, RevisionConflict, Store
+from astra_session.project import initialize, project_context
+from astra_session.store import (
+    DEFAULT_METHOD,
+    RevisionConflict,
+    Store,
+    session_root_generation,
+)
+from astra_session.work_session import WorkSessionIdentity
+from astra_session.work_session_store import WorkSessionStore
 
 
 class SessionTests(unittest.TestCase):
@@ -31,6 +39,23 @@ class SessionTests(unittest.TestCase):
         self.session = self.store.create(self.project, "Operator test")
         self.sid = self.session["id"]
 
+    def _managed_session(self, work_session_id: str = "work-123") -> dict:
+        initialize(self.project)
+        identity = WorkSessionIdentity(
+            work_session_id=work_session_id,
+            project_id=project_context(self.project)["project_id"],
+            project_path=str(self.project),
+            work_ref="file:work/example.json",
+            integration_ref="refs/heads/main",
+            publication="local-only",
+        )
+        WorkSessionStore(self.store.root).create(
+            identity, request_digest="a" * 64, retry_key="create-1"
+        )
+        return self.store.create(
+            self.project, project_bound=True, work_session_id=work_session_id
+        )
+
     def test_private_state_and_project_unchanged(self) -> None:
         self.assertEqual(list(self.project.iterdir()), [])
         path = self.store.directory(self.sid) / "session.json"
@@ -40,6 +65,73 @@ class SessionTests(unittest.TestCase):
             Store(self.project / "state").create(self.project)
         with self.assertRaises(ValueError):
             self.store.read("../../escape")
+
+    def test_managed_binding_is_opt_in_and_validated_at_create(self) -> None:
+        original = (self.store.directory(self.sid) / "session.json").read_bytes()
+        self.assertNotIn("work_session_id", self.store.read(self.sid))
+        with self.assertRaises(ValueError):
+            self.store.create(self.project, work_session_id="work-123")
+        managed = self._managed_session()
+        self.assertEqual(managed["work_session_id"], "work-123")
+        self.assertEqual(self.store.read(managed["id"])["work_session_id"], "work-123")
+        self.assertEqual(
+            (self.store.directory(self.sid) / "session.json").read_bytes(), original
+        )
+        for invalid in ("", "../escape", "x" * 81, 7):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.store.create(self.project, project_bound=True, work_session_id=invalid)
+
+    def test_managed_binding_requires_matching_existing_journal(self) -> None:
+        initialize(self.project)
+        with self.assertRaises(ValueError):
+            self.store.create(self.project, project_bound=True, work_session_id="absent")
+        identity = WorkSessionIdentity(
+            work_session_id="wrong-path",
+            project_id=project_context(self.project)["project_id"],
+            project_path=str(self.root / "another-project"),
+            work_ref="file:work/example.json",
+            integration_ref="refs/heads/main",
+            publication="local-only",
+        )
+        WorkSessionStore(self.store.root).create(
+            identity, request_digest="a" * 64, retry_key="create-1"
+        )
+        with self.assertRaises(ValueError):
+            self.store.create(self.project, project_bound=True, work_session_id="wrong-path")
+
+    def test_managed_binding_is_one_saved_session_per_work_attempt(self) -> None:
+        first = self._managed_session()
+        with self.assertRaises(ValueError):
+            self.store.create(self.project, project_bound=True, work_session_id="work-123")
+        self.assertEqual(self.store.read(first["id"])["work_session_id"], "work-123")
+
+    def test_update_cannot_rebind_project_path_or_work_session(self) -> None:
+        managed = self._managed_session()
+        for session_id, changed in (
+            (managed["id"], {"work_session_id": "other-work"}),
+            (managed["id"], {"project": str(self.root)}),
+            (managed["id"], {"project_id": "invented"}),
+            (managed["id"], {"id": "other-session"}),
+            (self.sid, {"work_session_id": "work-123"}),
+        ):
+            with self.subTest(changed=changed):
+                path = self.store.directory(session_id) / "session.json"
+                before = path.read_bytes()
+                generation = session_root_generation(self.store.root)
+                with self.assertRaises(ValueError):
+                    self.store.update(
+                        session_id, lambda value, changed=changed: value.update(changed)
+                    )
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(session_root_generation(self.store.root), generation)
+
+    def test_update_cannot_delete_managed_binding(self) -> None:
+        managed = self._managed_session()
+        session_id = managed["id"]
+        before = self.store.read(session_id)
+        with self.assertRaises(ValueError):
+            self.store.update(session_id, lambda value: value.pop("work_session_id"))
+        self.assertEqual(self.store.read(session_id), before)
 
     def test_revision_race_has_one_winner_and_durable_history(self) -> None:
         method = dict(DEFAULT_METHOD, WS02="Stop when the material uncertainty is resolved.")

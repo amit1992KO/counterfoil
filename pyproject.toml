@@ -1,6 +1,6 @@
 [project]
 name = "astra-harness-reference"
-version = "0.7.0"
+version = "0.8.0"
 description = "Durable projects, disposable model sessions, and a receipt for everything in between."
 requires-python = ">=3.11"
 dependencies = []

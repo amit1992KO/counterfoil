@@ -10,13 +10,18 @@ import shlex
 import sqlite3
 import threading
 from collections.abc import Callable
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, assessment, handoff
-from .assessment_sources import identity
+from .assessment_sources import ProjectTarget, admitted_path, identity, owner_manifest
+from .git_workspace import inspect_git_identity
 from .launch import observed_launch
+from .loadouts import _definitions, resolve_loadout
+from .primitives import IDENTIFIER
+from .project_scope import ProjectRef, load_project_ref, main_project_ref, resolve_project
 from .review_cli import selected_sources
 from .runtime_facade import (
     FacadeError,
@@ -30,8 +35,32 @@ from .runtime_facade import (
     map_facade_error,
 )
 from .store import RevisionConflict, Store, atomic_json, now
+from .work_session_store import WorkSessionStore
+from .workspace_registry import _identity_row
+from .workspace_status import _checkout_id, workspace_status
+from .workstream_projection import (
+    CursorCodec,
+    ProjectionScope,
+    _scope_key,
+    project_workstreams,
+)
 
 WEB = Path(__file__).parent / "web"
+
+
+def _session_sources_for_project(sources: list[dict], project: ProjectTarget) -> list[dict]:
+    """Bind saved internal-session logs without rewriting an explicit other-project ID."""
+    if not isinstance(project, ProjectRef) or project.kind != "internal":
+        return sources
+    bound = []
+    for source in sources:
+        if (
+            not isinstance(source, dict)
+            or source.get("project_id", project.project_id) != project.project_id
+        ):
+            raise ValueError("Native source is not bound to the selected project")
+        bound.append({**source, "project_id": project.project_id})
+    return bound
 
 
 class Inspector:
@@ -40,9 +69,11 @@ class Inspector:
         self.session_id = session_id
         self.lock = threading.Lock()
 
-    def context(self) -> tuple[dict, Path, dict]:
+    def context(self) -> tuple[dict, ProjectTarget, dict]:
         session = self.store.for_launch(self.session_id)
-        project = Path(session["project"])
+        project = self.store.project_ref_for_session(self.session_id) or Path(
+            session["project"]
+        )
         context = identity(project)
         context["writable"] = bool(
             context["adopted"] and session.get("method_source") == "project"
@@ -62,10 +93,295 @@ class Inspector:
             },
         }
 
+    def scoped_project(self, params: dict[str, str]) -> tuple[ProjectRef, dict, dict]:
+        """Bind a browser read to the exact saved project and current checkout."""
+        saved = self.store.read(self.session_id)
+        if saved.get("method_source") != "project":
+            raise FacadeError("identity-mismatch", 400, "Project-bound session required")
+        try:
+            ref = self.store.project_ref_for_session(self.session_id)
+            if ref is None:
+                ref = (
+                    main_project_ref(Path(saved["project"]))
+                    if saved.get("project_manifest") == ".astra/project.json"
+                    else resolve_project(Path(saved["project"]), saved["project_id"])
+                )
+            manifest = load_project_ref(ref)
+            identity = inspect_git_identity(ref.repository)
+            key = {
+                "repository_id": str(_identity_row(identity)["repository_id"]),
+                "project_id": ref.project_id,
+                "checkout_id": _checkout_id(identity),
+            }
+            if ref.replica_id is not None:
+                key["replica_id"] = ref.replica_id
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise FacadeError("identity-mismatch", 400, "Saved project unavailable") from exc
+        if (
+            saved.get("project") != str(ref.repository)
+            or saved.get("project_id") != ref.project_id
+            or saved.get("project_manifest")
+            != str(ref.declaration_path.relative_to(ref.repository))
+            or (
+                ref.kind == "internal"
+                and (
+                    saved.get("private_state_root") != str(ref.private_state_root)
+                    or saved.get("replica_id") != ref.replica_id
+                )
+            )
+            or any(params.get(name) != value for name, value in key.items())
+            or ("replica_id" in params and ref.replica_id is None)
+        ):
+            raise FacadeError("identity-mismatch", 400, "Selected project key changed")
+        return ref, manifest, key
+
+    def scoped_workspace_status(self, ref: ProjectRef, key: dict) -> tuple[dict, dict]:
+        """Return only the selected row, even when the registry has other projects."""
+        view = workspace_status(self.store.root, ref.repository)
+        matches = [
+            (repository, project)
+            for repository in view.repositories
+            if repository.path == ref.repository
+            for project in repository.projects
+            if asdict(project.key) == {**key, "replica_id": ref.replica_id}
+        ]
+        if len(matches) != 1:
+            raise FacadeError("workspace-unavailable", 503, "Selected status unavailable")
+        repository, project = matches[0]
+        repository_row = {
+            "repository_id": repository.repository_id,
+            "display_label": ref.repository.name,
+            "availability": repository.availability,
+            "reasons": [asdict(reason) for reason in repository.reasons],
+            "projects": [asdict(project)],
+        }
+        return repository_row, asdict(project)
+
+    def project_read(self, path: str, params: dict[str, str]) -> dict:
+        ref, manifest, key = self.scoped_project(params)
+        if path in {"/api/workspace", "/api/project"}:
+            repository, project = self.scoped_workspace_status(ref, key)
+            if path == "/api/workspace":
+                return {
+                    "schema": "astra-workspace-view-v1",
+                    "result": {"repositories": [repository], "reasons": []},
+                }
+            return {
+                "schema": "astra-project-detail-v1",
+                "project": project,
+                "declaration": {
+                    "kind": ref.kind,
+                    "slug": ref.slug,
+                    "display_name": manifest.get("display_name", "Main"),
+                    "content_scope": list(ref.content_scope),
+                    "default_loadout_id": manifest.get("default_loadout_id"),
+                },
+            }
+        if path == "/api/loadouts":
+            _, loadouts, default = _definitions(
+                ref.repository, manifest, kind=ref.kind, content_scope=ref.content_scope
+            )
+            rows = [asdict(item) for item in loadouts.values()]
+            if ref.kind == "main" and not rows:
+                rows = [{"loadout_id": "default", "revision": None, "virtual": True}]
+                default = "default"
+            return {
+                "schema": "astra-loadout-list-v1",
+                "result": {
+                    "project_id": ref.project_id,
+                    "replica_id": ref.replica_id,
+                    "default_loadout_id": default,
+                    "loadouts": rows,
+                },
+            }
+        loadout_id = params["loadout_id"]
+        if IDENTIFIER.fullmatch(loadout_id) is None:
+            raise FacadeError("invalid-request", 400, "Invalid loadout ID")
+        try:
+            resolution = resolve_loadout(ref, loadout_id, byte_limit=256_000)
+        except ValueError as exc:
+            if str(exc) == "Unknown loadout ID":
+                raise FacadeError("loadout-not-found", 404, "Unknown loadout") from exc
+            raise FacadeError("loadout-unavailable", 503, "Loadout unavailable") from exc
+        result = asdict(resolution)
+        for source in result["sources"]:
+            source.pop("supplied_text", None)
+        result["fully_loaded"] = resolution.fully_loaded
+        return {"schema": "astra-loadout-resolution-v1", "result": result}
+
+    def workstreams(self, params: dict[str, str], codec: CursorCodec) -> dict:
+        """Read one authenticated projection without refreshing the mutable observer."""
+        saved = self.store.read(self.session_id)
+        if saved.get("method_source") != "project":
+            raise FacadeError("identity-mismatch", 400, "Project-bound session required")
+        try:
+            ref = self.store.project_ref_for_session(self.session_id)
+            if ref is None:
+                ref = resolve_project(Path(saved["project"]), saved["project_id"])
+            load_project_ref(ref)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise FacadeError("identity-mismatch", 400, "Saved project route changed") from exc
+        if (
+            saved.get("project") != str(ref.repository)
+            or saved.get("project_id") != ref.project_id
+            or saved.get("project_manifest")
+            != str(ref.declaration_path.relative_to(ref.repository))
+            or (
+                ref.kind == "internal"
+                and (
+                    saved.get("private_state_root") != str(ref.private_state_root)
+                    or saved.get("replica_id") != ref.replica_id
+                )
+            )
+            or params["project_id"] != ref.project_id
+            or params.get("replica_id") != ref.replica_id
+            or (
+                "work_session_id" in params
+                and params["work_session_id"] != saved.get("work_session_id")
+            )
+        ):
+            raise FacadeError("identity-mismatch", 400, "Project or session identity mismatch")
+        if saved.get("work_session_id") is not None:
+            try:
+                lifecycle = WorkSessionStore(self.store.root).read(saved["work_session_id"])
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise FacadeError(
+                    "identity-mismatch", 400, "Saved work session unavailable"
+                ) from exc
+            if (
+                lifecycle.identity.project_id != ref.project_id
+                or lifecycle.identity.project_path != str(ref.repository)
+                or lifecycle.identity.work_ref != saved.get("work_ref")
+            ):
+                raise FacadeError("identity-mismatch", 400, "Saved work session changed")
+        scope_name = params["scope"]
+        if (
+            scope_name not in {"work", "project"}
+            or (scope_name == "work" and "work_ref" not in params)
+            or (scope_name == "project" and "work_ref" in params)
+        ):
+            raise FacadeError("invalid-request", 400, "Explicit work or project scope required")
+        work_ref = params.get("work_ref")
+        if work_ref is not None:
+            try:
+                manifest = owner_manifest(ref)
+                binding = manifest["bindings"]["work"]
+                if work_ref.startswith("file:"):
+                    if binding["kind"] != "files":
+                        raise ValueError("Work is not file-owned")
+                    relative = work_ref[5:].split("#", 1)[0]
+                    owner = admitted_path(ref, relative)
+                    root = ref.repository / binding["path"]
+                    if owner != root and not owner.is_relative_to(root):
+                        raise ValueError("Work is outside its declared owner")
+                elif work_ref.startswith("record:"):
+                    if binding["kind"] != "sqlite":
+                        raise ValueError("Work is not record-owned")
+                else:
+                    raise ValueError("Unsupported work reference")
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise FacadeError(
+                    "identity-mismatch", 400, "Work is outside selected project"
+                ) from exc
+        try:
+            scope = ProjectionScope(
+                scope=scope_name,
+                work_ref=work_ref,
+                work_session_id=saved.get("work_session_id"),
+                saved_session_id=self.session_id,
+                filters=(params["ws"],) if "ws" in params else (),
+            )
+        except ValueError as exc:
+            raise FacadeError("invalid-request", 400, "Invalid workstream scope") from exc
+        limit = _runtime_limit(params.get("limit"))
+        cursor = params.get("cursor")
+        if cursor is not None:
+            if len(cursor) > 8000:
+                raise FacadeError("invalid-request", 400, "Cursor exceeds 8000 characters")
+            try:
+                payload = codec.decode(cursor)
+            except ValueError as exc:
+                raise FacadeError("invalid-cursor", 400, "Invalid cursor") from exc
+            if payload.get("key") != _scope_key(ref, scope, limit):
+                raise FacadeError("invalid-cursor", 400, "Cursor scope mismatch")
+        raw_sources = saved.get("sources", [])
+        launches = saved.get("launches", [])
+        if (
+            not isinstance(raw_sources, list)
+            or len(raw_sources) > 4096
+            or any(not isinstance(source, dict) for source in raw_sources)
+            or not isinstance(launches, list)
+            or len(launches) > 4096
+            or any(not isinstance(launch, dict) for launch in launches)
+        ):
+            raise FacadeError("identity-mismatch", 400, "Saved source association is invalid")
+        for source in raw_sources:
+            if (
+                source.get("project_id") not in (None, ref.project_id)
+                or source.get("project") not in (None, str(ref.repository))
+                or source.get("replica_id") not in (None, ref.replica_id)
+            ):
+                raise FacadeError("identity-mismatch", 400, "Native source identity mismatch")
+        # selected_sources may try to recover a historical Codex native ID from
+        # log bytes. The projection needs only the saved Astra receipt ID here,
+        # so supply that alias before filtering and keep this preflight read-only.
+        prepared = [
+            {**source, "launch_id": source.get("launch_id") or source.get("run_id")}
+            for source in raw_sources
+        ]
+        candidates = (
+            prepared
+            if scope_name == "project"
+            else selected_sources({**saved, "sources": prepared}, work_ref or "")
+            + [source for source in prepared if source.get("work_ref") is None]
+        )
+        overflow = max(0, len(candidates) - 24)
+        sources = []
+        for source in candidates[:24]:
+            # An exact saved launch receipt, not today's selected Work, authorizes
+            # attaching missing project/replica fields before native byte reads.
+            receipt = next(
+                (
+                    launch
+                    for launch in launches
+                    if launch.get("id") == source.get("launch_id")
+                    and launch.get("provider") == source.get("provider")
+                    and launch.get("work_ref") == source.get("work_ref")
+                    and (scope_name == "project" or source.get("work_ref") == work_ref)
+                    and launch.get("project_id", ref.project_id) == ref.project_id
+                    and launch.get("log_path") == source.get("path")
+                ),
+                None,
+            )
+            if receipt is None:
+                sources.append({"provider": source.get("provider"), "work_ref": None})
+            else:
+                sources.append(
+                    {
+                        **source,
+                        "project_id": ref.project_id,
+                        "project": str(ref.repository),
+                        "replica_id": ref.replica_id,
+                    }
+                )
+        page = project_workstreams(
+            ref, sources, scope, cursor_codec=codec, cursor=cursor, limit=limit
+        )
+        if overflow:
+            page["coverage"]["status"] = "partial"
+            page["coverage"]["total_known"] = False
+            page["coverage"]["omitted_by_reason"]["native-source-cap"] = overflow
+            page["limits"].append(
+                "Native source candidate cap: 24; omitted candidates were not read."
+            )
+        return page
+
     def work_detail(self, work_ref: str) -> dict:
         session, project, context = self.context()
         snapshot = assessment.inspect_work(
-            project, work_ref, sources=selected_sources(session, work_ref)
+            project,
+            work_ref,
+            sources=_session_sources_for_project(selected_sources(session, work_ref), project),
         )
         return {
             "project_id": context["project_id"],
@@ -123,7 +439,9 @@ class Inspector:
                 return assessment.assess(
                     project,
                     work_ref,
-                    sources=selected_sources(session, work_ref),
+                    sources=_session_sources_for_project(
+                        selected_sources(session, work_ref), project
+                    ),
                     persist=data["persist"],
                     input_file=data["input_file"],
                 )
@@ -143,14 +461,16 @@ class Inspector:
                     data["rationale"],
                     expected_digest=data["expected_digest"],
                 )
+            if not isinstance(project, Path):
+                raise ValueError("Internal handoff requires a project-scoped handoff service")
             return handoff.preview_handoff(project, work_ref, budget=data["budget"])
 
     def state(self) -> dict:
         from .observer import snapshot
 
         with self.lock:
-            session = self.store.for_launch(self.session_id)
-            data = snapshot(Path(session["project"]), session["sources"])
+            session, project, _ = self.context()
+            data = snapshot(project, _session_sources_for_project(session["sources"], project))
             versions = {}
             for source in data.get("sources", []):
                 path = source.get("path")
@@ -201,9 +521,13 @@ class Inspector:
             )
             if session.get("method_source") == "project":
                 from .project import load_project, read_json, safe_path
+                from .project_scope import load_project_ref
 
                 project = Path(session["project"])
-                manifest = load_project(project)
+                selected_ref = self.store.project_ref_for_session(self.session_id)
+                manifest = (
+                    load_project_ref(selected_ref) if selected_ref else load_project(project)
+                )
                 data["revisions"] = read_json(
                     safe_path(project, manifest["method_file"]), 2_000_000
                 )["history"]
@@ -213,6 +537,14 @@ class Inspector:
                         for key in ("method_source", "project_id", "method_digest")
                     }
                 )
+                try:
+                    current_ref = selected_ref or resolve_project(
+                        project, session["project_id"]
+                    )
+                    data["session"]["replica_id"] = current_ref.replica_id
+                except (OSError, ValueError):
+                    data["session"]["replica_id"] = None
+                data["session"]["work_session_id"] = session.get("work_session_id")
                 data["session"]["has_method_draft"] = bool(session.get("method_draft"))
             data["launches"] = [observed_launch(entry) for entry in session["launches"]]
             data["source_changes"] = session["source_changes"]
@@ -299,6 +631,8 @@ def _runtime_limit(value: str | None) -> int:
         return 100
     if not value.isdecimal():
         raise FacadeError("invalid-request", 400, "limit must be a decimal integer")
+    if len(value) > 3:
+        raise FacadeError("invalid-request", 400, "limit must be between 1 and 100")
     parsed = int(value)
     if not 1 <= parsed <= 100:
         raise FacadeError("invalid-request", 400, "limit must be between 1 and 100")
@@ -314,6 +648,7 @@ def make_server(
 ) -> ThreadingHTTPServer:
     inspector = Inspector(store, session_id)
     token = secrets.token_urlsafe(32)
+    workstream_codec = CursorCodec(secrets.token_bytes(32))
     if runtime_facade_factory is None:
         runtime_facades: dict[bool, RuntimeFacade] = {}
 
@@ -389,6 +724,21 @@ def make_server(
                 self.json_reply(
                     200, {"session": session_id, "status": "ready", "app_version": __version__}
                 )
+            elif path in {"/api/workspace", "/api/project", "/api/loadouts", "/api/loadout"}:
+                try:
+                    required = {"repository_id", "project_id", "checkout_id"}
+                    if path == "/api/loadout":
+                        required.add("loadout_id")
+                    params = _runtime_query(
+                        urlsplit(self.path).query,
+                        required=frozenset(required),
+                        optional=frozenset({"replica_id"}),
+                    )
+                    self.json_reply(200, inspector.project_read(path, params))
+                except FacadeError as exc:
+                    self.json_reply(exc.status_code, {"error": exc.code})
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.DatabaseError):
+                    self.json_reply(503, {"error": "local-operation-failed"})
             elif path in {"/api/runtimes", "/api/runtime", "/api/messages", "/api/projection"}:
                 try:
                     query = urlsplit(self.path).query
@@ -499,6 +849,39 @@ def make_server(
                             )
                         },
                     )
+            elif path == "/api/workstreams":
+                try:
+                    params = _runtime_query(
+                        urlsplit(self.path).query,
+                        required=frozenset({"project_id", "scope"}),
+                        optional=frozenset(
+                            {
+                                "replica_id",
+                                "work_ref",
+                                "work_session_id",
+                                "ws",
+                                "cursor",
+                                "limit",
+                            }
+                        ),
+                    )
+                    self.json_reply(200, inspector.workstreams(params, workstream_codec))
+                except FacadeError as exc:
+                    self.json_reply(exc.status_code, {"error": exc.code})
+                except ValueError as exc:
+                    reason = str(exc)
+                    if reason == "invalid-cursor":
+                        self.json_reply(400, {"error": "invalid-cursor"})
+                    elif reason.startswith(("stale-cursor", "stale-capture")):
+                        self.json_reply(409, {"error": "stale-cursor"})
+                    elif reason == "Selected work owner is unavailable or unsupported":
+                        self.json_reply(404, {"error": "work-not-found"})
+                    elif reason == "source-project-mismatch":
+                        self.json_reply(400, {"error": "identity-mismatch"})
+                    else:
+                        self.json_reply(500, {"error": "local-operation-failed"})
+                except (OSError, sqlite3.DatabaseError, KeyError, TypeError):
+                    self.json_reply(500, {"error": "local-operation-failed"})
             elif path == "/api/state":
                 try:
                     self.json_reply(200, inspector.state())
@@ -512,7 +895,14 @@ def make_server(
                             )
                         },
                     )
-            elif path in ("/", "/index.html", "/app.js", "/review.js", "/style.css"):
+            elif path in (
+                "/",
+                "/index.html",
+                "/app.js",
+                "/review.js",
+                "/workstream_state.js",
+                "/style.css",
+            ):
                 file = WEB / ("index.html" if path == "/" else path[1:])
                 mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[
                     file.suffix

@@ -1,6 +1,59 @@
 # Verification
 
-## Current 0.7.0 context-budget and setup checks — 2026-09-21
+## Current 0.8.0 integration evidence — 2026-09-24
+
+Application metadata and `python3 -m astra_session --version` now report 0.8.0.
+The project method remains 2.1.0; saved-session, managed-lifecycle, loadout and
+workstream wire labels keep their own `-v1` pins. The new Workspace first screen is
+read-only; exact managed New/Custom start is separate from the older provider-free
+saved-session Resume path. The authenticated inspector
+has independent Work and project-overview pages with server cursors, source pins, omissions,
+and explicit capture/owner coverage. A page's `complete` means the captured bounded set
+is exhausted, not that the entire project was discovered. A displayed source is not
+provider-loaded evidence.
+
+For this documentation/capture pass, two focused Textual regressions passed: exact saved-ID
+Resume from Workspace and 60×20 preview digest/action visibility. Ruff format and lint
+passed for the changed capture script and version module; `git diff --check` passed.
+The capture script generated `17-work-session-start.svg` at 80×24 from a real managed
+preview without a provider, and `18-work-session-finish-blocked.svg` at 60×20 after a
+deliberately failing configured Git check and an explicitly staged valid blocked-checks
+lifecycle event. Both rendered PNG thumbnails were visually inspected for readable
+project identity, readiness/digest, blocked count, action hints and unknown provider
+health. Two independent script runs produced byte-identical SVGs. The SVG normalizer
+replaces variable IDs, paths, times and digest text with fixed synthetic placeholders;
+the screenshots are display evidence, not original receipt artifacts. The
+[synthetic inspector PNG](images/inspector/01-work-scoped-inspector.png) is likewise an
+authenticated local browser rendering of exact selected Work and scoped workstream counts,
+not proof of provider behavior, remote publication, semantic acceptance, or hosted behavior.
+
+Release-candidate gates on the integrated issue worktree passed: `ruff format --check .`
+(129 files), `ruff check .`, `biome check astra_session/web/*.js` (three files), seven
+JavaScript workstream tests, **971 session/application tests** (692.7 seconds), **62
+reference-kernel tests**, and `git diff --exit-code -- sources/`. The full session run
+emitted non-failing SQLite ResourceWarnings and Textual slow-task diagnostics. A Bandit
+medium/high scan of the changed auth, finish, launch, status, and capture surfaces found
+no medium or high findings after the capture script was constrained to fixed loopback HTTP.
+
+Installation into a temporary prefix reported Astra 0.8.0; its executable returned
+`Astra 0.8.0` and listed a pre-0.8.0 saved session by its exact ID without migration.
+Provider-free real-Git tests exercised local-only finish and two sequential work sessions
+against a disposable bare remote: the second remote `main` commit was the checked descendant
+of the first, and stale finish intent was refused. With
+`ASTRA_WORK_SESSION_WRITES=disabled`, three start/launch/finish/recovery regressions refused
+managed mutation, a separate cleanup-apply rehearsal refused before removing the finished
+checkout, and 28 workspace/scoped-inspector read tests still passed. The switch was tested
+with the new compatible 0.8.0 reader, not an old binary. These are local synthetic proofs;
+they do not establish live provider compliance, production remote credentials/publication,
+or hosted behavior.
+
+Neither TUI nor inspector images prove provider execution or compliance, remote credentials
+or publication, semantic acceptance, Orca terminal layout, or hosted behavior. The
+`18` image is a synthetic Workspace status row, not a TUI finish form or a claim that
+every failed finish preview persists a blocker. See the dated 0.7.0 evidence below
+for the earlier setup/context flow. Post-merge main-branch smoke remains a separate release check.
+
+## Historical 0.7.0 context-budget and setup checks — 2026-09-21
 
 Task 4 first observed five failing Textual interaction tests for absent setup routes and budget
 presentation. Follow-up regressions observed navigation away during apply and a private plan

@@ -70,6 +70,84 @@ def configure(commands: argparse._SubParsersAction) -> None:
     )
     new.add_argument("project", nargs="?", default=".")
     new.add_argument("--purpose", default="")
+    session = commands.add_parser("session", help="Manage a bounded work-session lifecycle")
+    session_actions = session.add_subparsers(dest="session_action", required=True)
+    start = session_actions.add_parser("start", help="Preview or apply an isolated Git start")
+    start.add_argument("project")
+    start.add_argument("--project-id", help="Explicit internal project identity")
+    start.add_argument("--work", required=True)
+    start.add_argument("--apply", action="store_true")
+    start.add_argument("--expected-digest")
+    start.add_argument("--retry-key")
+    start.add_argument("--integration-ref")
+    start.add_argument("--publication", choices=("local-only", "remote-required"))
+    start.add_argument("--remote")
+    start.add_argument("--json", action="store_true")
+    finish = session_actions.add_parser(
+        "finish", help="Check an integration candidate or publish exact finished proof"
+    )
+    finish.add_argument("work_session_id")
+    finish.add_argument("--project", default=".")
+    finish.add_argument("--project-id")
+    finish.add_argument("--apply", action="store_true")
+    finish.add_argument("--expected-digest")
+    finish.add_argument("--expected-revision", type=int)
+    finish.add_argument("--retry-key")
+    finish.add_argument("--json", action="store_true")
+    managed = session_actions.add_parser(
+        "launch", help="Preview or apply one loadout-bound managed provider launch"
+    )
+    managed.add_argument("project")
+    managed.add_argument("--project-id")
+    managed.add_argument("--work", required=True)
+    managed.add_argument("--provider", required=True)
+    managed.add_argument("--loadout")
+    managed.add_argument("--package", action="append", default=[])
+    managed.add_argument("--skill", action="append", default=[])
+    managed.add_argument("--context-byte-limit", type=int, default=256_000)
+    managed.add_argument("--apply", action="store_true")
+    managed.add_argument("--expected-digest")
+    managed.add_argument("--retry-key")
+    managed.add_argument("--json", action="store_true")
+    recover = session_actions.add_parser(
+        "recover", help="Inspect or resume one exact managed launch intent"
+    )
+    recover.add_argument("work_session_id")
+    recover.add_argument(
+        "--finish", action="store_true", help="Recover an interrupted finish intent"
+    )
+    recover.add_argument("--project", default=".")
+    recover.add_argument("--project-id")
+    recover.add_argument("--apply", action="store_true")
+    recover.add_argument("--expected-digest")
+    recover.add_argument("--expected-revision", type=int)
+    recover.add_argument("--retry-key")
+    recover.add_argument("--json", action="store_true")
+    cleanup = session_actions.add_parser(
+        "cleanup", help="Preview or remove only checked temporary candidate worktrees"
+    )
+    cleanup.add_argument("work_session_id")
+    cleanup.add_argument("--project", default=".")
+    cleanup.add_argument("--project-id")
+    cleanup.add_argument("--apply", action="store_true")
+    cleanup.add_argument("--expected-digest")
+    cleanup.add_argument("--expected-revision", type=int)
+    cleanup.add_argument("--retry-key")
+    cleanup.add_argument("--json", action="store_true")
+    quiesce = session_actions.add_parser(
+        "quiesce", help="Acknowledge one external worker's observed quiescence"
+    )
+    quiesce.add_argument("--session", required=True)
+    quiesce.add_argument("--launch", required=True)
+    quiesce.add_argument(
+        "--observed-state", choices=("running", "unknown", "not-running"), required=True
+    )
+    quiesce.add_argument("--expected-revision", type=int, required=True)
+    quiesce.add_argument("--retry-key", required=True)
+    quiesce.add_argument("--json", action="store_true")
+    from .workspace_cli import configure_session_actions
+
+    configure_session_actions(session_actions)
     bootstrap = commands.add_parser(
         "bootstrap", help="Create and adopt a new project directory"
     )
@@ -151,6 +229,7 @@ COMMANDS = {
     "gemini",
     "run",
     "new",
+    "session",
     "bootstrap",
     "context",
     "graph",
@@ -168,6 +247,188 @@ COMMANDS = {
 
 def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
     from .primitives import FIELDS, validate_record
+
+    finish_recovery = False
+    if args.command == "session" and args.session_action == "recover":
+        finish_recovery = args.finish
+        if not finish_recovery:
+            from .work_session_store import WorkSessionStore
+
+            try:
+                lifecycle = WorkSessionStore(store.root).read(args.work_session_id)
+            except FileNotFoundError:
+                pass  # Existing launch recovery remains the fallback.
+            else:
+                finish_recovery = any(row.kind == "finish-intent" for row in lifecycle.events)
+    if args.command == "session" and (
+        args.session_action in {"finish", "cleanup"} or finish_recovery
+    ):
+        from .project_scope import main_project_ref, resolve_project
+        from .work_session_finish import (
+            apply_work_session_finish,
+            cleanup_work_session,
+            preview_work_session_cleanup,
+            preview_work_session_finish,
+            recover_work_session,
+        )
+
+        source = Path(args.project).expanduser().absolute()
+        selected = (
+            resolve_project(source, args.project_id)
+            if args.project_id is not None
+            else main_project_ref(source)
+        )
+        if args.apply and (
+            args.expected_digest is None
+            or args.expected_revision is None
+            or args.retry_key is None
+        ):
+            raise ValueError("--apply requires exact digest, revision, and retry key")
+        if not args.apply and any(
+            value is not None
+            for value in (args.expected_digest, args.expected_revision, args.retry_key)
+        ):
+            raise ValueError("Expected digest, revision, and retry key require --apply")
+        if args.session_action == "finish":
+            result = (
+                apply_work_session_finish(
+                    selected,
+                    args.work_session_id,
+                    state_root=store.root,
+                    expected_digest=args.expected_digest,
+                    expected_revision=args.expected_revision,
+                    retry_key=args.retry_key,
+                )
+                if args.apply
+                else preview_work_session_finish(
+                    selected, args.work_session_id, state_root=store.root
+                )
+            )
+            payload = result.as_dict()
+        elif args.session_action == "cleanup":
+            payload = (
+                cleanup_work_session(
+                    selected,
+                    args.work_session_id,
+                    state_root=store.root,
+                    expected_digest=args.expected_digest,
+                    expected_revision=args.expected_revision,
+                    retry_key=args.retry_key,
+                )
+                if args.apply
+                else preview_work_session_cleanup(
+                    selected, args.work_session_id, state_root=store.root
+                )
+            )
+        else:
+            result = recover_work_session(
+                selected,
+                args.work_session_id,
+                state_root=store.root,
+                apply=args.apply,
+                expected_digest=args.expected_digest,
+                expected_revision=args.expected_revision,
+                retry_key=args.retry_key,
+            )
+            payload = result.as_dict() if hasattr(result, "as_dict") else result
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload.get("ready", True) else 1
+
+    if args.command == "session" and args.session_action == "launch":
+        from .session_orchestration import apply_managed_session, preview_managed_session
+
+        if args.loadout is not None and (args.package or args.skill):
+            raise ValueError("Choose a saved loadout or one ad hoc package/skill selection")
+        selection = (
+            {"package_ids": args.package, "requested_skill_ids": args.skill}
+            if args.package or args.skill
+            else args.loadout
+        )
+        if args.apply and (args.expected_digest is None or args.retry_key is None):
+            raise ValueError("--apply requires the displayed digest and retry key")
+        if not args.apply and args.expected_digest is not None:
+            raise ValueError("--expected-digest is only valid with --apply")
+        plan = preview_managed_session(
+            Path(args.project).expanduser().absolute(),
+            args.work,
+            state_root=store.root,
+            project_id=args.project_id,
+            provider=args.provider,
+            selection=selection,
+            retry_key=args.retry_key,
+            context_byte_limit=args.context_byte_limit,
+        )
+        if args.apply:
+            result = apply_managed_session(
+                plan, expected_digest=args.expected_digest, retry_key=args.retry_key
+            )
+            print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+            return 0
+        summary = plan.as_dict()
+        for source in summary["resolution"]["sources"]:
+            source.pop("supplied_text", None)
+        summary["ready"] = plan.ready
+        summary["retry_key"] = plan.retry_key
+        summary["work_session_id"] = plan.work_session_id
+        summary["project_id"] = plan.start.project_id
+        summary["work_ref"] = plan.start.work_ref
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if plan.ready else 1
+
+    if args.command == "session" and args.session_action == "recover":
+        from .session_orchestration import recover_managed_session
+
+        receipt = recover_managed_session(args.work_session_id, state_root=store.root)
+        print(json.dumps(receipt.as_dict(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "session" and args.session_action == "quiesce":
+        from .session_orchestration import acknowledge_external_worker_quiescence
+
+        receipt = acknowledge_external_worker_quiescence(
+            store,
+            args.session,
+            args.launch,
+            observed_state=args.observed_state,
+            expected_revision=args.expected_revision,
+            retry_key=args.retry_key,
+        )
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "session" and args.session_action == "start":
+        from .lifecycle import apply_work_session_start, preview_work_session_start
+
+        selected = Path(args.project).expanduser().absolute()
+        if args.apply:
+            if args.expected_digest is None or args.retry_key is None:
+                raise ValueError("--apply requires --expected-digest and displayed --retry-key")
+            result = apply_work_session_start(
+                selected,
+                args.work,
+                state_root=store.root,
+                project_id=args.project_id,
+                expected_digest=args.expected_digest,
+                retry_key=args.retry_key,
+                integration_ref=args.integration_ref,
+                publication=args.publication,
+                remote=args.remote,
+            )
+        else:
+            if args.expected_digest is not None:
+                raise ValueError("--expected-digest is only valid with --apply")
+            result = preview_work_session_start(
+                selected,
+                args.work,
+                state_root=store.root,
+                project_id=args.project_id,
+                retry_key=args.retry_key,
+                integration_ref=args.integration_ref,
+                publication=args.publication,
+                remote=args.remote,
+            )
+        print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+        return 0 if args.apply or result.ready else 1
 
     if args.command == "runtime" and args.runtime_action == "migrate":
         from .runtime_migration import (
