@@ -763,10 +763,14 @@ astra worker register --session SESSION_ID --self --vehicle headless --role oper
 ```
 
 `--self` uses `CLAUDE_CODE_SESSION_ID` when the provider exports it
-(`identity_source: provider-environment`). Otherwise it binds the one session whose recorded
-working directory is this project, updated in the last 10 minutes
-(`identity_source: unique-recent-session`). Anything else is refused with exit code 2. The
-refusal lists the candidates and the explicit `--provider-session-id` command. `--self` never
+(`identity_source: provider-environment`), but only when that session's log is an exact
+match for this project or is not written yet; a log that is corroborated, heuristic or
+unresolved is refused. Otherwise it binds the one session whose recorded working directory
+is this project or a subdirectory (Codex: the project root), updated in the last 10 minutes
+(`identity_source: unique-recent-session`). If any other session for the project, of any
+confidence, was updated in that window, `--self` refuses rather than guess; `--provider`
+narrows the sessions considered. Anything else is refused with exit code 2. The refusal
+lists the candidates and the explicit `--provider-session-id` command. `--self` never
 binds a heuristic or corroborated match. The receipt adds `identity_source`,
 `match_confidence` and `workspace` (`fingerprint`, `relative_cwd`, or `null` outside a Git
 checkout).
@@ -783,7 +787,10 @@ native sessions with a confidence for each:
 
 Discovery reads the newest 300 logs per provider, 64 KiB from the head and 256 KiB from the
 tail, and parses only identity fields and title lines. Message bodies are never parsed.
-Skipped files are counted, not hidden. The repository fingerprint is
+Skipped files are counted, not hidden. Human output is one row per session (provider, short
+ID, update time, confidence, title), an `omitted:` line with the skip counts, and any
+`warning:` lines, with control characters in log text stripped; `--json` prints `sessions`,
+`omissions` and `warnings`. The repository fingerprint is
 `rfp1:` + HMAC-SHA256 of the normalized remote under a private per-user key
 (`$XDG_STATE_HOME/astra/fingerprint.key` or `~/.local/state/astra/fingerprint.key`, mode
 0600), so a published fingerprint cannot be reversed by hashing known remote URLs.
