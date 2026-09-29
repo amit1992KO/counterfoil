@@ -56,6 +56,16 @@ def _private_dir(fd: int, label: str) -> None:
         raise LifecycleIntegrityError(f"{label} must be a private directory")
 
 
+def _open_existing_child_dir(parent_fd: int, name: str) -> int:
+    """Open a child on the read path; a missing one is an unknown session."""
+    try:
+        return _open_child_dir(parent_fd, name)
+    except LifecycleIntegrityError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            raise FileNotFoundError("Session does not exist") from exc
+        raise
+
+
 def _open_child_dir(parent_fd: int, name: str, *, create: bool = False) -> int:
     created = False
     if create:
@@ -148,7 +158,11 @@ class WorkSessionStore:
         with local:
             root_fd = self._open_root(create=create)
             try:
-                journal_fd = _open_child_dir(root_fd, "work-sessions", create=create)
+                journal_fd = (
+                    _open_child_dir(root_fd, "work-sessions", create=True)
+                    if create
+                    else _open_existing_child_dir(root_fd, "work-sessions")
+                )
                 try:
                     fcntl.flock(journal_fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
                     yield journal_fd
@@ -163,7 +177,11 @@ class WorkSessionStore:
     ) -> Iterator[int]:
         if not valid_work_session_id(work_session_id):
             raise ValueError("Invalid work-session ID")
-        session_fd = _open_child_dir(journal_fd, work_session_id, create=create)
+        session_fd = (
+            _open_child_dir(journal_fd, work_session_id, create=True)
+            if create
+            else _open_existing_child_dir(journal_fd, work_session_id)
+        )
         try:
             events_fd = _open_child_dir(session_fd, "events", create=create)
             try:
