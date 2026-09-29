@@ -198,7 +198,7 @@ def user_state_path(environ: Mapping[str, str]) -> Path:
 def canonical(value: object) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogateescape")
 
 
 def plan_digest(plan: tuple[RepairStep, ...]) -> str | None:
@@ -238,6 +238,8 @@ def dir_state(path: Path) -> DirState:
         return DirState("unsafe", "is owned by another user", info)
     mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
+        if mode & 0o700 != 0o700:
+            return DirState("locked", f"mode {mode:04o} allows group or other access", info)
         return DirState("mode", f"mode {mode:04o} allows group or other access", info)
     return DirState("ok", f"private (mode {mode:04o})", info)
 
@@ -450,6 +452,7 @@ def _state_dirs(inputs: DoctorInputs) -> CheckResult:
     steps: list[RepairStep] = []
     detail: list[str] = []
     blocking: list[str] = []
+    commands: list[str] = []
     for label, path in _state_roots(inputs):
         state = dir_state(path)
         detail.append(f"{label}: {path} {state.reason}")
@@ -465,7 +468,12 @@ def _state_dirs(inputs: DoctorInputs) -> CheckResult:
             )
         elif state.kind == "unsafe":
             blocking.append(f"{label} {path} {state.reason}")
-    fix = tuple(steps) or None
+        elif state.kind == "locked":
+            command = f"chmod 700 {shlex.quote(str(path))}"
+            blocking.append(f"{label} {path} {state.reason}; the owner cannot use it")
+            commands.append(command)
+            detail.append(f"fix by hand: {command}")
+    fix: str | tuple[RepairStep, ...] | None = tuple(steps) or "; ".join(commands) or None
     if blocking:
         return CheckResult("state-dirs", "fail", blocking[0], tuple(detail), fix)
     if steps:
@@ -478,14 +486,14 @@ def _fingerprint_key(
     inputs: DoctorInputs, state_repairs: tuple[RepairStep, ...]
 ) -> CheckResult:
     user = dir_state(inputs.user_state)
-    if user.kind == "unsafe":
+    if user.kind in ("unsafe", "locked"):
         return CheckResult("fingerprint-key", "skip", f"the user state dir {user.reason}")
     path = inputs.user_state / KEY_NAME
     detail = (str(path),)
     after = tuple(s.id for s in state_repairs if s.id == "chmod-dir:user-state")
 
-    def report_only(summary: str) -> CheckResult:
-        return CheckResult("fingerprint-key", "fail", summary, detail)
+    def report_only(summary: str, fix: str | None = None) -> CheckResult:
+        return CheckResult("fingerprint-key", "fail", summary, detail, fix)
 
     try:
         info = path.lstat()
@@ -502,6 +510,11 @@ def _fingerprint_key(
         return report_only("fingerprint key is owned by another user")
     if info.st_size != KEY_BYTES:
         return report_only("fingerprint key has the wrong length")
+    if info.st_mode & 0o077 and not info.st_mode & 0o400:
+        return report_only(
+            f"fingerprint key mode {stat.S_IMODE(info.st_mode):04o} is not readable by you",
+            f"chmod 600 {shlex.quote(str(path))}",
+        )
     if info.st_mode & 0o077:
         precondition = {**identity(info), "size": info.st_size}
         step = RepairStep(
@@ -579,7 +592,11 @@ def check_inputs(inputs: DoctorInputs) -> DoctorReport:
         interrupted,
     )
     plan = tuple(step for check in checks for step in check.repairs)
-    return DoctorReport(checks, plan, plan_digest(plan), inputs)
+    try:
+        digest = plan_digest(plan)
+    except Exception:  # noqa: BLE001 - run_checks never raises; no digest means no repair
+        return DoctorReport(checks, (), None, inputs)
+    return DoctorReport(checks, plan, digest, inputs)
 
 
 def run_checks(

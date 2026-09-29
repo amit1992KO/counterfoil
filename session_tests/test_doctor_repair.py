@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -447,6 +448,96 @@ class LockAndJournalFailureTests(RepairCase):
         self.user_state.mkdir(parents=True)
         os.mkfifo(self.journal())
         self.assertEqual(doctor_repair.read_journal(self.journal()), (None, True))
+
+
+class ModeTests(RepairCase):
+    def key_only(self, mode: int) -> Path:
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o700)
+        fingerprint_key(self.user_state)
+        key = self.user_state / KEY_NAME
+        key.chmod(mode)
+        self.addCleanup(key.chmod, 0o600)
+        return key
+
+    def test_a_readable_key_never_gains_owner_bits(self) -> None:
+        key = self.key_only(0o444)
+        report = self.report()
+        self.assertEqual([s.id for s in report.plan], ["chmod-key"])
+        result = apply_repairs(report, self.digest(report))
+        self.assertEqual(self.outcomes(result), [("chmod-key", "repaired")])
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o400)
+        self.assertEqual(len(_read_key(key)), 32)
+        self.assertEqual(self.failing(result.report), [])
+
+    def test_a_key_the_owner_cannot_read_is_report_only(self) -> None:
+        self.key_only(0o044)
+        report = self.report()
+        self.assertEqual(report.plan, ())
+        (check,) = [c for c in report.checks if c.id == "fingerprint-key"]
+        self.assertEqual(check.status, "fail")
+        self.assertIsInstance(check.fix, str)
+        self.assertIn("chmod 600", str(check.fix))
+        self.assertIn(str(self.user_state / KEY_NAME), str(check.fix))
+
+    def test_a_dir_the_owner_cannot_use_is_report_only(self) -> None:
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o070)
+        self.addCleanup(self.user_state.chmod, 0o700)
+        report = self.report()
+        self.assertNotIn("chmod-dir:user-state", [s.id for s in report.plan])
+        (check,) = [c for c in report.checks if c.id == "state-dirs"]
+        self.assertEqual(check.status, "fail")
+        self.assertIn("chmod 700", str(check.fix))
+
+    def test_a_group_readable_dir_becomes_owner_only(self) -> None:
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o750)
+        fingerprint_key(self.user_state)
+        report = self.report()
+        result = apply_repairs(report, self.digest(report))
+        self.assertEqual(stat.S_IMODE(self.user_state.stat().st_mode), 0o700)
+        self.assertEqual(self.failing(result.report), [])
+
+
+class PlanningTests(RepairCase):
+    def fake_provider(self) -> doctor.Runner:
+        provider = self.root / "bin" / "claude"
+        provider.write_text("#!/bin/sh\nexit 1\n")
+        provider.chmod(0o755)
+
+        def runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(command, 0, b"claude 9.9\n", b"")
+
+        return runner
+
+    def test_the_post_repair_report_keeps_probe_output_and_the_digest(self) -> None:
+        runner = self.fake_provider()
+        (self.home / ".claude").mkdir()
+        plain = run_checks(cwd=self.cwd, environ=self.environ, package_root=self.package_root)
+        probed = run_checks(
+            cwd=self.cwd,
+            environ=self.environ,
+            package_root=self.package_root,
+            probe=True,
+            runner=runner,
+        )
+        self.assertEqual(plain.plan_digest, probed.plan_digest)
+        result = apply_repairs(probed, self.digest(probed))
+        detail = " ".join(line for check in result.report.checks for line in check.detail)
+        self.assertIn("claude --version: claude 9.9", detail)
+
+    def test_a_surrogate_escaped_state_path_never_raises(self) -> None:
+        environ = {**self.environ, "XDG_STATE_HOME": str(self.root / "xdg-\udcff")}
+        report = run_checks(cwd=self.cwd, environ=environ, package_root=self.package_root)
+        self.assertIn("create-key", [s.id for s in report.plan])
+        self.assertEqual(len(self.digest(report)), 64)
+
+    def test_run_checks_survives_a_plan_that_cannot_be_hashed(self) -> None:
+        with patch.object(doctor, "plan_digest", side_effect=ValueError("bad plan")):
+            report = self.report()
+        self.assertEqual(report.plan, ())
+        self.assertIsNone(report.plan_digest)
 
 
 if __name__ == "__main__":

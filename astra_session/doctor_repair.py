@@ -285,9 +285,12 @@ def precondition_problem(step: RepairStep) -> str | None:
 
 
 def _chmod_exact(
-    path: Path, mode: int, expected: Mapping[str, Any], *, directory: bool
+    path: Path, keep: int, expected: Mapping[str, Any], *, directory: bool
 ) -> None:
-    """chmod the exact inode the plan saw, through a descriptor that never follows a link."""
+    """Drop every mode bit outside `keep` from the exact inode the plan saw.
+
+    Works through a descriptor that never follows a link, and only ever clears bits.
+    """
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_DIRECTORY if directory else 0)
     descriptor = os.open(path, flags)
     try:
@@ -295,7 +298,7 @@ def _chmod_exact(
         same = (info.st_dev, info.st_ino) == (expected["dev"], expected["ino"])
         if not same or not doctor.owned_by_user(info):
             raise RepairFailed(f"{path} changed while it was being opened")
-        os.fchmod(descriptor, mode)
+        os.fchmod(descriptor, stat.S_IMODE(info.st_mode) & keep)
     finally:
         os.close(descriptor)
 
@@ -423,7 +426,7 @@ def apply_repairs(
         )
         return RepairResult(report=current, refused=reason)
     state = doctor.dir_state(user_state)
-    if state.kind == "unsafe":
+    if state.kind in ("unsafe", "locked"):
         return RepairResult(report=current, refused=f"the user state dir {state.reason}")
     try:
         with repair_lock(user_state) as directory:
