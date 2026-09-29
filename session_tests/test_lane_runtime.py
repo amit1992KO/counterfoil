@@ -407,5 +407,102 @@ class DiscoverCliTests(LaneRuntimeCase):
         self.assertEqual(json.loads(text)["sessions"], [])
 
 
+class SelfRegistrationTests(LaneRuntimeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.root / "home"
+        self.folder = (
+            self.home / ".claude/projects" / claude_log_path(self.project, "x").parent.name
+        )
+        self.folder.mkdir(parents=True)
+        patcher = patch.object(Path, "home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def log(self, session_id: str) -> Path:
+        path = self.folder / f"{session_id}.jsonl"
+        path.write_text(json.dumps({"cwd": str(self.project)}) + "\n")
+        return path
+
+    def register_self(self, *extra: str) -> tuple[int, str, str]:
+        from contextlib import redirect_stderr
+
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            code = main(
+                [
+                    "--state-dir",
+                    str(self.root / "state"),
+                    "worker",
+                    "register",
+                    "--session",
+                    self.session["id"],
+                    "--self",
+                    "--vehicle",
+                    "headless",
+                    *extra,
+                ]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_environment_identity_binds_with_its_source(self) -> None:
+        worker = "11111111-2222-4333-8444-555555555555"
+        self.log(worker)
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": worker}):
+            code, out, _ = self.register_self()
+        self.assertEqual(code, 0)
+        receipt = json.loads(out)
+        self.assertEqual(receipt["provider_session_id"], worker)
+        self.assertEqual(receipt["identity_source"], "provider-environment")
+        self.assertEqual(receipt["match_confidence"], "authoritative")
+        self.assertIsNone(receipt["workspace"])  # the fixture project is not a Git checkout
+
+    def test_unique_recent_session_binds(self) -> None:
+        worker = "66666666-2222-4333-8444-555555555555"
+        self.log(worker)
+        code, out, _ = self.register_self()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["identity_source"], "unique-recent-session")
+
+    def test_ambiguous_identity_exits_two_with_candidates_and_the_explicit_command(
+        self,
+    ) -> None:
+        self.log("77777777-0000-4000-8000-000000000001")
+        self.log("77777777-0000-4000-8000-000000000002")
+        code, out, err = self.register_self()
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("77777777-0000-4000-8000-000000000001", err)
+        self.assertIn("77777777-0000-4000-8000-000000000002", err)
+        self.assertIn("--provider-session-id", err)
+        self.assertEqual(self.store.read(self.session["id"]).get("launches", []), [])
+
+    def test_self_and_explicit_id_are_mutually_exclusive(self) -> None:
+        with self.assertRaises(SystemExit):
+            parser().parse_args(
+                [
+                    "worker",
+                    "register",
+                    "--self",
+                    "--provider-session-id",
+                    "x",
+                    "--vehicle",
+                    "headless",
+                ]
+            )
+
+    def test_explicit_registration_records_operator_declared_identity(self) -> None:
+        receipt = register_external_worker(
+            self.store,
+            self.session["id"],
+            "claude",
+            "88888888-0000-4000-8000-000000000000",
+            vehicle="headless",
+            log=str(self.log("88888888-0000-4000-8000-000000000000")),
+        )
+        self.assertEqual(receipt["identity_source"], "operator-declared")
+        self.assertIsNone(receipt["match_confidence"])
+        self.assertIsNone(receipt["workspace"])
+
+
 if __name__ == "__main__":
     unittest.main()
