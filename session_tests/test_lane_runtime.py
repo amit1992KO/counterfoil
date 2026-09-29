@@ -360,5 +360,52 @@ class InstallReceiptTests(unittest.TestCase):
             self.assertTrue(receipt["installed_at"].endswith("+00:00"))
 
 
+class DiscoverCliTests(LaneRuntimeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = self.root / "home"
+        folder = self.home / ".claude/projects" / claude_log_path(self.project, "x").parent.name
+        folder.mkdir(parents=True)
+        (folder / "abcdef12-0000.jsonl").write_text(
+            json.dumps({"cwd": str(self.project), "message": {"content": "BODY_SENTINEL"}})
+            + "\n"
+            + json.dumps({"type": "custom-title", "customTitle": "Discover fixture"})
+            + "\n"
+        )
+        patcher = patch.object(Path, "home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_main(self, *argv: str) -> tuple[int, str]:
+        with redirect_stdout(StringIO()) as output:
+            code = main(["--state-dir", str(self.root / "state"), *argv])
+        return code, output.getvalue()
+
+    def test_human_output_lists_confidence_title_and_the_identity_caveat(self) -> None:
+        code, text = self.run_main("discover", str(self.project))
+        self.assertEqual(code, 0)
+        self.assertIn("abcdef12", text)
+        self.assertIn("authoritative", text)
+        self.assertIn("Discover fixture", text)
+        self.assertIn("omitted:", text)
+        self.assertIn("Discovery is project matching; it does not prove worker identity.", text)
+        self.assertNotIn("BODY_SENTINEL", text)
+
+    def test_json_output_keeps_provider_and_path(self) -> None:
+        code, text = self.run_main("discover", str(self.project), "--json", "--since", "1d")
+        self.assertEqual(code, 0)
+        data = json.loads(text)
+        self.assertEqual(set(data), {"sessions", "omissions", "warnings"})
+        self.assertEqual(data["sessions"][0]["provider"], "claude")
+        self.assertTrue(data["sessions"][0]["path"].endswith("abcdef12-0000.jsonl"))
+
+    def test_provider_filter_excludes_claude(self) -> None:
+        code, text = self.run_main(
+            "discover", str(self.project), "--json", "--provider", "codex"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(text)["sessions"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

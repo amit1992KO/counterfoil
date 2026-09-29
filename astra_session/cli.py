@@ -511,6 +511,12 @@ def parser() -> argparse.ArgumentParser:
         "discover", help="List matching logs, without silently associating them"
     )
     discover.add_argument("project", nargs="?", default=".")
+    discover.add_argument("--json", action="store_true")
+    discover.add_argument(
+        "--all", action="store_true", help="Also list sessions with unresolved confidence"
+    )
+    discover.add_argument("--provider", choices=("claude", "codex"))
+    discover.add_argument("--since", help="Only sessions updated within 30m, 12h, 7d …")
     commands.add_parser("doctor", help="Check native executables without starting a model")
     from .project_cli import configure
 
@@ -596,13 +602,33 @@ def main(argv: list[str] | None = None) -> int:
             print_sessions(store)
             return 0
         if args.command == "discover":
-            from .observer import discover_sources
+            from .native_sessions import find_sessions, parse_since
+            from .repo_fingerprint import user_state_dir
 
-            print(
-                json.dumps(
-                    discover_sources(Path(args.project).expanduser().resolve()), indent=2
-                )
+            result = find_sessions(
+                Path(args.project).expanduser().resolve(),
+                providers=(args.provider,) if args.provider else None,
+                since=parse_since(args.since) if args.since else None,
+                include_unresolved=args.all,
+                state_dir=user_state_dir(),
             )
+            if args.json:
+                print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+                return 0
+            for session in result.sessions:
+                print(
+                    f"{session.provider:<6}  {(session.session_id or '?')[:8]:<8}  "
+                    f"{session.updated_at}  {session.confidence:<13}  {session.title or '-'}"
+                )
+            omitted = result.omissions
+            print(
+                f"omitted: {omitted.capped} capped, {omitted.unsafe} unsafe, "
+                f"{omitted.unreadable} unreadable, {omitted.unresolved} unresolved"
+                + ("" if args.all else " (--all lists unresolved)")
+            )
+            for warning in result.warnings:
+                print(f"warning: {warning}")
+            print("Discovery is project matching; it does not prove worker identity.")
             return 0
         if args.command == "open":
             if bool(args.source) != bool(args.provider):

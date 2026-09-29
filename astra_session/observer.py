@@ -177,42 +177,20 @@ def _project_file(project: Path, value: Any) -> Path | None:
 
 
 def discover_sources(project: Path) -> list[Json]:
-    """Find recent project-matching native logs; never scan transcript bodies."""
-    project = project.expanduser().resolve()
-    candidates: list[Json] = []
-    claude_root = Path.home() / ".claude" / "projects" / _encoded(project)
-    if claude_root.is_dir() and _safe_path(claude_root):
-        for path in sorted(
-            claude_root.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
-        )[:5]:
-            if _safe_path(path):
-                candidates.append({"provider": "claude", "path": str(path)})
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
-    if not codex_home.is_absolute():
-        codex_home = project / codex_home
-    codex_root = codex_home.resolve() / "sessions"
-    # Bound candidate traversal as well as reads. Session files use YYYY/MM/DD.
-    if codex_root.is_dir() and _safe_path(codex_root):
-        paths: list[Path] = []
-        for year in sorted(codex_root.glob("20[0-9][0-9]"), reverse=True)[:2]:
-            for month in sorted(year.glob("[0-9][0-9]"), reverse=True)[:3]:
-                for day in sorted(month.glob("[0-9][0-9]"), reverse=True)[:14]:
-                    paths.extend(day.glob("rollout-*.jsonl"))
-        for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)[:120]:
-            if not _safe_path(path):
-                continue
-            try:
-                with path.open("rb") as stream:
-                    first = stream.readline(65537)
-                data = json.loads(first)
-                if (
-                    data.get("type") == "session_meta"
-                    and Path(data.get("payload", {}).get("cwd", "")).resolve() == project
-                ):
-                    candidates.append({"provider": "codex", "path": str(path)})
-            except (OSError, ValueError, TypeError):
-                continue
-    return candidates[:10]
+    """Recent project-matching native logs; identity fields only, never transcript bodies.
+
+    Kept for assessment callers: the strongest matches first, including Claude folder-name
+    matches, which is what this function returned before confidence was recorded.
+    """
+    from .native_sessions import CONFIDENCE_RANK, find_sessions
+    from .repo_fingerprint import user_state_dir
+
+    result = find_sessions(project, state_dir=user_state_dir())
+    ranked = sorted(
+        (s for s in result.sessions if s.confidence != "unresolved"),
+        key=lambda s: CONFIDENCE_RANK[s.confidence],  # stable: newest first within a rank
+    )
+    return [{"provider": s.provider, "path": str(s.path)} for s in ranked][:10]
 
 
 class _Observer:
