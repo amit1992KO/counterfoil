@@ -698,6 +698,9 @@ def register_external_worker(
     role: str | None = None,
     pane: str | None = None,
     log: str | None = None,
+    identity_source: str = "operator-declared",
+    match_confidence: str | None = None,
+    workspace: dict | None = None,
 ) -> dict:
     """Bind a worker started outside Astra to this session by its own session ID.
 
@@ -705,6 +708,11 @@ def register_external_worker(
     What the receipt does own is the identity binding — work, lane, role, vehicle,
     pane and native session ID — and the native log association that follows from
     it, so observation never has to guess which log belongs to which worker.
+    `identity_source` records how the session ID was learned. `--self` never passes a
+    heuristic or corroborated match: `resolve_self_identity` returns an environment-declared
+    ID only when its log is an exact project match or is not written yet, and otherwise
+    the single authoritative session active in the last minutes when no other session for
+    the project was (a Codex session must also have started at the project root).
     """
     if provider not in ("claude", "codex"):
         raise ValueError("External worker observation supports claude or codex logs")
@@ -714,6 +722,16 @@ def register_external_worker(
         provider_session_id
     ):
         raise ValueError("Provider session ID must be 1–200 identifier characters")
+    if identity_source not in (
+        "operator-declared",
+        "provider-environment",
+        "unique-recent-session",
+    ):
+        raise ValueError("Unknown worker identity source")
+    if match_confidence not in (None, "authoritative", "corroborated", "heuristic"):
+        raise ValueError("Unknown session match confidence")
+    if workspace is not None and set(workspace) != {"fingerprint", "relative_cwd"}:
+        raise ValueError("Workspace identity needs exactly fingerprint and relative_cwd")
     session = _launch_snapshot(store, session_id)
     if session.get("work_session_id") is not None:
         from .work_session_store import assert_work_session_writes_enabled
@@ -773,6 +791,9 @@ def register_external_worker(
         "log_support": (
             "assigned-by-session-id" if provider == "claude" else "declared-by-log-header"
         ),
+        "identity_source": identity_source,
+        "match_confidence": match_confidence,
+        "workspace": workspace,
     }
 
     managed_id = session.get("work_session_id")

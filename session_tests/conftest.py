@@ -3,6 +3,8 @@
 ASTRA_SESSION_ID is exported into every Astra-launched worker, so a suite run from
 inside an Astra session would otherwise resolve fixtures against that real session.
 A test that exercises the environment binding sets the variable itself.
+CLAUDE_CODE_SESSION_ID and CLAUDE_CONFIG_DIR are removed for the same reason, because a
+suite run from inside Claude Code would otherwise bind to the live session.
 """
 
 from __future__ import annotations
@@ -13,7 +15,17 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolated_astra_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("ASTRA_SESSION_ID", "ASTRA_STATE_DIR", "ASTRA_METHOD_REVISION"):
+def _isolated_astra_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    for name in (
+        "ASTRA_SESSION_ID",
+        "ASTRA_STATE_DIR",
+        "ASTRA_METHOD_REVISION",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CONFIG_DIR",
+    ):
         monkeypatch.delenv(name, raising=False)
+    # The fingerprint key is per user; the suite must never create or read the real one.
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("xdg-state")))
     assert "ASTRA_SESSION_ID" not in os.environ

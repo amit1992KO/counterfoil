@@ -217,17 +217,61 @@ def worker_dispatch(args: argparse.Namespace, store: Store, session_id: str) -> 
             f"--session {requested} would act on a different session"
         )
     if args.worker_action == "register":
+        identity = None
+        if args.self_identity:
+            from .native_sessions import AmbiguousIdentity, printable, resolve_self_identity
+            from .repo_fingerprint import user_state_dir
+
+            try:
+                identity = resolve_self_identity(
+                    Path(store.read(session_id)["project"]),
+                    state_dir=user_state_dir(),
+                    provider=args.provider,
+                )
+            except AmbiguousIdentity as refusal:
+                print(f"Astra: {printable(str(refusal))}", file=sys.stderr)
+                for candidate in refusal.candidates:
+                    print(
+                        f"  {candidate.provider}  "
+                        f"{printable(candidate.session_id or 'unknown')}  "
+                        f"{candidate.updated_at}  {candidate.confidence}",
+                        file=sys.stderr,
+                    )
+                print(
+                    f"Bind one explicitly: astra worker register --session {session_id} "
+                    f"--provider PROVIDER --provider-session-id ID --vehicle {args.vehicle}",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.provider and args.provider != identity.provider:
+                raise ValueError(
+                    f"--provider {args.provider} contradicts the {identity.provider} "
+                    "session --self found"
+                )
+        provider = identity.provider if identity else (args.provider or "claude")
+        workspace = (
+            {
+                "fingerprint": identity.workspace.fingerprint,
+                "relative_cwd": identity.workspace.relative_cwd,
+            }
+            if identity and identity.workspace
+            else None
+        )
         result = register_external_worker(
             store,
             session_id,
-            args.provider,
-            args.provider_session_id,
+            provider,
+            identity.session_id if identity else args.provider_session_id,
             vehicle=args.vehicle,
             work_ref=args.work,
             lane=args.lane,
             role=args.role,
             pane=args.pane,
-            log=args.log,
+            log=args.log
+            or (str(identity.log_path) if identity and identity.log_path else None),
+            identity_source=identity.identity_source if identity else "operator-declared",
+            match_confidence=identity.match_confidence if identity else None,
+            workspace=workspace,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
@@ -496,8 +540,19 @@ def parser() -> argparse.ArgumentParser:
         "register", help="Bind a worker started outside Astra by its own provider session ID"
     )
     register.add_argument("--session")
-    register.add_argument("--provider", choices=("claude", "codex"), default="claude")
-    register.add_argument("--provider-session-id", required=True)
+    register.add_argument(
+        "--provider",
+        choices=("claude", "codex"),
+        help="Default: claude, or the one --self finds",
+    )
+    identity = register.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--provider-session-id")
+    identity.add_argument(
+        "--self",
+        dest="self_identity",
+        action="store_true",
+        help="Bind the calling worker: CLAUDE_CODE_SESSION_ID, else the one recent exact match",
+    )
     register.add_argument("--vehicle", choices=EXTERNAL_VEHICLES, required=True)
     register.add_argument("--work", help="Work reference (default: the session's selection)")
     register.add_argument("--lane")
@@ -511,6 +566,12 @@ def parser() -> argparse.ArgumentParser:
         "discover", help="List matching logs, without silently associating them"
     )
     discover.add_argument("project", nargs="?", default=".")
+    discover.add_argument("--json", action="store_true")
+    discover.add_argument(
+        "--all", action="store_true", help="Also list sessions with unresolved confidence"
+    )
+    discover.add_argument("--provider", choices=("claude", "codex"))
+    discover.add_argument("--since", help="Only sessions updated within 30m, 12h, 7d …")
     commands.add_parser("doctor", help="Check native executables without starting a model")
     from .project_cli import configure
 
@@ -596,13 +657,35 @@ def main(argv: list[str] | None = None) -> int:
             print_sessions(store)
             return 0
         if args.command == "discover":
-            from .observer import discover_sources
+            from .native_sessions import find_sessions, parse_since, printable
+            from .repo_fingerprint import user_state_dir
 
-            print(
-                json.dumps(
-                    discover_sources(Path(args.project).expanduser().resolve()), indent=2
-                )
+            result = find_sessions(
+                Path(args.project).expanduser().resolve(),
+                providers=(args.provider,) if args.provider else None,
+                since=parse_since(args.since) if args.since else None,
+                include_unresolved=args.all,
+                state_dir=user_state_dir(),
             )
+            if args.json:
+                print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+                return 0
+            for session in result.sessions:
+                print(
+                    f"{session.provider:<6}  "
+                    f"{printable(session.session_id or '?')[:8]:<8}  "
+                    f"{session.updated_at}  {session.confidence:<13}  "
+                    f"{printable(session.title or '-')}"
+                )
+            omitted = result.omissions
+            print(
+                f"omitted: {omitted.capped} capped, {omitted.unsafe} unsafe, "
+                f"{omitted.unreadable} unreadable, {omitted.unresolved} unresolved"
+                + ("" if args.all else " (--all lists unresolved)")
+            )
+            for warning in result.warnings:
+                print(f"warning: {printable(warning)}")
+            print("Discovery is project matching; it does not prove worker identity.")
             return 0
         if args.command == "open":
             if bool(args.source) != bool(args.provider):
