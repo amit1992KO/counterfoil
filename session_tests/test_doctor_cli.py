@@ -1,0 +1,168 @@
+"""astra doctor CLI: flags, output and exit codes 0, 1 and 2."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from astra_session import doctor
+from astra_session.cli import main
+from astra_session.doctor import RepairResult, StepOutcome
+from astra_session.repo_fingerprint import KEY_NAME, fingerprint_key
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
+    """Every path under root: mode, mtime, and bytes (link text for a symlink)."""
+    found: dict[str, tuple[int, int, bytes | str | None]] = {}
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            path = Path(directory) / name
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                content: bytes | str | None = os.readlink(path)
+            elif stat.S_ISREG(info.st_mode):
+                content = path.read_bytes()
+            else:
+                content = None
+            found[str(path.relative_to(root))] = (info.st_mode, info.st_mtime_ns, content)
+    return found
+
+
+class DoctorCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        home = patch.object(Path, "home", return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "git").chmod(0o755)
+        self.user_state = self.root / "xdg" / "astra"
+        self.project_state = self.root / "astra-state"
+        environment = patch.dict(
+            os.environ,
+            {
+                "PATH": str(bin_dir),
+                "XDG_STATE_HOME": str(self.root / "xdg"),
+                "ASTRA_STATE_DIR": str(self.project_state),
+            },
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CODEX_HOME", None)  # restored by patch.dict
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        work = self.root / "work"
+        work.mkdir()
+        previous = os.getcwd()
+        os.chdir(work)
+        self.addCleanup(os.chdir, previous)
+        for path in (self.user_state, self.project_state):
+            path.mkdir(parents=True)
+            path.chmod(0o700)
+        fingerprint_key(self.user_state)
+
+    def run_cli(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_healthy_run_exits_0(self) -> None:
+        code, out, _ = self.run_cli("doctor")
+        self.assertEqual(code, 0)
+        self.assertIn("Astra doctor", out)
+        self.assertIn(doctor.ACCESS_NOTE, out)
+        self.assertNotIn("plan_digest", out)
+
+    def test_a_failing_check_exits_1_and_prints_the_plan(self) -> None:
+        (self.user_state / KEY_NAME).unlink()
+        code, out, _ = self.run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("plan_digest:", out)
+        self.assertIn("astra doctor --repair --expected-digest", out)
+
+    def test_json_is_one_doctor_object(self) -> None:
+        (self.user_state / KEY_NAME).unlink()
+        code, out, _ = self.run_cli("doctor", "--json")
+        value = json.loads(out)
+        self.assertEqual(value["schema"], "astra-doctor-v1")
+        self.assertEqual((code, value["exit_code"]), (1, 1))
+
+    def test_repair_without_a_digest_prints_the_plan_writes_nothing_and_exits_2(self) -> None:
+        (self.user_state / KEY_NAME).unlink()
+        before = snapshot(self.root)
+        with patch.object(doctor, "apply_repairs") as apply:
+            code, out, _ = self.run_cli("doctor", "--repair")
+        apply.assert_not_called()
+        self.assertEqual(code, 2)
+        self.assertIn("--repair needs --expected-digest", out)
+        self.assertIn("plan_digest:", out)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_expected_digest_without_repair_is_a_usage_error(self) -> None:
+        code, _, err = self.run_cli("doctor", "--expected-digest", "a" * 64)
+        self.assertEqual(code, 2)
+        self.assertIn("only valid with --repair", err)
+
+    def test_unknown_flag_exits_2(self) -> None:
+        with self.assertRaises(SystemExit) as caught:
+            self.run_cli("doctor", "--bogus")
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_repair_passes_the_digest_and_returns_the_result_exit_code(self) -> None:
+        report = doctor.run_checks(cwd=Path.cwd())
+        repaired = RepairResult(
+            report=report, outcomes=(StepOutcome("create-key", "repaired"),)
+        )
+        with patch.object(doctor, "apply_repairs", return_value=repaired) as apply:
+            code, out, _ = self.run_cli("doctor", "--repair", "--expected-digest", "d" * 64)
+        self.assertEqual(code, 0)
+        self.assertEqual(apply.call_args.args[1], "d" * 64)
+        self.assertIn("create-key: repaired", out)
+
+    def test_refused_repair_exits_2(self) -> None:
+        report = doctor.run_checks(cwd=Path.cwd())
+        refused = RepairResult(report=report, refused="digest does not match")
+        with patch.object(doctor, "apply_repairs", return_value=refused):
+            code, out, _ = self.run_cli("doctor", "--repair", "--expected-digest", "d" * 64)
+        self.assertEqual(code, 2)
+        self.assertIn("Repair refused: digest does not match", out)
+
+    def test_repair_json_is_one_result_object(self) -> None:
+        report = doctor.run_checks(cwd=Path.cwd())
+        with patch.object(doctor, "apply_repairs", return_value=RepairResult(report=report)):
+            code, out, _ = self.run_cli(
+                "doctor", "--repair", "--expected-digest", "d" * 64, "--json"
+            )
+        self.assertEqual(json.loads(out)["schema"], "astra-doctor-repair-result-v1")
+        self.assertEqual(code, 0)
+
+    def test_probe_reaches_run_checks(self) -> None:
+        with patch.object(doctor, "run_checks", wraps=doctor.run_checks) as checks:
+            code, _, _ = self.run_cli("doctor", "--probe")
+        self.assertEqual(code, 0)
+        self.assertIs(checks.call_args.kwargs["probe"], True)
+
+    def test_state_dir_flag_selects_the_project_state_root(self) -> None:
+        other = self.root / "other-state"
+        other.mkdir()
+        other.chmod(0o755)
+        code, out, _ = self.run_cli("--state-dir", str(other), "doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("chmod-dir:project-state", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
