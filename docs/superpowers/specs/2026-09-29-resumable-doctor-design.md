@@ -124,8 +124,11 @@ Repair actions:
   `lchmod`, so `os.chmod(..., follow_symlinks=False)` is not portable.)
 - `create-key`: `repo_fingerprint`'s existing key creator (exclusive create, mode 0600).
 - `chmod-key`: the same no-follow open and `fstat` recheck (a regular file), then
-  `fchmod` to `mode & 0o600`. A key or dir whose owner bits would leave the owner unable to use
-  it (for example 0044, 0070) is report-only, with a fix string naming the `chmod` command.
+  `fchmod` to `mode & 0o600`. A dir without all of `0o700` or a key without `0o400` (for
+  example 0500, 0600, 0670 or 0200, 0044) is `locked`/report-only, with the `chmod 700` or
+  `chmod 600` command carried in the check's fix (`owner_command` in JSON, beside any
+  `repair_steps`); a resumed step on such a target is `changed-since-plan`. While the user
+  state dir is locked or unsafe no digest is printed, since the repair would be refused.
 
 Stored state is used only to report a resumed run and to show which steps an earlier run
 finished. Whether a step is done is always decided by its check now.
@@ -155,9 +158,13 @@ finished. Whether a step is done is always decided by its check now.
 - A check never raises: any exception becomes `fail` with a one-line `<TypeName>: <message>`
   reason.
 - A repair step never raises: it becomes `failed` and its dependents are skipped.
-- Doctor never follows a symlink when it chmods or creates. It deletes only its own journal and,
-  through the skill installer, directories that hold exactly Astra's two skill files (the
-  installer's sweep of Astra-marked leftovers, and the old copy when it updates its own).
+- Doctor never follows a symlink when it chmods or creates. It deletes only its own files (the
+  journal, its journal and key temp files) and, through the skill installer, directories that
+  hold exactly Astra's two skill files and partial staging directories (the installer's sweep
+  of Astra-marked leftovers, and the old copy when it updates its own).
+- `apply_repairs` and the doctor CLI never raise: an unusable path, journal or terminal
+  encoding is a refusal (exit 2, JSON object under `--json`) or a recorded failure. JSON and
+  the journal are ASCII-escaped; text output backslash-escapes unencodable characters.
 
 ## Testing
 

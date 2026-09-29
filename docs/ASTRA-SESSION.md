@@ -894,11 +894,14 @@ Doctor has four repairs:
 - clear the group and other bits of the key.
 
 Everything else is report-only: a symlinked or foreign-owned state directory; a key with the
-wrong owner, length or type; a key or state directory the owner cannot use (the check names
-the `chmod` command to run); a conflicting or edited skill; a failed project or interrupted
+wrong owner, length or type; a state directory without all three owner bits (rwx, for
+example 0500 or 0600) or a key without owner read (for example 0200), which the owner cannot
+use (the check names the `chmod 700` or `chmod 600` command to run, and while the user state
+dir is in that state or unsafe doctor prints no digest, because a repair would be refused); a conflicting or edited skill; a failed project or interrupted
 journal (run the named owner command). The key is never regenerated or overwritten. Doctor
-never follows a symlink when it chmods or creates. It deletes only its own journal and,
-through the skill installer, directories that hold exactly Astra's two skill files.
+never follows a symlink when it chmods or creates. It deletes only its own files (the
+journal, its journal and key temp files) and, through the skill installer, directories that
+hold exactly Astra's two skill files and partial staging directories.
 
 **The plan and its digest.** When a repair is available, doctor prints the plan and its
 `plan_digest`, the sha256 of the plan's canonical JSON. Each step records what its check saw
