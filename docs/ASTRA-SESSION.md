@@ -827,9 +827,13 @@ exactly the two files it wrote, unmodified. A skill with the same name that you 
 copy after you edit it, or Astra's copy after you add a file to it, is left in place and
 reported (`conflict`, `locally-modified`); move it out of the skills directory (or delete it)
 to let Astra install its copy. Writes are staged in the same directory and renamed into
-place, so a crash leaves a complete old or new copy, or a marked leftover that the next run
-removes. Only leftovers named like Astra's staging names and holding exactly what Astra wrote
-are removed. The app receipt records each provider's `outcome`, `path` and `sha256` under
+place, so a crash leaves a complete old or new copy. A leftover that holds exactly Astra's two
+files (and is named like Astra's staging names) is removed by the next run; any other
+leftover, partly written or partly removed, is left in place for you to delete. If a file
+appears in the previous copy during an update, that copy is kept and the reason names its
+path. Concurrent installs are not supported: they can misreport an outcome but never lose
+user data. An empty directory created at the target in the instant before the rename can be
+replaced. The app receipt records each provider's `outcome`, `path` and `sha256` under
 `skill_installs` (`null` with `--no-skills`). A skill
 outcome, receipt-write failure or target-resolution error never fails the app install;
 it prints a `warning:` line. Placement is not activation: it shows the bytes are
