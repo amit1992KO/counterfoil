@@ -643,6 +643,17 @@ class WorkSessionTests(unittest.TestCase):
         with self.assertRaises(LifecycleIntegrityError):
             self.store.read(self.identity.work_session_id)
 
+    def test_missing_journal_is_unknown_session_but_symlink_stays_unsafe(self) -> None:
+        self.state.mkdir(mode=0o700)
+        with self.assertRaisesRegex(FileNotFoundError, "Session does not exist"):
+            self.store.read(self.identity.work_session_id)
+        (self.root / "elsewhere").mkdir(mode=0o700)
+        (self.state / "work-sessions").symlink_to(self.root / "elsewhere")
+        with self.assertRaisesRegex(
+            LifecycleIntegrityError, "Unsafe lifecycle directory: work-sessions"
+        ):
+            self.store.read(self.identity.work_session_id)
+
 
 if __name__ == "__main__":
     unittest.main()
