@@ -234,3 +234,69 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("left in place", lines[1])
         self.assertIn("no Astra marker", lines[1])
         self.assertEqual(lines[2], "skill gemini: provider-absent (no config)")
+
+
+class InstallIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.prefix = self.root / "prefix"
+        self.claude = self.root / "claude-config"
+        self.claude.mkdir()
+        self.codex = self.root / "codex-config"  # absent on purpose
+
+    def receipt(self) -> dict:
+        return json.loads((self.prefix / "share/astra/app/install-receipt.json").read_text())
+
+    def test_direct_install_without_targets_records_not_attempted(self) -> None:
+        from astra_session.install import install
+
+        install(self.prefix, allow_dirty=True)
+        self.assertIsNone(self.receipt()["skill_installs"])
+        self.assertEqual(list(self.claude.iterdir()), [])
+
+    def test_install_with_targets_records_each_outcome(self) -> None:
+        from astra_session.install import install
+
+        targets = skill_targets(
+            {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
+        )
+        install(self.prefix, allow_dirty=True, skill_targets=targets)
+        installs = self.receipt()["skill_installs"]
+        self.assertEqual([i["provider"] for i in installs], ["claude", "codex"])
+        self.assertEqual(installs[0]["outcome"], "installed")
+        self.assertEqual(installs[0]["sha256"], load_builtin_skill(NAME).sha256)
+        self.assertEqual(installs[1]["outcome"], "provider-absent")
+        self.assertEqual(
+            (self.claude / "skills" / NAME / "SKILL.md").read_bytes(),
+            load_builtin_skill(NAME).data,
+        )
+
+    def run_main(self, *extra: str) -> str:
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from astra_session import install as install_module
+
+        argv = ["install", "--prefix", str(self.prefix), "--allow-dirty", *extra]
+        env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
+        with (
+            patch("sys.argv", argv),
+            patch.dict(os.environ, env),
+            redirect_stdout(StringIO()) as output,
+        ):
+            install_module.main()
+        return output.getvalue()
+
+    def test_main_places_skills_and_prints_a_line_per_provider(self) -> None:
+        text = self.run_main()
+        self.assertIn("Installed Astra", text)
+        self.assertIn(f"skill claude: installed {self.claude / 'skills' / NAME}", text)
+        self.assertIn("skill codex: provider-absent", text)
+
+    def test_main_no_skills_touches_no_provider_directory(self) -> None:
+        text = self.run_main("--no-skills")
+        self.assertIn("skills: not placed (--no-skills)", text)
+        self.assertEqual(list(self.claude.iterdir()), [])
+        self.assertIsNone(self.receipt()["skill_installs"])

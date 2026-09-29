@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import __version__
+from . import __version__, skill_install
 from .builtin_skill import load as load_builtin_skill
 
 MARKER = "# Astra session shell installer v1"
@@ -79,7 +80,28 @@ def source_revision(source: Path) -> dict:
     }
 
 
-def install(prefix: Path, *, allow_dirty: bool = False) -> Path:
+def _record_skill_installs(receipt_path: Path, installs: list[dict]) -> None:
+    """Rewrite the app receipt atomically with each provider's skill outcome."""
+    receipt = json.loads(receipt_path.read_text())
+    receipt["skill_installs"] = installs
+    fd, temporary = tempfile.mkstemp(prefix=".receipt-", dir=receipt_path.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(receipt, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, receipt_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def install(
+    prefix: Path,
+    *,
+    allow_dirty: bool = False,
+    skill_targets: Iterable[skill_install.SkillTarget] | None = None,
+) -> Path:
     prefix = prefix.expanduser().resolve()
     source = Path(__file__).parent
     destination = prefix / "share" / "astra" / "app"
@@ -125,6 +147,7 @@ def install(prefix: Path, *, allow_dirty: bool = False) -> Path:
                     "source_changed_paths": revision["changed_paths"],
                     "installed_from_dirty_tree": revision["status"] == "dirty",
                     "builtin_skill": load_builtin_skill("astra-work-session").metadata(),
+                    "skill_installs": None,
                 },
                 indent=2,
             )
@@ -150,6 +173,13 @@ def install(prefix: Path, *, allow_dirty: bool = False) -> Path:
             output.write(shim)
         os.chmod(path, 0o755)
         os.replace(path, binary)
+        if skill_targets is not None:
+            results = skill_install.install_skill(
+                load_builtin_skill("astra-work-session"), skill_targets
+            )
+            _record_skill_installs(
+                destination / "install-receipt.json", [r.to_json() for r in results]
+            )
         return binary
     finally:
         if staged.exists():
@@ -164,10 +194,26 @@ def main() -> None:
         action="store_true",
         help="Install from a source tree with uncommitted changes, recorded in the receipt",
     )
+    parser.add_argument(
+        "--no-skills",
+        action="store_true",
+        help="Do not place the astra-work-session skill in provider skills directories",
+    )
     args = parser.parse_args()
     try:
-        binary = install(args.prefix, allow_dirty=args.allow_dirty)
+        binary = install(
+            args.prefix,
+            allow_dirty=args.allow_dirty,
+            skill_targets=None if args.no_skills else skill_install.skill_targets(),
+        )
         print(f"Installed Astra {__version__}: {binary}")
+        receipt_path = (
+            args.prefix.expanduser().resolve() / "share/astra/app/install-receipt.json"
+        )
+        for line in skill_install.summary_lines(
+            json.loads(receipt_path.read_text()).get("skill_installs")
+        ):
+            print(line)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Astra install: {exc}\n")
 
