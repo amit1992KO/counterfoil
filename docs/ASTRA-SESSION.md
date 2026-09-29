@@ -848,6 +848,103 @@ rather than being implied by a version number. A source that is not a git checko
 `source_status: unversioned` — the absence of a VCS is not evidence that the copy matches
 anything. The previous application copy remains at `<prefix>/share/astra/previous`.
 
+### astra doctor
+
+`astra doctor` checks what Astra owns and names the owner command for each failure. A plain
+run writes nothing (with or without `--json` or `--probe`). It never checks provider auth,
+login or accounts, and never starts a model:
+
+```sh
+astra doctor                                    # check lines, then any repair plan
+astra doctor --json                             # one astra-doctor-v1 object
+astra doctor --probe                            # also each found provider's --version (5 s)
+astra doctor --repair --expected-digest DIGEST  # apply exactly the reviewed plan
+```
+
+The checks run in this order:
+
+- `runtime`: Python 3.11 or newer, the Astra version, the project state root and the user
+  state dir.
+- `executables`: git, claude, codex, gemini, tmux and cmux. A missing git fails; a missing
+  provider, or a failed `--probe`, warns.
+- `install`: the receipt next to the running package (format 2, same version); the marked
+  shim; `astra` on PATH resolving to that shim. Running from a source checkout warns.
+- `source-drift`: the receipt's source revision against that checkout's HEAD.
+- `skills`: the placement plan for each provider, from the same decision the installer makes
+  (see the skill paragraph above). A missing or outdated Astra copy fails and has a repair;
+  `conflict` and `locally-modified` warn and are left alone; `provider-absent` is ok.
+- `state-dirs`: each state root is a real directory you own with no group or other
+  permission bits.
+- `fingerprint-key`: the per-user key passes its reader.
+- `project`: inside an Astra project, the manifest loads, the bridges are intact and the
+  method is current.
+- `interrupted`: pending adoption, setup, method-upgrade or runtime-migration journals,
+  each reported with its owner command and never replayed.
+
+A check whose dependency failed shows `skip` with the reason. That an executable is present
+does not show account or connector access. That a skill is placed does not show a provider
+loaded it.
+
+Doctor has four repairs:
+
+- place Astra's skill copy through the installer, which still refuses a user-owned or
+  edited copy;
+- clear the group and other bits of a state directory (owner bits are never widened);
+- create a missing fingerprint key (exclusive create, mode 0600);
+- clear the group and other bits of the key.
+
+Everything else is report-only: a symlinked or foreign-owned state directory; a key with the
+wrong owner, length or type; a state directory without all three owner bits (rwx, for
+example 0500 or 0600) or a key without owner read (for example 0200), which the owner cannot
+use (the check names the `chmod 700` or `chmod 600` command to run, and while the user state
+dir is in that state or unsafe doctor prints no digest, because a repair would be refused); a conflicting or edited skill; a failed project or interrupted
+journal (run the named owner command). The key is never regenerated or overwritten. Doctor
+never follows a symlink when it chmods or creates. It deletes only its own files (the
+journal, its journal and key temp files) and, through the skill installer, directories that
+hold exactly Astra's two skill files and partial staging directories.
+
+**The plan and its digest.** When a repair is available, doctor prints the plan and its
+`plan_digest`, the sha256 of the plan's canonical JSON. Each step records what its check saw
+(skill digests, or the `lstat` mode, owner and inode), so any change on disk changes the
+digest. Repairs need the digest: `--repair` runs only when `--expected-digest` equals the
+digest computed now (or resumes a journaled plan that hashes to it; see Resuming). If it
+is missing or differs, doctor writes nothing, prints the current
+plan and exits 2. With nothing to repair there is no digest, so `--repair` exits 2 as well.
+
+**The lock and the journal.** A repair holds an exclusive lock at
+`<user state dir>/doctor-repair.lock`; a second repair started meanwhile exits 2. The state
+dir is opened once without following a link and must be a real directory you own; the lock
+and the journal are created relative to that descriptor. A lock path that is a symlink or a
+directory, or a journal that cannot be written at first, refuses the repair with exit 2. A
+later journal write or removal that fails is reported as `journal_error`, the journal is
+kept and the remaining steps still run. It keeps a 0600 journal, `astra-doctor-repair-v1`, at `<user state dir>/doctor-repair.json`. Just before
+each step, doctor runs that step's check again:
+
+- the check already passes: `already-done`;
+- the recorded precondition no longer holds: `changed-since-plan`, and nothing is written;
+- otherwise the step is applied and checked again: `repaired` or `failed`.
+
+A failed or changed step skips the steps that depend on it. Chmods go through a descriptor
+opened without following symlinks, after the owner and inode are rechecked. A repair that
+fixes the `skills` check works like `astra install`: it never overwrites a copy you own or
+edited.
+
+**Resuming.** If a repair is interrupted, run the same `--repair --expected-digest DIGEST`
+again. A partial repair changes the fresh plan, so the journal keeps the full plan: doctor
+accepts the digest when the fresh plan matches it, or when the journal's `plan_digest`
+equals it and its stored plan hashes to it. A journaled step is run only when the current inputs could plan it
+themselves (a state root, the key, or a provider's skill dir); otherwise the whole resume is
+refused with exit 2. Every step is rechecked now, so steps that
+already finished report `already-done`. A journal from a different plan is reported and
+replaced. Doctor deletes the journal once every step is `repaired` or `already-done`. The
+only other deletions are the skill installer's: it sweeps directories that hold exactly
+Astra's two skill files and removes the old copy when it updates its own.
+
+**Output and exit codes.** `--repair` prints each step's result, then a fresh check report;
+with `--json` it prints one `astra-doctor-repair-result-v1` object. The exit code is 0 when
+no check fails (a `warn` never fails the run), 1 when any check fails, and 2 for a refused
+repair or a usage error. After a repair, the code comes from the fresh report.
+
 Python 3.11+ and standard SQLite are sufficient for the plain shell; the TUI adds the
 optional Textual dependency above. Installation uses
 `~/.local/share/astra/app` and `~/.local/bin/astra`; the latter must be on PATH. `--prefix`

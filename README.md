@@ -81,6 +81,8 @@ export PATH="$HOME/.local/bin:$PATH"
 astra doctor
 ```
 
+`astra doctor` checks what Astra owns and exits 1 when a check fails, naming the fix. When it prints a `plan_digest`, `astra doctor --repair --expected-digest <digest>` applies exactly that reviewed repair and resumes if interrupted. It never checks provider auth.
+
 Adopt a project once, then enter from that directory:
 
 ```sh

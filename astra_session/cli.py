@@ -572,7 +572,17 @@ def parser() -> argparse.ArgumentParser:
     )
     discover.add_argument("--provider", choices=("claude", "codex"))
     discover.add_argument("--since", help="Only sessions updated within 30m, 12h, 7d …")
-    commands.add_parser("doctor", help="Check native executables without starting a model")
+    doctor_parser = commands.add_parser(
+        "doctor", help="Check what Astra owns; repair it only with the reviewed plan digest"
+    )
+    doctor_parser.add_argument("--json", action="store_true")
+    doctor_parser.add_argument(
+        "--probe", action="store_true", help="Also run each found provider's --version (5 s)"
+    )
+    doctor_parser.add_argument(
+        "--repair", action="store_true", help="Apply the repair plan whose digest you reviewed"
+    )
+    doctor_parser.add_argument("--expected-digest", help="The plan_digest astra doctor printed")
     from .project_cli import configure
 
     configure(commands)
@@ -583,6 +593,47 @@ def parser() -> argparse.ArgumentParser:
 
     configure_review(commands)
     return root
+
+
+def _print_text(text: str) -> None:
+    """Print doctor text without ever failing on a path the terminal cannot encode."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        safe = text.encode(encoding, "backslashreplace").decode(encoding)
+    except LookupError:
+        safe = text.encode("ascii", "backslashreplace").decode("ascii")
+    print(safe)
+
+
+def doctor_command(args: argparse.Namespace) -> int:
+    """astra doctor: read-only checks; --repair only with the reviewed plan digest."""
+    from . import doctor
+
+    if args.expected_digest is not None and not args.repair:
+        print("Astra: --expected-digest is only valid with --repair", file=sys.stderr)
+        return 2
+    report = doctor.run_checks(
+        cwd=Path.cwd(),
+        probe=args.probe,
+        project_state=Path(args.state_dir) if args.state_dir else None,
+    )
+    if not args.repair:
+        if args.json:
+            print(json.dumps(doctor.to_json(report), ensure_ascii=True, indent=2))
+        else:
+            _print_text(doctor.render_text(report))
+        return doctor.report_exit_code(report)
+    if args.expected_digest:
+        result = doctor.apply_repairs(report, args.expected_digest)
+    else:
+        result = doctor.RepairResult(
+            report=report, refused="--repair needs --expected-digest from the plan below"
+        )
+    if args.json:
+        print(json.dumps(doctor.repair_to_json(result), ensure_ascii=True, indent=2))
+    else:
+        _print_text(doctor.render_repair_text(result))
+    return result.exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -648,11 +699,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in COMMANDS:
             return dispatch(args, store)
         if args.command == "doctor":
-            print(f"Astra {__version__}\nPython: {sys.executable}\nState: {store.root}")
-            for name in ("astra", "claude", "codex", "gemini", "tmux", "cmux"):
-                print(f"{name}: {shutil.which(name) or 'not installed'}")
-            print("Executable presence does not establish account or connector access.")
-            return 0
+            return doctor_command(args)
         if args.command == "sessions":
             print_sessions(store)
             return 0
