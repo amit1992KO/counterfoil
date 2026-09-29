@@ -81,6 +81,14 @@ def _read_key(path: Path) -> bytes:
         raise ValueError(f"Fingerprint key is readable by other users; run chmod 600 {path}")
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as handle:
+        opened = os.fstat(handle.fileno())  # the checks above must hold for what we read
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or opened.st_uid != os.getuid()
+            or opened.st_mode & 0o077
+            or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+        ):
+            raise ValueError(f"Fingerprint key changed while it was being opened: {path}")
         key = handle.read(KEY_BYTES + 1)
     if len(key) != KEY_BYTES:
         raise ValueError(f"Fingerprint key has the wrong length: {path}")

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from astra_session.repo_fingerprint import (
     KEY_NAME,
@@ -108,6 +109,36 @@ class FingerprintKeyTests(unittest.TestCase):
         (self.state / KEY_NAME).symlink_to(real)
         with self.assertRaisesRegex(ValueError, "not a regular file"):
             fingerprint_key(self.state)
+
+
+class DescriptorRecheckTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.state = Path(temporary.name).resolve() / "state"
+        fingerprint_key(self.state)
+        self.path = self.state / KEY_NAME
+
+    def swapped_open(self, replacement: bytes, mode: int = 0o600):
+        """os.open that hands back a different file than the one lstat inspected."""
+        other = self.state / "other.key"
+        other.write_bytes(replacement)
+        other.chmod(mode)
+        real = os.open
+        return patch(
+            "astra_session.repo_fingerprint.os.open",
+            lambda path, flags, *a, **k: real(other, flags, *a, **k),
+        )
+
+    def test_a_file_swapped_after_lstat_is_refused(self) -> None:
+        with self.swapped_open(os.urandom(32)):
+            with self.assertRaisesRegex(ValueError, str(self.path)):
+                fingerprint_key(self.state)
+
+    def test_a_descriptor_that_is_readable_by_others_is_refused(self) -> None:
+        with self.swapped_open(os.urandom(32), 0o644):
+            with self.assertRaisesRegex(ValueError, str(self.path)):
+                fingerprint_key(self.state)
 
 
 class RepositoryFingerprintTests(unittest.TestCase):
