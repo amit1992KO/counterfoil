@@ -39,6 +39,7 @@ class SkillTarget:
     provider: str
     root: Path | None
     reason: str | None = None
+    error: bool = False  # the reason is an exception raised while resolving this provider
 
 
 @dataclass(frozen=True)
@@ -70,10 +71,19 @@ def _target(provider: str, configured: str | None, default: Path) -> SkillTarget
 def skill_targets(environ: Mapping[str, str] | None = None) -> tuple[SkillTarget, ...]:
     """Claude, then Codex; a provider without its config directory is reported absent."""
     environ = os.environ if environ is None else environ
-    return (
-        _target("claude", environ.get("CLAUDE_CONFIG_DIR"), Path.home() / ".claude"),
-        _target("codex", environ.get("CODEX_HOME"), Path.home() / ".codex"),
+    providers = (
+        ("claude", "CLAUDE_CONFIG_DIR", ".claude"),
+        ("codex", "CODEX_HOME", ".codex"),
     )
+    targets = []
+    for provider, variable, directory in providers:
+        try:
+            targets.append(_target(provider, environ.get(variable), Path.home() / directory))
+        except Exception as exc:  # noqa: BLE001 - one provider's failure must not hide the other
+            detail = getattr(exc, "strerror", None) or exc
+            reason = f"{type(exc).__name__}: {detail}"[:200]
+            targets.append(SkillTarget(provider, None, reason, error=True))
+    return tuple(targets)
 
 
 def _read_bounded(path: Path) -> bytes | None:
@@ -210,6 +220,9 @@ def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
             shutil.rmtree(staged, ignore_errors=True)
             return result("conflict", reason="the target appeared while installing")
         try:
+            # Residual window, by design (no locking): an empty directory created at `path`
+            # after the lstat above is replaced by this rename on POSIX. Concurrent
+            # installs are unsupported.
             os.rename(staged, path)
         except OSError:
             shutil.rmtree(staged, ignore_errors=True)
@@ -236,12 +249,24 @@ def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
         if _astra_owned(path, skill.name) != owned:
             shutil.rmtree(staged, ignore_errors=True)
             return result("locally-modified", None, "the skill changed while updating")
+        # Residual window, by design (no locking): a file written between the re-check and
+        # this rename is caught by the ownership check on `old` below, so it is kept; a
+        # directory swapped in at `path` in that instant is not detected. Concurrent
+        # installs are unsupported.
         os.rename(path, old)
         try:
             os.rename(staged, path)
         except OSError:
             os.rename(old, path)
             raise
+        # The new copy is in place. `old` is deleted only while it is still exactly what
+        # the re-check saw; anything added since is the user's and stays where it is.
+        if _astra_owned(old, skill.name) != owned:
+            return result(
+                "updated",
+                skill.sha256,
+                f"previous copy kept at {old}: it changed during the update",
+            )
         try:
             shutil.rmtree(old)
         except OSError as exc:
@@ -259,9 +284,8 @@ def install_skill(
     results = []
     for target in targets:
         if target.root is None:
-            results.append(
-                SkillInstall(target.provider, None, "provider-absent", None, target.reason)
-            )
+            outcome = "error" if target.error else "provider-absent"
+            results.append(SkillInstall(target.provider, None, outcome, None, target.reason))
             continue
         try:
             results.append(_place(skill, target))
@@ -322,6 +346,8 @@ def summary_lines(installs: list[dict[str, Any]] | None) -> list[str]:
             lines.append(f"{head} {item['path']} ({item['reason']}); {HINT}")
         elif item["path"] is None or item["outcome"] == "error":
             lines.append(f"{head} ({item['reason']})")
+        elif item["outcome"] == "updated" and item.get("reason"):
+            lines.append(f"{head} {item['path']} ({item['reason']})")
         else:
             lines.append(f"{head} {item['path']}")
     return lines

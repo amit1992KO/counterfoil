@@ -158,7 +158,11 @@ def install(
         os.chmod(path, 0o755)
         os.replace(path, binary)
         if skill_targets is not None:
-            skill_install.place_skills(destination / "install-receipt.json", skill_targets)
+            _, warning = skill_install.place_skills(
+                destination / "install-receipt.json", skill_targets
+            )
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
         return binary
     finally:
         if staged.exists():

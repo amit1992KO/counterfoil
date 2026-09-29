@@ -246,6 +246,32 @@ class FailureTests(SkillCase):
         self.assertIn("previous copy could not be removed", result.reason or "")
         self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
 
+    def test_file_added_during_the_swap_is_kept_not_deleted(self) -> None:
+        from astra_session import skill_install
+
+        self.run_once(older(self.skill))
+        source = self.skills / NAME
+        real_rename = os.rename
+
+        def rename(src, dst, *args, **kwargs):
+            if Path(src) == source and ".astra-work-session-old-" in str(dst):
+                (source / "user-notes.md").write_text("mine")
+            return real_rename(src, dst, *args, **kwargs)
+
+        with patch.object(skill_install.os, "rename", rename):
+            result = self.run_once()
+        self.assertEqual(result.outcome, "updated")
+        self.assertEqual(result.sha256, self.skill.sha256)
+        self.assertIn("previous copy kept at", result.reason or "")
+        self.assertIn("it changed during the update", result.reason or "")
+        kept = [
+            p for p in self.skills.iterdir() if p.name.startswith(".astra-work-session-old-")
+        ]
+        self.assertEqual(len(kept), 1)
+        self.assertIn(str(kept[0]), result.reason or "")
+        self.assertEqual((kept[0] / "user-notes.md").read_text(), "mine")
+        self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
+
     def test_target_appearing_before_rename_is_a_conflict(self) -> None:
         from astra_session import skill_install
 
@@ -343,6 +369,56 @@ class TargetTests(unittest.TestCase):
         claude, _ = skill_targets({})
         self.assertEqual(claude.root, real / "skills")
 
+    def test_one_provider_resolution_error_does_not_block_the_other(self) -> None:
+        claude_config = self.home / "cfg-claude"
+        claude_config.mkdir()
+        codex_config = self.home / "cfg-codex"
+        codex_config.mkdir()
+        real_is_dir = Path.is_dir
+
+        def is_dir(path, *args, **kwargs):
+            if path == codex_config:
+                raise PermissionError("denied")
+            return real_is_dir(path, *args, **kwargs)
+
+        environ = {"CLAUDE_CONFIG_DIR": str(claude_config), "CODEX_HOME": str(codex_config)}
+        with patch.object(Path, "is_dir", is_dir):
+            claude, codex = skill_targets(environ)
+        self.assertEqual(claude.root, claude_config / "skills")
+        self.assertIsNone(codex.root)
+        self.assertEqual(codex.reason, "PermissionError: denied")
+        results = install_skill(load_builtin_skill(NAME), [claude, codex])
+        self.assertEqual([r.outcome for r in results], ["installed", "error"])
+        self.assertEqual(results[1].reason, "PermissionError: denied")
+        self.assertEqual(
+            (claude_config / "skills" / NAME / "SKILL.md").read_bytes(),
+            load_builtin_skill(NAME).data,
+        )
+
+    def test_resolution_error_still_records_both_rows_in_the_receipt(self) -> None:
+        claude_config = self.home / "cfg-claude"
+        claude_config.mkdir()
+        codex_config = self.home / "cfg-codex"
+        codex_config.mkdir()
+        real_is_dir = Path.is_dir
+
+        def is_dir(path, *args, **kwargs):
+            if path == codex_config:
+                raise PermissionError("denied")
+            return real_is_dir(path, *args, **kwargs)
+
+        environ = {"CLAUDE_CONFIG_DIR": str(claude_config), "CODEX_HOME": str(codex_config)}
+        receipt = self.home / "receipt.json"
+        receipt.write_text("{}")
+        with patch.object(Path, "is_dir", is_dir):
+            targets = skill_targets(environ)
+        results, warning = place_skills(receipt, targets)
+        self.assertIsNone(warning)
+        rows = json.loads(receipt.read_text())["skill_installs"]
+        self.assertEqual([r["provider"] for r in rows], ["claude", "codex"])
+        self.assertEqual([r["outcome"] for r in rows], ["installed", "error"])
+        self.assertEqual(len(results), 2)
+
 
 class SummaryTests(unittest.TestCase):
     def test_lines(self) -> None:
@@ -377,6 +453,23 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("move it out of this skills directory", lines[1])
         self.assertIn("no Astra marker", lines[1])
         self.assertEqual(lines[2], "skill gemini: provider-absent (no config)")
+
+    def test_updated_line_shows_its_reason(self) -> None:
+        item = {
+            "provider": "claude",
+            "path": "/h/.claude/skills/x",
+            "outcome": "updated",
+            "sha256": "a",
+            "reason": "previous copy kept at /h/old: it changed during the update",
+        }
+        (line,) = summary_lines([item])
+        self.assertEqual(
+            line,
+            "skill claude: updated /h/.claude/skills/x "
+            "(previous copy kept at /h/old: it changed during the update)",
+        )
+        (plain,) = summary_lines([{**item, "reason": None}])
+        self.assertEqual(plain, "skill claude: updated /h/.claude/skills/x")
 
 
 class InstallIntegrationTests(unittest.TestCase):
@@ -415,6 +508,27 @@ class InstallIntegrationTests(unittest.TestCase):
             (self.claude / "skills" / NAME / "SKILL.md").read_bytes(),
             load_builtin_skill(NAME).data,
         )
+
+    def test_direct_install_prints_the_receipt_warning_to_stderr(self) -> None:
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from astra_session.install import install
+
+        targets = skill_targets(
+            {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
+        )
+        with (
+            patch(
+                "astra_session.skill_install.record_skill_installs",
+                side_effect=OSError("disk full"),
+            ),
+            redirect_stderr(StringIO()) as errors,
+        ):
+            binary = install(self.prefix, allow_dirty=True, skill_targets=targets)
+        self.assertTrue(binary.exists())
+        self.assertIn("warning: ", errors.getvalue())
+        self.assertIn("disk full", errors.getvalue())
 
     def run_main(self, *extra: str) -> str:
         from contextlib import redirect_stdout
