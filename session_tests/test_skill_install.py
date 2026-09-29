@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from astra_session.skill_install import (
     SkillTarget,
     install_skill,
     place_skills,
+    plan_skill,
     skill_targets,
     summary_lines,
 )
@@ -585,3 +587,116 @@ class InstallIntegrationTests(unittest.TestCase):
         self.assertIn("skills: not placed (--no-skills)", text)
         self.assertEqual(list(self.claude.iterdir()), [])
         self.assertIsNone(self.receipt()["skill_installs"])
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
+    """Every path under root: mode, mtime, and bytes (link text for a symlink)."""
+    found: dict[str, tuple[int, int, bytes | str | None]] = {}
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in [*dirnames, *filenames]:
+            path = Path(directory) / name
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                content: bytes | str | None = os.readlink(path)
+            elif stat.S_ISREG(info.st_mode):
+                content = path.read_bytes()
+            else:
+                content = None
+            found[str(path.relative_to(root))] = (info.st_mode, info.st_mtime_ns, content)
+    return found
+
+
+class PlanParityTests(SkillCase):
+    def rows(self) -> list[tuple[str, Callable[[Path], None]]]:
+        skill = self.skill
+
+        def fresh(skills: Path) -> None:
+            return None
+
+        def current(skills: Path) -> None:
+            install_skill(skill, [SkillTarget("claude", skills)])
+
+        def older_copy(skills: Path) -> None:
+            install_skill(older(skill), [SkillTarget("claude", skills)])
+
+        def edited(skills: Path) -> None:
+            install_skill(older(skill), [SkillTarget("claude", skills)])
+            (skills / NAME / "SKILL.md").write_bytes(b"my edits\n")
+
+        def extra_file(skills: Path) -> None:
+            install_skill(skill, [SkillTarget("claude", skills)])
+            (skills / NAME / "extra.txt").write_text("mine")
+
+        def user_owned(skills: Path) -> None:
+            (skills / NAME).mkdir(parents=True)
+            (skills / NAME / "SKILL.md").write_bytes(b"user owned\n")
+
+        def file_target(skills: Path) -> None:
+            skills.mkdir()
+            (skills / NAME).write_text("a file")
+
+        def symlinked_root(skills: Path) -> None:
+            real = skills.parent / "real-skills"
+            real.mkdir()
+            skills.symlink_to(real)
+
+        return [
+            ("installed", fresh),
+            ("unchanged", current),
+            ("updated", older_copy),
+            ("locally-modified", edited),
+            ("locally-modified", extra_file),
+            ("conflict", user_owned),
+            ("conflict", file_target),
+            ("conflict", symlinked_root),
+        ]
+
+    def test_plan_and_install_agree_on_every_outcome_row(self) -> None:
+        for index, (expected, prepare) in enumerate(self.rows()):
+            with self.subTest(expected=expected, row=prepare.__name__):
+                base = self.root / f"row-{index}"
+                base.mkdir()
+                skills = base / "skills"
+                prepare(skills)
+                target = SkillTarget("claude", skills)
+                before = snapshot(base)
+                planned = plan_skill(self.skill, target)
+                self.assertEqual(snapshot(base), before)  # planning writes nothing
+                (installed,) = install_skill(self.skill, [target])
+                self.assertEqual(planned.outcome, expected)
+                self.assertEqual(installed, planned)
+
+    def test_absent_provider_rows_agree(self) -> None:
+        target = SkillTarget("codex", None, "no ~/.codex")
+        (installed,) = install_skill(self.skill, [target])
+        self.assertEqual(plan_skill(self.skill, target), installed)
+        self.assertEqual(installed.outcome, "provider-absent")
+
+    def test_error_rows_agree_and_never_raise(self) -> None:
+        from astra_session import skill_install
+
+        with patch.object(skill_install, "_decide", side_effect=OSError(5, "I/O error")):
+            planned = plan_skill(self.skill, self.target)
+            (installed,) = install_skill(self.skill, [self.target])
+        self.assertEqual(planned.outcome, "error")
+        self.assertEqual(planned.reason, "OSError: I/O error")
+        self.assertEqual(installed, planned)
+
+    def test_install_skill_decides_through_plan_skill(self) -> None:
+        from astra_session import skill_install
+
+        with patch.object(skill_install, "plan_skill", wraps=skill_install.plan_skill) as spy:
+            install_skill(self.skill, [self.target])
+        spy.assert_called_once_with(self.skill, self.target)
+
+    def test_plan_does_not_create_a_missing_skills_dir(self) -> None:
+        self.assertEqual(plan_skill(self.skill, self.target).outcome, "installed")
+        self.assertFalse(self.skills.exists())
+
+    def test_resolution_error_target_plans_and_installs_as_error(self) -> None:
+        target = SkillTarget("codex", None, "OSError: boom", error=True)
+        (installed,) = install_skill(self.skill, [target])
+        planned = plan_skill(self.skill, target)
+        self.assertEqual(planned.outcome, "error")
+        self.assertEqual(planned.reason, "OSError: boom")
+        self.assertEqual(installed, planned)

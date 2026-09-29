@@ -192,25 +192,82 @@ def _sweep(root: Path, name: str) -> None:
             shutil.rmtree(entry)
 
 
-def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
+WRITE_OUTCOMES = frozenset({"installed", "updated"})
+
+
+def _decide(skill: BuiltinSkill, target: SkillTarget) -> tuple[SkillInstall, str | None]:
+    """The read-only decision for one present target, plus Astra's owned marker sha256."""
     assert target.root is not None
-    root, provider = target.root, target.provider
+    root = target.root
     path = root / skill.name
 
     def result(
         outcome: str, sha256: str | None = None, reason: str | None = None
     ) -> SkillInstall:
-        return SkillInstall(provider, str(path), outcome, sha256, reason)
+        return SkillInstall(target.provider, str(path), outcome, sha256, reason)
 
     if root.is_symlink() or (root.exists() and not root.is_dir()):
-        return result("conflict", reason=f"{root} is not a plain directory")
+        return result("conflict", reason=f"{root} is not a plain directory"), None
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return result("installed", skill.sha256), None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return result("conflict", reason="the target is a symlink or not a directory"), None
+    marker = _marker(path, skill.name)
+    if marker is None:
+        return result("conflict", reason="no Astra marker; this skill is not Astra's"), None
+    owned = _astra_owned(path, skill.name)
+    if owned is None:
+        reason = _not_owned_reason(path, marker)
+        return result("locally-modified", _digest(path / "SKILL.md"), reason), None
+    if owned == skill.sha256:
+        return result("unchanged", owned), owned
+    return result("updated", skill.sha256), owned
+
+
+def _error(skill: BuiltinSkill, target: SkillTarget, exc: Exception) -> SkillInstall:
+    detail = getattr(exc, "strerror", None) or exc
+    path = None if target.root is None else str(target.root / skill.name)
+    reason = f"{type(exc).__name__}: {detail}"[:200]
+    return SkillInstall(target.provider, path, "error", None, reason)
+
+
+def plan_skill(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
+    """What install_skill would do for one target, without writing anything.
+
+    `installed` and `updated` mean "would install" and "would update". install_skill
+    decides through this function, so a plan and an install cannot drift apart.
+    """
+    if target.root is None:
+        outcome = "error" if target.error else "provider-absent"
+        return SkillInstall(target.provider, None, outcome, None, target.reason)
+    try:
+        return _decide(skill, target)[0]
+    except Exception as exc:  # noqa: BLE001 - a plan reports; it never raises
+        return _error(skill, target, exc)
+
+
+def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
+    """Write for a target planned `installed` or `updated`; decides again after the sweep."""
+    assert target.root is not None
+    root = target.root
+    path = root / skill.name
+
+    def result(
+        outcome: str, sha256: str | None = None, reason: str | None = None
+    ) -> SkillInstall:
+        return SkillInstall(target.provider, str(path), outcome, sha256, reason)
+
+    decided, _ = _decide(skill, target)
+    if decided.outcome not in WRITE_OUTCOMES:
+        return decided
     if not root.exists():
         root.mkdir(mode=0o755)
         os.chmod(root, 0o755)  # only a directory this call created; never widen the user's
     _sweep(root, skill.name)
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
+    decided, owned = _decide(skill, target)
+    if decided.outcome == "installed":
         staged = _stage(root, skill)
         try:
             path.lstat()
@@ -227,21 +284,9 @@ def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
         except OSError:
             shutil.rmtree(staged, ignore_errors=True)
             return result("conflict", reason="the target appeared while installing")
-        return result("installed", skill.sha256)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        return result("conflict", reason="the target is a symlink or not a directory")
-    marker = _marker(path, skill.name)
-    if marker is None:
-        return result("conflict", reason="no Astra marker; this skill is not Astra's")
-    owned = _astra_owned(path, skill.name)
-    if owned is None:
-        return result(
-            "locally-modified",
-            _digest(path / "SKILL.md"),
-            _not_owned_reason(path, marker),
-        )
-    if owned == skill.sha256:
-        return result("unchanged", owned)
+        return decided
+    if decided.outcome != "updated" or owned is None:
+        return decided
     staged = _stage(root, skill)
     old = root / f".{skill.name}-old-{secrets.token_hex(4)}"
     try:
@@ -274,7 +319,7 @@ def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
     finally:
         if staged.exists():
             shutil.rmtree(staged, ignore_errors=True)
-    return result("updated", skill.sha256)
+    return decided
 
 
 def install_skill(
@@ -283,23 +328,14 @@ def install_skill(
     """One outcome per target; a per-target problem never raises."""
     results = []
     for target in targets:
-        if target.root is None:
-            outcome = "error" if target.error else "provider-absent"
-            results.append(SkillInstall(target.provider, None, outcome, None, target.reason))
+        planned = plan_skill(skill, target)
+        if planned.outcome not in WRITE_OUTCOMES:
+            results.append(planned)
             continue
         try:
             results.append(_place(skill, target))
         except Exception as exc:  # noqa: BLE001 - one target's failure must not stop the rest
-            detail = getattr(exc, "strerror", None) or exc
-            results.append(
-                SkillInstall(
-                    target.provider,
-                    str(target.root / skill.name),
-                    "error",
-                    None,
-                    f"{type(exc).__name__}: {detail}"[:200],
-                )
-            )
+            results.append(_error(skill, target, exc))
     return tuple(results)
 
 
