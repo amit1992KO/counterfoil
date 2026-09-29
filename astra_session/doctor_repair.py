@@ -147,7 +147,7 @@ def write_journal(directory: int, value: Mapping[str, Any]) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             os.fchmod(handle.fileno(), 0o600)
-            json.dump(dict(value), handle, ensure_ascii=False, indent=2)
+            json.dump(dict(value), handle, ensure_ascii=True, indent=2)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -213,9 +213,10 @@ def accepted_plan(
         return None
     try:
         steps = tuple(step_from_json(item) for item in journal["plan"])
+        digest = doctor.plan_digest(steps)
     except (KeyError, TypeError, ValueError):
         return None
-    if not steps or doctor.plan_digest(steps) != expected:
+    if not steps or digest != expected:
         return None
     for step in steps:
         if not step_is_producible(step, current.inputs):
@@ -280,6 +281,11 @@ def precondition_problem(step: RepairStep) -> str | None:
         return f"{path} is no longer a real directory"
     if not doctor.owned_by_user(info):
         return f"{path} is owned by another user"
+    mode = stat.S_IMODE(info.st_mode)
+    if step.action == "chmod-key" and not mode & 0o400:
+        return f"{path} mode {mode:04o} is not readable by you"
+    if step.action == "chmod-dir" and mode & 0o700 != 0o700:
+        return f"{path} mode {mode:04o} is not usable by you"
     if seen != dict(expected):
         return f"{path} changed since the plan"
     return None
@@ -360,9 +366,9 @@ def _run(
     }
     try:
         write_journal(directory, record)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return RepairResult(
-            report=doctor.check_inputs(inputs),
+            report=doctor.check_inputs(final_inputs),
             refused=f"cannot write the repair journal: {_one_line(exc)}",
         )
     outcomes: list[StepOutcome] = []
@@ -384,7 +390,7 @@ def _run(
             if journal_error is None:
                 try:
                     write_journal(directory, {**record, "completed": list(completed)})
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     journal_error = f"cannot update the repair journal: {_one_line(exc)}"
     finished = not blocked
     if finished and journal_error is None:
@@ -416,30 +422,35 @@ def apply_repairs(
     journal_path = user_state / JOURNAL_NAME
     current = doctor.check_inputs(inputs)
     journal, _ = read_journal(journal_path)
+
+    def refuse(reason: str) -> RepairResult:
+        # A refusal reports with the caller's own inputs, so a probe report stays one.
+        return RepairResult(report=doctor.check_inputs(report.inputs), refused=reason)
+
     try:
         accepted = accepted_plan(current, journal, expected_digest)
     except RepairRefused as exc:
-        return RepairResult(report=current, refused=str(exc))
+        return refuse(str(exc))
     if accepted is None:
         shown = current.plan_digest or "nothing to repair"
         reason = (
             f"digest {expected_digest or '(none)'} does not match the current plan ({shown})"
         )
-        return RepairResult(report=current, refused=reason)
+        return refuse(reason)
     state = doctor.dir_state(user_state)
     if state.kind in ("unsafe", "locked"):
-        return RepairResult(report=current, refused=f"the user state dir {state.reason}")
+        return refuse(f"the user state dir {state.reason}")
     try:
         with repair_lock(user_state) as directory:
             current = doctor.check_inputs(inputs)
             journal, present = read_journal(JOURNAL_NAME, directory)
             plan = accepted_plan(current, journal, expected_digest)
             if plan is None:
-                return RepairResult(report=current, refused="the plan changed; review it again")
+                return refuse("the plan changed; review it again")
             return _run(
                 inputs, report.inputs, plan, expected_digest, journal, present, directory
             )
     except RepairBusy:
-        return RepairResult(report=current, refused="another doctor repair is running")
+        return refuse("another doctor repair is running")
     except RepairRefused as exc:
-        return RepairResult(report=current, refused=str(exc))
+        return refuse(str(exc))

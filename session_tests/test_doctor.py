@@ -451,6 +451,46 @@ class StateDirTests(DoctorCase):
         check = self.check(self.report(), "state-dirs")
         self.assertEqual([step.id for step in check.repairs], ["chmod-dir:user-state"])
 
+    def test_a_dir_with_incomplete_owner_bits_is_locked_and_report_only(self) -> None:
+        for mode in (0o500, 0o600, 0o000, 0o670):
+            with self.subTest(mode=f"{mode:04o}"):
+                self.setUp()
+                self.private_dir(self.user_state, 0o700)
+                self.private_dir(self.user_state, mode)
+                self.addCleanup(self.user_state.chmod, 0o700)
+                self.assertEqual(doctor.dir_state(self.user_state).kind, "locked")
+                check = self.check(self.report(), "state-dirs")
+                self.assertEqual((check.status, check.repairs), ("fail", ()))
+                command = f"chmod 700 {shlex.quote(str(self.user_state))}"
+                self.assertEqual(check.owner_command, command)
+                self.assertIn("the owner cannot use it", check.summary)
+                self.assertIn(command, check.summary)
+
+    def test_a_locked_user_state_dir_offers_no_digest(self) -> None:
+        (self.home / ".claude").mkdir()
+        self.private_dir(self.user_state, 0o500)
+        self.addCleanup(self.user_state.chmod, 0o700)
+        report = self.report()
+        text = render_text(report)
+        self.assertNotIn("Apply it with", text)
+        self.assertNotIn("plan_digest", text)
+        self.assertIn(f"chmod 700 {shlex.quote(str(self.user_state))}", text)
+
+    def test_json_fix_carries_the_owner_command_beside_the_repair_steps(self) -> None:
+        self.private_dir(self.project_state, 0o755)
+        self.private_dir(self.user_state, 0o500)
+        self.addCleanup(self.user_state.chmod, 0o700)
+        fix = self.check(self.report(), "state-dirs").to_json()["fix"]
+        self.assertEqual(fix["repair_steps"], ["chmod-dir:project-state"])
+        self.assertEqual(fix["owner_command"], f"chmod 700 {shlex.quote(str(self.user_state))}")
+
+    def test_an_uninspectable_state_dir_is_unsafe_not_an_exception(self) -> None:
+        blocker = self.root / "blocker"
+        blocker.write_text("x")
+        state = doctor.dir_state(blocker / "astra")
+        self.assertEqual(state.kind, "unsafe")
+        self.assertIn("NotADirectoryError", state.reason)
+
 
 class FingerprintKeyTests(DoctorCase):
     def key(self) -> Path:
@@ -511,6 +551,14 @@ class FingerprintKeyTests(DoctorCase):
         self.user_state.parent.mkdir(parents=True)
         self.user_state.symlink_to(real)
         self.assertEqual(self.check(self.report(), "fingerprint-key").status, "skip")
+
+    def test_a_key_without_owner_read_is_report_only_with_a_chmod_command(self) -> None:
+        self.healthy_state()
+        self.key().chmod(0o200)
+        self.addCleanup(self.key().chmod, 0o600)
+        check = self.check(self.report(), "fingerprint-key")
+        self.assertEqual((check.status, check.repairs), ("fail", ()))
+        self.assertEqual(check.fix, f"chmod 600 {shlex.quote(str(self.key()))}")
 
 
 class ProjectTests(DoctorCase):

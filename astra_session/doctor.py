@@ -111,6 +111,7 @@ class CheckResult:
     summary: str
     detail: tuple[str, ...] = ()
     fix: str | tuple[RepairStep, ...] | None = None
+    owner_command: str | None = None
 
     @property
     def repairs(self) -> tuple[RepairStep, ...]:
@@ -122,6 +123,8 @@ class CheckResult:
             fix = {"owner_command": self.fix}
         elif self.fix:
             fix = {"repair_steps": [step.id for step in self.fix]}
+        if self.owner_command and not isinstance(self.fix, str):
+            fix = {**(fix or {}), "owner_command": self.owner_command}
         return {
             "id": self.id,
             "status": self.status,
@@ -230,6 +233,9 @@ def dir_state(path: Path) -> DirState:
         info = path.lstat()
     except FileNotFoundError:
         return DirState("missing", "does not exist yet")
+    except OSError as exc:
+        reason = " ".join(f"{type(exc).__name__}: {exc}".split())[:200]
+        return DirState("unsafe", f"cannot be inspected ({reason})")
     if stat.S_ISLNK(info.st_mode):
         return DirState("unsafe", "is a symlink", info)
     if not stat.S_ISDIR(info.st_mode):
@@ -237,9 +243,11 @@ def dir_state(path: Path) -> DirState:
     if not owned_by_user(info):
         return DirState("unsafe", "is owned by another user", info)
     mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o700 != 0o700:
+        command = f"chmod 700 {shlex.quote(str(path))}"
+        reason = f"has mode {mode:04o}; the owner cannot use it; run {command}"
+        return DirState("locked", reason, info)
     if mode & 0o077:
-        if mode & 0o700 != 0o700:
-            return DirState("locked", f"mode {mode:04o} allows group or other access", info)
         return DirState("mode", f"mode {mode:04o} allows group or other access", info)
     return DirState("ok", f"private (mode {mode:04o})", info)
 
@@ -469,13 +477,12 @@ def _state_dirs(inputs: DoctorInputs) -> CheckResult:
         elif state.kind == "unsafe":
             blocking.append(f"{label} {path} {state.reason}")
         elif state.kind == "locked":
-            command = f"chmod 700 {shlex.quote(str(path))}"
-            blocking.append(f"{label} {path} {state.reason}; the owner cannot use it")
-            commands.append(command)
-            detail.append(f"fix by hand: {command}")
-    fix: str | tuple[RepairStep, ...] | None = tuple(steps) or "; ".join(commands) or None
+            blocking.append(f"{label} {path} {state.reason}")
+            commands.append(f"chmod 700 {shlex.quote(str(path))}")
+    owner = "; ".join(commands) or None
+    fix: str | tuple[RepairStep, ...] | None = tuple(steps) or owner
     if blocking:
-        return CheckResult("state-dirs", "fail", blocking[0], tuple(detail), fix)
+        return CheckResult("state-dirs", "fail", blocking[0], tuple(detail), fix, owner)
     if steps:
         summary = f"{len(steps)} state dir(s) allow group or other access"
         return CheckResult("state-dirs", "fail", summary, tuple(detail), fix)
@@ -510,7 +517,7 @@ def _fingerprint_key(
         return report_only("fingerprint key is owned by another user")
     if info.st_size != KEY_BYTES:
         return report_only("fingerprint key has the wrong length")
-    if info.st_mode & 0o077 and not info.st_mode & 0o400:
+    if not info.st_mode & 0o400:
         return report_only(
             f"fingerprint key mode {stat.S_IMODE(info.st_mode):04o} is not readable by you",
             f"chmod 600 {shlex.quote(str(path))}",
@@ -639,15 +646,21 @@ def render_text(report: DoctorReport) -> str:
         lines.extend(f"      {line}" for line in check.detail)
         if isinstance(check.fix, str):
             lines.append(f"      fix: {check.fix}")
+        elif check.owner_command:
+            lines.append(f"      fix: {check.owner_command}")
         lines.extend(f"      repair: {step.id}" for step in check.repairs)
     if report.plan:
         count = len(report.plan)
         lines += ["", f"Repair plan ({count} step{'' if count == 1 else 's'}):"]
         lines += [f"  {n}. {step.id}: {step.target}" for n, step in enumerate(report.plan, 1)]
-        lines += [
-            f"plan_digest: {report.plan_digest}",
-            f"Apply it with: astra doctor --repair --expected-digest {report.plan_digest}",
-        ]
+        user = dir_state(report.inputs.user_state)
+        if user.kind in ("unsafe", "locked"):
+            lines.append(f"Repair is unavailable: the user state dir {user.reason}")
+        else:
+            lines += [
+                f"plan_digest: {report.plan_digest}",
+                f"Apply it with: astra doctor --repair --expected-digest {report.plan_digest}",
+            ]
     return "\n".join(lines)
 
 

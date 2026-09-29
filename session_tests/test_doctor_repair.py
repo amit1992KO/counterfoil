@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -619,6 +620,142 @@ class PlanningTests(RepairCase):
             report = self.report()
         self.assertEqual(report.plan, ())
         self.assertIsNone(report.plan_digest)
+
+
+class RobustnessTests(RepairCase):
+    def write_plan_journal(self, plan: list[dict[str, object]], digest: str) -> None:
+        self.user_state.mkdir(parents=True, exist_ok=True)
+        self.user_state.chmod(0o700)
+        text = json.dumps(
+            {
+                "schema": "astra-doctor-repair-v1",
+                "plan_digest": digest,
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "plan": plan,
+                "completed": [],
+            }
+        )
+        self.journal().write_text(text.replace('"@@NAN@@"', "NaN"))
+
+    def test_a_journal_step_holding_nan_is_a_refusal_not_an_exception(self) -> None:
+        report = self.broken()
+        plan = [step.to_json() for step in report.plan]
+        plan[0]["precondition"] = {"planned": "@@NAN@@"}
+        self.write_plan_journal(plan, "a" * 64)
+        result = apply_repairs(report, "a" * 64)
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.outcomes, ())
+        self.assertFalse((self.home / ".claude" / "skills").exists())
+
+    def test_a_journal_step_holding_a_lone_surrogate_is_a_refusal(self) -> None:
+        report = self.broken()
+        plan = [step.to_json() for step in report.plan]
+        plan[0]["target"] = "\ud800"
+        self.write_plan_journal(plan, "a" * 64)
+        result = apply_repairs(report, "a" * 64)
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.outcomes, ())
+
+    def test_write_journal_encodes_a_surrogate_escaped_path(self) -> None:
+        self.user_state.mkdir(parents=True)
+        descriptor = os.open(self.user_state, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, descriptor)
+        doctor_repair.write_journal(descriptor, {"plan": [{"target": "/x-\udcff"}]})
+        loaded = json.loads(self.journal().read_bytes())
+        self.assertEqual(loaded["plan"][0]["target"], "/x-\udcff")
+
+    encode_error = UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogates not allowed")
+
+    def test_a_valueerror_on_the_first_journal_write_is_a_refusal(self) -> None:
+        report = self.broken()
+        with patch.object(doctor_repair, "write_journal", side_effect=self.encode_error):
+            result = apply_repairs(report, self.digest(report))
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("cannot write the repair journal", result.refused or "")
+
+    def test_a_valueerror_on_a_step_journal_write_is_recorded_not_raised(self) -> None:
+        report = self.broken()
+        real = doctor_repair.write_journal
+        calls: list[int] = []
+
+        def later(*args: object) -> None:
+            calls.append(1)
+            if len(calls) > 1:
+                raise self.encode_error
+            real(*args)  # type: ignore[arg-type]
+
+        with patch.object(doctor_repair, "write_journal", later):
+            result = apply_repairs(report, self.digest(report))
+        self.assertIsNone(result.refused)
+        self.assertTrue(result.journal_kept)
+        self.assertIn("cannot update the repair journal", result.journal_error or "")
+
+    def resume_forged(self, step: RepairStep) -> RepairResult:
+        digest = doctor.plan_digest((step,))
+        assert digest is not None
+        self.write_plan_journal([step.to_json()], digest)
+        return apply_repairs(self.report(), digest)
+
+    def test_a_resumed_chmod_dir_on_a_dir_with_incomplete_owner_bits_is_not_applied(
+        self,
+    ) -> None:
+        self.project_state.mkdir()
+        self.project_state.chmod(0o670)
+        self.addCleanup(self.project_state.chmod, 0o700)
+        step = RepairStep(
+            "chmod-dir:project-state",
+            "state-dirs",
+            "chmod-dir",
+            str(self.project_state),
+            doctor.identity(self.project_state.lstat()),
+        )
+        result = self.resume_forged(step)
+        self.assertEqual(
+            self.outcomes(result), [("chmod-dir:project-state", "changed-since-plan")]
+        )
+        self.assertEqual(stat.S_IMODE(self.project_state.stat().st_mode), 0o670)
+
+    def test_a_resumed_chmod_key_on_a_key_without_owner_read_is_not_applied(self) -> None:
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o700)
+        fingerprint_key(self.user_state)
+        key = self.user_state / KEY_NAME
+        key.chmod(0o200)
+        self.addCleanup(key.chmod, 0o600)
+        step = RepairStep(
+            "chmod-key",
+            "fingerprint-key",
+            "chmod-key",
+            str(key),
+            {**doctor.identity(key.lstat()), "size": key.stat().st_size},
+        )
+        result = self.resume_forged(step)
+        self.assertEqual(self.outcomes(result), [("chmod-key", "changed-since-plan")])
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o200)
+
+    def test_refusals_keep_the_callers_probe_flag(self) -> None:
+        report = self.broken()
+        probed = replace(report, inputs=replace(report.inputs, probe=True))
+        refusals = [apply_repairs(probed, "b" * 64)]
+        real = doctor_repair.write_journal
+        with patch.object(doctor_repair, "write_journal", side_effect=OSError("full")):
+            refusals.append(apply_repairs(probed, self.digest(probed)))
+        self.assertEqual(real, doctor_repair.write_journal)
+        for result in refusals:
+            with self.subTest(refused=result.refused):
+                self.assertTrue(result.refused)
+                self.assertTrue(result.report.inputs.probe)
+
+    def test_an_uninspectable_user_state_dir_is_a_refusal(self) -> None:
+        (self.home / ".claude").mkdir()
+        blocker = self.root / "blocker"
+        blocker.write_text("x")
+        environ = {**self.environ, "XDG_STATE_HOME": str(blocker)}
+        report = run_checks(cwd=self.cwd, environ=environ, package_root=self.package_root)
+        result = apply_repairs(report, self.digest(report))
+        self.assertEqual(result.exit_code, 2)
+        self.assertTrue(result.refused)
+        self.assertFalse((self.home / ".claude" / "skills").exists())
 
 
 if __name__ == "__main__":

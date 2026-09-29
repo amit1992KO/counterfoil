@@ -595,6 +595,16 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _print_text(text: str) -> None:
+    """Print doctor text without ever failing on a path the terminal cannot encode."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        safe = text.encode(encoding, "backslashreplace").decode(encoding)
+    except LookupError:
+        safe = text.encode("ascii", "backslashreplace").decode("ascii")
+    print(safe)
+
+
 def doctor_command(args: argparse.Namespace) -> int:
     """astra doctor: read-only checks; --repair only with the reviewed plan digest."""
     from . import doctor
@@ -609,9 +619,9 @@ def doctor_command(args: argparse.Namespace) -> int:
     )
     if not args.repair:
         if args.json:
-            print(json.dumps(doctor.to_json(report), ensure_ascii=False, indent=2))
+            print(json.dumps(doctor.to_json(report), ensure_ascii=True, indent=2))
         else:
-            print(doctor.render_text(report))
+            _print_text(doctor.render_text(report))
         return doctor.report_exit_code(report)
     if args.expected_digest:
         result = doctor.apply_repairs(report, args.expected_digest)
@@ -620,9 +630,9 @@ def doctor_command(args: argparse.Namespace) -> int:
             report=report, refused="--repair needs --expected-digest from the plan below"
         )
     if args.json:
-        print(json.dumps(doctor.repair_to_json(result), ensure_ascii=False, indent=2))
+        print(json.dumps(doctor.repair_to_json(result), ensure_ascii=True, indent=2))
     else:
-        print(doctor.render_repair_text(result))
+        _print_text(doctor.render_repair_text(result))
     return result.exit_code
 
 
