@@ -180,6 +180,29 @@ class ApplyTests(RepairCase):
         self.assertTrue(self.journal().exists())
         self.assertEqual(result.exit_code, 1)
 
+    def test_repair_sweeps_a_pristine_leftover_and_keeps_an_edited_one(self) -> None:
+        (self.home / ".claude").mkdir()
+        skills = self.home / ".claude" / "skills"
+        target = SkillTarget("claude", skills)
+        skill = load_builtin_skill(SKILL)
+        install_skill(skill, [target])
+        pristine = skills / f".{SKILL}-old-deadbeef"
+        (skills / SKILL).rename(pristine)
+        install_skill(skill, [target])
+        edited = skills / f".{SKILL}-mine"
+        (skills / SKILL).rename(edited)
+        (edited / "SKILL.md").write_bytes(b"edited by user\n")
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o700)
+        fingerprint_key(self.user_state)
+        report = self.report()
+        self.assertEqual([s.id for s in report.plan], ["place-skill:claude"])
+        result = apply_repairs(report, self.digest(report))
+        self.assertEqual(self.outcomes(result), [("place-skill:claude", "repaired")])
+        self.assertFalse(pristine.exists())
+        self.assertEqual((edited / "SKILL.md").read_bytes(), b"edited by user\n")
+        self.assertEqual((skills / SKILL / "SKILL.md").read_bytes(), skill.data)
+
 
 class ResumeTests(RepairCase):
     def test_an_interrupted_repair_resumes_with_the_same_digest(self) -> None:

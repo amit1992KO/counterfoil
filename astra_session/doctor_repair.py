@@ -2,7 +2,8 @@
 
 Whether a step is done is always decided by its check now. The journal only lets a
 rerun with the same digest finish the plan the operator reviewed, and report what an
-earlier run finished. Doctor deletes nothing except this journal.
+earlier run finished. Doctor deletes only its own journal and, through the skill
+installer, directories that hold exactly Astra's two skill files.
 """
 
 from __future__ import annotations

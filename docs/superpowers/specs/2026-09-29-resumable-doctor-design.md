@@ -86,24 +86,32 @@ matches the state the operator reviewed.
 
 `--repair --expected-digest D`:
 
-1. Take an exclusive `flock` on `<user_state_dir>/doctor-repair.lock`. If it is held, exit 2
-   with "another doctor repair is running".
+1. Open `<user_state_dir>` once with `O_NOFOLLOW | O_DIRECTORY`, `fstat` it (a user-owned real
+   directory), and create and `flock` `<user_state_dir>/doctor-repair.lock` relative to that
+   descriptor. If the lock is held, exit 2 with "another doctor repair is running". A lock path
+   that is a symlink or a directory, or any other `OSError` here, exits 2 with a one-line
+   refusal (and a JSON object with `--json`).
 2. Recompute all checks and the plan. Read `<user_state_dir>/doctor-repair.json` if present.
    The repair proceeds when the fresh digest equals `D`, or when the journal's `plan_digest`
    is `D` and its stored plan hashes to `D` (a partial repair changes the fresh plan, so a
    resume runs the stored plan). Otherwise write nothing and exit 2. A journal whose digest
    is not `D` is stale: report it and replace it. The digest is also checked before the lock
-   is taken, so a wrong digest never creates the lock file.
+   is taken, so a wrong digest never creates the lock file. A stored plan is run only when every
+   step is one the current inputs could plan (a state root, the key, or a provider's skill
+   dir); otherwise the resume is refused with exit 2.
 3. `--repair` when the plan is empty is refused with exit 2 ("nothing to repair").
 4. Write the journal (`astra-doctor-repair-v1`: `plan_digest`, the full plan, `started_at`,
-   `completed: []`) with `store.atomic_json`, then ensure mode 0600.
+   `completed: []`) by temp file and `os.replace` relative to the state dir descriptor, mode 0600.
+   An `OSError` here refuses the repair (exit 2).
 5. Run each step in order. Just before a step, re-run its check. If the check already passes,
    record the step as `already-done`. If the precondition no longer holds, record
    `changed-since-plan` and skip the step and its dependents. Otherwise apply it, re-run the
    check, and record `repaired` or `failed: <reason>`. Append the step id to `completed`
-   atomically after each step.
-6. When every step is `repaired` or `already-done`, delete the journal. Otherwise keep it and
-   print which steps remain.
+   atomically after each step. If that write fails, record it as `journal_error`, stop writing
+   the journal and carry on with the remaining steps.
+6. When every step is `repaired` or `already-done` and no journal write failed, delete the
+   journal (a failed unlink is recorded as `journal_error`). Otherwise keep it and print which
+   steps remain.
 7. Print a fresh check report. The exit code follows that report.
 
 Repair actions:
@@ -111,11 +119,13 @@ Repair actions:
 - `place-skill`: build 2's `install_skill` for that one target. It already refuses to overwrite
   user-owned or locally edited copies.
 - `chmod-dir`: open the path with `O_NOFOLLOW | O_NONBLOCK | O_DIRECTORY`, `fstat` it to
-  recheck the owner and inode against the plan, then `fchmod(fd, 0o700)`. (Linux has no
+  recheck the owner and inode against the plan, then `fchmod` the current mode with the group
+  and other bits cleared (`mode & 0o700`, never widened). (Linux has no
   `lchmod`, so `os.chmod(..., follow_symlinks=False)` is not portable.)
 - `create-key`: `repo_fingerprint`'s existing key creator (exclusive create, mode 0600).
 - `chmod-key`: the same no-follow open and `fstat` recheck (a regular file), then
-  `fchmod(fd, 0o600)`.
+  `fchmod` to `mode & 0o600`. A key or dir whose owner bits would leave the owner unable to use
+  it (for example 0044, 0070) is report-only, with a fix string naming the `chmod` command.
 
 Stored state is used only to report a resumed run and to show which steps an earlier run
 finished. Whether a step is done is always decided by its check now.
@@ -145,8 +155,9 @@ finished. Whether a step is done is always decided by its check now.
 - A check never raises: any exception becomes `fail` with a one-line `<TypeName>: <message>`
   reason.
 - A repair step never raises: it becomes `failed` and its dependents are skipped.
-- Doctor never follows a symlink when it chmods or creates. It never deletes anything except its
-  own journal.
+- Doctor never follows a symlink when it chmods or creates. It deletes only its own journal and,
+  through the skill installer, directories that hold exactly Astra's two skill files (the
+  installer's sweep of Astra-marked leftovers, and the old copy when it updates its own).
 
 ## Testing
 
