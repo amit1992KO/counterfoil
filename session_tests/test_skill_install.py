@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -231,8 +232,6 @@ class FailureTests(SkillCase):
         self.assertLessEqual(len(result.reason or ""), 200)
 
     def test_old_copy_removal_failure_still_reports_updated(self) -> None:
-        import shutil
-
         self.run_once(older(self.skill))
         real_rmtree = shutil.rmtree
 
@@ -320,6 +319,20 @@ class RecoveryTests(SkillCase):
         self.marked_leftover(f".{NAME}-old-deadbeef")
         self.assertEqual(self.run_once().outcome, "installed")
         self.assertEqual([p.name for p in self.skills.iterdir()], [NAME])
+
+    def test_unchanged_copy_still_sweeps_a_pristine_leftover(self) -> None:
+        self.run_once()
+        leftover = self.skills / f".{NAME}-old-deadbeef"
+        shutil.copytree(self.skills / NAME, leftover)
+        self.assertEqual(self.run_once().outcome, "unchanged")
+        self.assertEqual([p.name for p in self.skills.iterdir()], [NAME])
+
+    def test_plan_leaves_the_leftover_in_place(self) -> None:
+        self.run_once()
+        leftover = self.skills / f".{NAME}-old-deadbeef"
+        shutil.copytree(self.skills / NAME, leftover)
+        self.assertEqual(plan_skill(self.skill, self.target).outcome, "unchanged")
+        self.assertTrue(leftover.is_dir())
 
     def test_crash_after_old_copy_moved_aside_recovers(self) -> None:
         self.run_once(older(self.skill))

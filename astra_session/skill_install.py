@@ -322,12 +322,27 @@ def _place(skill: BuiltinSkill, target: SkillTarget) -> SkillInstall:
     return decided
 
 
+def _sweep_safe_root(skill: BuiltinSkill, target: SkillTarget) -> None:
+    """Sweep leftovers whenever the skills root is a real directory, whatever is planned."""
+    root = target.root
+    if root is None or root.is_symlink() or not root.is_dir():
+        return
+    if os.path.realpath(root) != os.path.abspath(root):
+        return  # a symlinked component; never sweep through it
+    _sweep(root, skill.name)
+
+
 def install_skill(
     skill: BuiltinSkill, targets: Iterable[SkillTarget]
 ) -> tuple[SkillInstall, ...]:
     """One outcome per target; a per-target problem never raises."""
     results = []
     for target in targets:
+        try:
+            _sweep_safe_root(skill, target)
+        except Exception as exc:  # noqa: BLE001 - one target's failure must not stop the rest
+            results.append(_error(skill, target, exc))
+            continue
         planned = plan_skill(skill, target)
         if planned.outcome not in WRITE_OUTCOMES:
             results.append(planned)
