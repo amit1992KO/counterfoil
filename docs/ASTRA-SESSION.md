@@ -809,12 +809,35 @@ are not implemented in this version.
 ```sh
 python3 -m astra_session.install            # refuses a dirty source tree
 python3 -m astra_session.install --allow-dirty
+python3 -m astra_session.install --no-skills
 astra doctor
 ruff format --check astra_session session_tests
 ruff check astra_session session_tests
 python3 -m unittest discover -s session_tests -v
 python3 -m unittest discover -s tests -v
 ```
+
+Each install also places the bundled `astra-work-session` skill where each installed
+provider discovers skills natively: `$CLAUDE_CONFIG_DIR/skills` or `~/.claude/skills`, and
+`$CODEX_HOME/skills` or `~/.codex/skills`. A provider whose config directory is missing is
+reported `provider-absent`, and nothing is created for it; so is a relative
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME`, which cannot be resolved. A `.astra-managed.json`
+marker records the bytes Astra wrote. Astra updates its copy only while the directory holds
+exactly the two files it wrote, unmodified. A skill with the same name that you own, Astra's
+copy after you edit it, or Astra's copy after you add a file to it, is left in place and
+reported (`conflict`, `locally-modified`); move it out of the skills directory (or delete it)
+to let Astra install its copy. Writes are staged in the same directory and renamed into
+place, so a crash leaves a complete old or new copy. A leftover that holds exactly Astra's two
+files (and is named like Astra's staging names) is removed by the next run; any other
+leftover, partly written or partly removed, is left in place for you to delete. If a file
+appears in the previous copy during an update, that copy is kept and the reason names its
+path. Concurrent installs are not supported: they can misreport an outcome but never lose
+user data. An empty directory created at the target in the instant before the rename can be
+replaced. The app receipt records each provider's `outcome`, `path` and `sha256` under
+`skill_installs` (`null` with `--no-skills`). A skill
+outcome, receipt-write failure or target-resolution error never fails the app install;
+it prints a `warning:` line. Placement is not activation: it shows the bytes are
+there, not that a provider loaded or followed them.
 
 The install receipt (`install-receipt.json`, format 2) records the source git revision,
 branch and working-tree status alongside the version. An installation from a tree with
