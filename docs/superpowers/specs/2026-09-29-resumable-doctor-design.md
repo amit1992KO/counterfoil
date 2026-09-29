@@ -88,11 +88,15 @@ matches the state the operator reviewed.
 
 1. Take an exclusive `flock` on `<user_state_dir>/doctor-repair.lock`. If it is held, exit 2
    with "another doctor repair is running".
-2. Recompute all checks and the plan. If the digest differs from `D`, write nothing and exit 2.
-3. Read `<user_state_dir>/doctor-repair.json` if present. It is honoured only when its
-   `plan_digest` equals `D`. Otherwise it is stale: report it and replace it.
-4. Write the journal (`astra-doctor-repair-v1`: `plan_digest`, `started_at`, `completed: []`)
-   with `store.atomic_json`, then ensure mode 0600.
+2. Recompute all checks and the plan. Read `<user_state_dir>/doctor-repair.json` if present.
+   The repair proceeds when the fresh digest equals `D`, or when the journal's `plan_digest`
+   is `D` and its stored plan hashes to `D` (a partial repair changes the fresh plan, so a
+   resume runs the stored plan). Otherwise write nothing and exit 2. A journal whose digest
+   is not `D` is stale: report it and replace it. The digest is also checked before the lock
+   is taken, so a wrong digest never creates the lock file.
+3. `--repair` when the plan is empty is refused with exit 2 ("nothing to repair").
+4. Write the journal (`astra-doctor-repair-v1`: `plan_digest`, the full plan, `started_at`,
+   `completed: []`) with `store.atomic_json`, then ensure mode 0600.
 5. Run each step in order. Just before a step, re-run its check. If the check already passes,
    record the step as `already-done`. If the precondition no longer holds, record
    `changed-since-plan` and skip the step and its dependents. Otherwise apply it, re-run the
@@ -106,10 +110,12 @@ Repair actions:
 
 - `place-skill`: build 2's `install_skill` for that one target. It already refuses to overwrite
   user-owned or locally edited copies.
-- `chmod-dir`: `os.chmod(path, 0o700, follow_symlinks=False)` after an `lstat` recheck of the
-  owner, inode, and that the path is a real directory.
+- `chmod-dir`: open the path with `O_NOFOLLOW | O_NONBLOCK | O_DIRECTORY`, `fstat` it to
+  recheck the owner and inode against the plan, then `fchmod(fd, 0o700)`. (Linux has no
+  `lchmod`, so `os.chmod(..., follow_symlinks=False)` is not portable.)
 - `create-key`: `repo_fingerprint`'s existing key creator (exclusive create, mode 0600).
-- `chmod-key`: the same `lstat` recheck, then `os.chmod(path, 0o600, follow_symlinks=False)`.
+- `chmod-key`: the same no-follow open and `fstat` recheck (a regular file), then
+  `fchmod(fd, 0o600)`.
 
 Stored state is used only to report a resumed run and to show which steps an earlier run
 finished. Whether a step is done is always decided by its check now.
