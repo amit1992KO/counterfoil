@@ -381,6 +381,64 @@ class SafetyTests(RepairCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn("fingerprint-key", self.failing(result.report))
 
+    def test_a_dir_swapped_after_the_precondition_check_is_not_chmodded(self) -> None:
+        self.project_state.mkdir()
+        self.project_state.chmod(0o755)
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o700)
+        fingerprint_key(self.user_state)
+        report = self.report()
+        self.assertEqual([s.id for s in report.plan], ["chmod-dir:project-state"])
+        aside = self.root / "aside"
+        real = doctor_repair.precondition_problem
+
+        def swapping(step: RepairStep) -> str | None:
+            problem = real(step)
+            self.project_state.rename(aside)
+            self.project_state.mkdir()
+            self.project_state.chmod(0o755)
+            return problem
+
+        with patch.object(doctor_repair, "precondition_problem", swapping):
+            result = apply_repairs(report, self.digest(report))
+        self.assertEqual(self.outcomes(result), [("chmod-dir:project-state", "failed")])
+        self.assertIn("changed while it was being opened", result.outcomes[0].reason or "")
+        self.assertEqual(stat.S_IMODE(self.project_state.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(aside.stat().st_mode), 0o755)
+
+    def test_a_resumed_step_whose_target_changed_since_the_plan_is_not_applied(self) -> None:
+        (self.home / ".claude").mkdir()
+        self.user_state.mkdir(parents=True)
+        self.user_state.chmod(0o700)
+        fingerprint_key(self.user_state)
+        key = self.user_state / KEY_NAME
+        key.chmod(0o644)
+        self.addCleanup(key.chmod, 0o600)
+        report = self.report()
+        digest = self.digest(report)
+        real = doctor_repair.apply_step
+
+        def interrupted(step: RepairStep) -> None:
+            if step.action == "chmod-key":
+                raise KeyboardInterrupt
+            real(step)
+
+        with patch.object(doctor_repair, "apply_step", interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                apply_repairs(report, digest)
+        key.chmod(0o640)  # changed while the repair was interrupted
+        second = self.report()
+        self.assertNotEqual(second.plan_digest, digest)
+        result = apply_repairs(second, digest)
+        self.assertTrue(result.resumed)
+        self.assertEqual(
+            self.outcomes(result),
+            [("place-skill:claude", "already-done"), ("chmod-key", "changed-since-plan")],
+        )
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o640)
+        self.assertTrue(result.journal_kept)
+        self.assertTrue(self.journal().exists())
+
 
 class LockAndJournalFailureTests(RepairCase):
     def refused_for_lock(self, make_lock: Callable[[Path], None]) -> None:

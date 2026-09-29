@@ -13,9 +13,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from astra_session import doctor
+from astra_session.builtin_skill import load as load_builtin_skill
 from astra_session.cli import main
 from astra_session.doctor import RepairResult, StepOutcome
 from astra_session.repo_fingerprint import KEY_NAME, fingerprint_key
+from astra_session.skill_install import SkillTarget, install_skill
+
+SKILL = "astra-work-session"
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
@@ -185,6 +189,34 @@ class DoctorCliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertTrue(value["refused"])
         self.assertFalse((self.user_state / KEY_NAME).exists())
+
+    def test_plain_json_and_probe_runs_write_nothing_anywhere(self) -> None:
+        package = self.root / "a" / "b" / "c" / "checkout"
+        package.mkdir(parents=True)
+        (package / "install-receipt.json").write_text('{"format": "x", "version": "0"}')
+        provider = self.root / "bin" / "claude"
+        provider.write_text("#!/bin/sh\nexit 1\n")
+        provider.chmod(0o755)
+        (self.home / ".claude").mkdir()
+        skills = self.home / ".claude" / "skills"
+        install_skill(load_builtin_skill(SKILL), [SkillTarget("claude", skills)])
+        leftover = skills / f".{SKILL}-old-deadbeef"
+        (skills / SKILL).rename(leftover)
+        (self.user_state / KEY_NAME).chmod(0o644)
+        with (
+            patch.object(doctor, "PACKAGE_ROOT", package),
+            patch.object(doctor, "_probe", return_value="fake 1.0"),
+        ):
+            for argv in (["doctor"], ["doctor", "--json"], ["doctor", "--probe"]):
+                with self.subTest(argv=argv):
+                    before = snapshot(self.root)
+                    code, out, _ = self.run_cli(*argv)
+                    self.assertEqual(snapshot(self.root), before)
+                    self.assertTrue((leftover / "SKILL.md").is_file())
+                    self.assertIn(code, (0, 1))
+                    self.assertIn("plan_digest", out)
+                    if argv[-1] == "--probe":
+                        self.assertIn("claude --version: fake 1.0", out)
 
 
 if __name__ == "__main__":
