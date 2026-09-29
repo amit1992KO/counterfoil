@@ -80,22 +80,6 @@ def source_revision(source: Path) -> dict:
     }
 
 
-def _record_skill_installs(receipt_path: Path, installs: list[dict]) -> None:
-    """Rewrite the app receipt atomically with each provider's skill outcome."""
-    receipt = json.loads(receipt_path.read_text())
-    receipt["skill_installs"] = installs
-    fd, temporary = tempfile.mkstemp(prefix=".receipt-", dir=receipt_path.parent)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(receipt, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, receipt_path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
 def install(
     prefix: Path,
     *,
@@ -174,12 +158,7 @@ def install(
         os.chmod(path, 0o755)
         os.replace(path, binary)
         if skill_targets is not None:
-            results = skill_install.install_skill(
-                load_builtin_skill("astra-work-session"), skill_targets
-            )
-            _record_skill_installs(
-                destination / "install-receipt.json", [r.to_json() for r in results]
-            )
+            skill_install.place_skills(destination / "install-receipt.json", skill_targets)
         return binary
     finally:
         if staged.exists():
@@ -201,21 +180,19 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
-        binary = install(
-            args.prefix,
-            allow_dirty=args.allow_dirty,
-            skill_targets=None if args.no_skills else skill_install.skill_targets(),
-        )
-        print(f"Installed Astra {__version__}: {binary}")
-        receipt_path = (
-            args.prefix.expanduser().resolve() / "share/astra/app/install-receipt.json"
-        )
-        for line in skill_install.summary_lines(
-            json.loads(receipt_path.read_text()).get("skill_installs")
-        ):
-            print(line)
+        binary = install(args.prefix, allow_dirty=args.allow_dirty)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Astra install: {exc}\n")
+    print(f"Installed Astra {__version__}: {binary}")
+    if args.no_skills:
+        print(*skill_install.summary_lines(None), sep="\n")
+        return
+    receipt_path = args.prefix.expanduser().resolve() / "share/astra/app/install-receipt.json"
+    results, warning = skill_install.place_skills(receipt_path)
+    for line in skill_install.summary_lines([r.to_json() for r in results]):
+        print(line)
+    if warning:
+        print(f"warning: {warning}")
 
 
 if __name__ == "__main__":

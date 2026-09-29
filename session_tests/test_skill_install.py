@@ -18,6 +18,7 @@ from astra_session.skill_install import (
     MARKER_SCHEMA,
     SkillTarget,
     install_skill,
+    place_skills,
     skill_targets,
     summary_lines,
 )
@@ -73,10 +74,17 @@ class OutcomeTests(SkillCase):
 
     def test_rerun_is_unchanged_and_writes_nothing(self) -> None:
         self.run_once()
-        before = (self.skills / NAME / "SKILL.md").stat().st_mtime_ns
+        files = [self.skills / NAME / "SKILL.md", self.skills / NAME / MARKER_NAME]
+        before = [f.stat().st_mtime_ns for f in files]
+        listing = sorted(p.name for p in self.skills.iterdir())
         result = self.run_once()
         self.assertEqual(result.outcome, "unchanged")
-        self.assertEqual((self.skills / NAME / "SKILL.md").stat().st_mtime_ns, before)
+        self.assertEqual([f.stat().st_mtime_ns for f in files], before)
+        self.assertEqual(sorted(p.name for p in self.skills.iterdir()), listing)
+        self.assertEqual(
+            sorted(p.name for p in (self.skills / NAME).iterdir()),
+            sorted(["SKILL.md", MARKER_NAME]),
+        )
 
     def test_older_managed_copy_is_updated(self) -> None:
         self.run_once(older(self.skill))
@@ -150,10 +158,144 @@ class OutcomeTests(SkillCase):
         self.assertTrue(result.reason)
 
 
+class OwnershipTests(SkillCase):
+    def test_user_file_added_to_older_copy_blocks_the_update(self) -> None:
+        self.run_once(older(self.skill))
+        notes = self.skills / NAME / "references" / "my-notes.md"
+        notes.parent.mkdir()
+        notes.write_text("mine")
+        result = self.run_once()
+        self.assertEqual(result.outcome, "locally-modified")
+        self.assertIn("references", result.reason or "")
+        self.assertEqual(notes.read_text(), "mine")
+        skill_file = self.skills / NAME / "SKILL.md"
+        self.assertEqual(skill_file.read_bytes(), older(self.skill).data)
+
+    def test_user_file_added_to_current_copy_is_not_unchanged(self) -> None:
+        self.run_once()
+        (self.skills / NAME / "extra.txt").write_text("mine")
+        result = self.run_once()
+        self.assertEqual(result.outcome, "locally-modified")
+        self.assertEqual((self.skills / NAME / "extra.txt").read_text(), "mine")
+
+    def test_symlinked_skill_file_is_not_owned(self) -> None:
+        self.run_once(older(self.skill))
+        real = self.root / "real.md"
+        real.write_bytes(older(self.skill).data)
+        (self.skills / NAME / "SKILL.md").unlink()
+        (self.skills / NAME / "SKILL.md").symlink_to(real)
+        self.assertEqual(self.run_once().outcome, "locally-modified")
+        self.assertEqual(real.read_bytes(), older(self.skill).data)
+
+    def test_edit_reason_names_skill_md(self) -> None:
+        self.run_once(older(self.skill))
+        (self.skills / NAME / "SKILL.md").write_bytes(b"edited\n")
+        self.assertIn("SKILL.md", self.run_once().reason or "")
+
+    def test_target_replaced_during_update_is_not_swapped(self) -> None:
+        self.run_once(older(self.skill))
+        from astra_session import skill_install
+
+        real_stage = skill_install._stage
+
+        def stage_then_add_file(root, skill):
+            staged = real_stage(root, skill)
+            (self.skills / NAME / "late.txt").write_text("mine")
+            return staged
+
+        with patch.object(skill_install, "_stage", stage_then_add_file):
+            result = self.run_once()
+        self.assertEqual(result.outcome, "locally-modified")
+        self.assertEqual((self.skills / NAME / "late.txt").read_text(), "mine")
+        self.assertEqual([p.name for p in self.skills.iterdir()], [NAME])
+
+
+class FailureTests(SkillCase):
+    def test_hostile_marker_does_not_raise(self) -> None:
+        user = self.skills / NAME
+        user.mkdir(parents=True)
+        (user / "SKILL.md").write_bytes(b"x\n")
+        (user / MARKER_NAME).write_text("[" * 200000)
+        self.assertIn(self.run_once().outcome, ("conflict", "error"))
+        self.assertEqual((user / "SKILL.md").read_bytes(), b"x\n")
+
+    def test_unexpected_exception_becomes_a_bounded_error(self) -> None:
+        from astra_session import skill_install
+
+        with patch.object(skill_install, "_place", side_effect=RuntimeError("x" * 500)):
+            result = self.run_once()
+        self.assertEqual(result.outcome, "error")
+        self.assertTrue((result.reason or "").startswith("RuntimeError: xxx"))
+        self.assertLessEqual(len(result.reason or ""), 200)
+
+    def test_old_copy_removal_failure_still_reports_updated(self) -> None:
+        import shutil
+
+        self.run_once(older(self.skill))
+        real_rmtree = shutil.rmtree
+
+        def rmtree(path, *args, **kwargs):
+            if ".astra-work-session-old-" in str(path):
+                raise OSError("busy")
+            return real_rmtree(path, *args, **kwargs)
+
+        with patch("shutil.rmtree", rmtree):
+            result = self.run_once()
+        self.assertEqual(result.outcome, "updated")
+        self.assertEqual(result.sha256, self.skill.sha256)
+        self.assertIn("previous copy could not be removed", result.reason or "")
+        self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
+
+    def test_target_appearing_before_rename_is_a_conflict(self) -> None:
+        from astra_session import skill_install
+
+        real_stage = skill_install._stage
+
+        def stage_then_create_target(root, skill):
+            staged = real_stage(root, skill)
+            (root / skill.name).mkdir()
+            return staged
+
+        with patch.object(skill_install, "_stage", stage_then_create_target):
+            result = self.run_once()
+        self.assertEqual(result.outcome, "conflict")
+        self.assertEqual(list((self.skills / NAME).iterdir()), [])
+        self.assertEqual([p.name for p in self.skills.iterdir()], [NAME])
+
+
 class RecoveryTests(SkillCase):
+    def marked_leftover(self, name: str, *, edit: bool = False) -> Path:
+        self.run_once(older(self.skill))
+        leftover = self.skills / name
+        (self.skills / NAME).rename(leftover)
+        if edit:
+            (leftover / "SKILL.md").write_bytes(b"edited by user\n")
+        return leftover
+
+    def test_edited_copy_renamed_by_user_survives_an_install(self) -> None:
+        kept = self.marked_leftover(f".{NAME}-mine", edit=True)
+        self.assertEqual(self.run_once().outcome, "installed")
+        self.assertEqual((kept / "SKILL.md").read_bytes(), b"edited by user\n")
+
+    def test_edited_marked_leftover_with_astra_name_survives(self) -> None:
+        kept = self.marked_leftover(f".{NAME}-old-deadbeef", edit=True)
+        self.assertEqual(self.run_once().outcome, "installed")
+        self.assertEqual((kept / "SKILL.md").read_bytes(), b"edited by user\n")
+
+    def test_leftover_with_extra_file_survives(self) -> None:
+        kept = self.marked_leftover(f".{NAME}-stage-deadbeef")
+        (kept / "mine.txt").write_text("keep")
+        self.run_once()
+        self.assertEqual((kept / "mine.txt").read_text(), "keep")
+
+    def test_pristine_marked_leftover_is_swept(self) -> None:
+        self.marked_leftover(f".{NAME}-old-deadbeef")
+        self.assertEqual(self.run_once().outcome, "installed")
+        self.assertEqual([p.name for p in self.skills.iterdir()], [NAME])
+
     def test_crash_after_old_copy_moved_aside_recovers(self) -> None:
         self.run_once(older(self.skill))
-        (self.skills / NAME).rename(self.skills / f".{NAME}-old-crash")
+        (self.skills / NAME).rename(self.skills / f".{NAME}-old-deadbeef")
         result = self.run_once()
         self.assertEqual(result.outcome, "installed")
         self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
@@ -232,6 +374,7 @@ class SummaryTests(unittest.TestCase):
         )
         self.assertEqual(lines[0], "skill claude: installed /h/.claude/skills/x")
         self.assertIn("left in place", lines[1])
+        self.assertIn("move it out of this skills directory", lines[1])
         self.assertIn("no Astra marker", lines[1])
         self.assertEqual(lines[2], "skill gemini: provider-absent (no config)")
 
@@ -294,6 +437,34 @@ class InstallIntegrationTests(unittest.TestCase):
         self.assertIn("Installed Astra", text)
         self.assertIn(f"skill claude: installed {self.claude / 'skills' / NAME}", text)
         self.assertIn("skill codex: provider-absent", text)
+
+    def test_receipt_failure_does_not_change_the_exit(self) -> None:
+        with patch(
+            "astra_session.skill_install.record_skill_installs",
+            side_effect=OSError("disk full"),
+        ):
+            text = self.run_main()
+        self.assertIn("skill claude: installed", text)
+        self.assertIn("warning: ", text)
+        self.assertIn("disk full", text)
+
+    def test_target_resolution_failure_does_not_change_the_exit(self) -> None:
+        with patch(
+            "astra_session.skill_install.skill_targets", side_effect=PermissionError("denied")
+        ):
+            text = self.run_main()
+        self.assertIn("Installed Astra", text)
+        self.assertIn("warning: ", text)
+
+    def test_place_skills_never_raises_on_unwritable_receipt(self) -> None:
+        results, warning = place_skills(
+            self.root / "missing" / "receipt.json",
+            skill_targets(
+                {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
+            ),
+        )
+        self.assertEqual([r.outcome for r in results], ["installed", "provider-absent"])
+        self.assertTrue(warning)
 
     def test_main_no_skills_touches_no_provider_directory(self) -> None:
         text = self.run_main("--no-skills")
