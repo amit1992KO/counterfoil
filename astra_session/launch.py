@@ -708,9 +708,11 @@ def register_external_worker(
     What the receipt does own is the identity binding — work, lane, role, vehicle,
     pane and native session ID — and the native log association that follows from
     it, so observation never has to guess which log belongs to which worker.
-    `identity_source` records how the session ID was learned; `--self` never passes a
-    heuristic or corroborated match, because `resolve_self_identity` only returns
-    authoritative matches or an environment-declared ID.
+    `identity_source` records how the session ID was learned. `--self` never passes a
+    heuristic or corroborated match: `resolve_self_identity` returns an environment-declared
+    ID only when its log is an exact project match or is not written yet, and otherwise
+    the single authoritative session active in the last minutes when no other session for
+    the project was (a Codex session must also have started at the project root).
     """
     if provider not in ("claude", "codex"):
         raise ValueError("External worker observation supports claude or codex logs")

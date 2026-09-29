@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
@@ -29,6 +30,7 @@ TITLE_LIMIT = 120
 RECENT_SECONDS = 600
 CONFIDENCE_RANK = {"authoritative": 0, "corroborated": 1, "heuristic": 2, "unresolved": 3}
 _SINCE = re.compile(r"^([1-9][0-9]{0,4})([mhd])$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 @dataclass(frozen=True)
@@ -147,8 +149,17 @@ def parse_since(value: str, *, now: datetime | None = None) -> datetime:
     return (now or datetime.now(UTC)) - delta
 
 
+def printable(value: str) -> str:
+    """`value` without C0/C1 control characters, so a log cannot steer a terminal."""
+    return _CONTROL.sub("", value)
+
+
 def _string(value: object) -> str | None:
     if isinstance(value, str) and 0 < len(value) <= 4096 and "\x00" not in value:
+        try:
+            value.encode("utf-8")  # a lone surrogate cannot be printed or serialized
+        except UnicodeEncodeError:
+            return None
         return value
     return None
 
@@ -192,14 +203,20 @@ def _claude_title(path: Path, size: int) -> tuple[str | None, Literal["custom", 
     chosen, source = (custom, "custom") if custom else (ai, "ai") if ai else (None, None)
     if chosen is None:
         return None, None
-    return _safe_text(chosen, TITLE_LIMIT - 1)[:TITLE_LIMIT], source
+    return printable(_safe_text(chosen, TITLE_LIMIT - 1))[:TITLE_LIMIT], source
 
 
 def _candidates(
     source: SessionSource, project: Path, since: datetime | None, counts: Counter[str]
 ) -> list[tuple[Path, os.stat_result]]:
     found: dict[Path, tuple[Path, os.stat_result]] = {}
-    for root in source.roots(project):
+    roots: dict[Path, None] = {}
+    for configured in source.roots(project):
+        try:
+            roots.setdefault(configured.resolve(), None)  # a symlinked home is one root
+        except (OSError, RuntimeError):
+            counts["unreadable"] += 1
+    for root in roots:
         if not root.is_dir():
             continue  # a missing provider root is not an error
         if not _safe_path(root):
@@ -212,6 +229,9 @@ def _candidates(
                 counts["unreadable"] += 1
                 continue
             if since is not None and info.st_mtime < since.timestamp():
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                counts["unsafe"] += 1  # a FIFO, device or symlink is never opened
                 continue
             found.setdefault(path, (path, info))
     ordered = sorted(found.values(), key=lambda item: item[1].st_mtime, reverse=True)
@@ -286,29 +306,33 @@ def find_sessions(
             except OSError:
                 counts["unreadable"] += 1
                 continue
-            recorded = Path(cwd) if cwd and Path(cwd).is_absolute() else None
-            workspace = None
-            if recorded is not None:
-                resolved = recorded.resolve()
-                workspace = workspace_of(resolved)
-                evidence = "log-cwd"
-                if resolved == project or project in resolved.parents:
-                    confidence, match = "authoritative", "exact"
-                elif own and workspace and workspace.common_dir == own.common_dir:
-                    confidence, match = "corroborated", "worktree"
-                elif (
-                    own
-                    and workspace
-                    and own.fingerprint
-                    and workspace.fingerprint == own.fingerprint
-                ):
-                    confidence, match = "corroborated", "same-remote"
+            try:
+                recorded = Path(cwd) if cwd and Path(cwd).is_absolute() else None
+                workspace = None
+                if recorded is not None:
+                    resolved = recorded.resolve()
+                    workspace = workspace_of(resolved)
+                    evidence = "log-cwd"
+                    if resolved == project or project in resolved.parents:
+                        confidence, match = "authoritative", "exact"
+                    elif own and workspace and workspace.common_dir == own.common_dir:
+                        confidence, match = "corroborated", "worktree"
+                    elif (
+                        own
+                        and workspace
+                        and own.fingerprint
+                        and workspace.fingerprint == own.fingerprint
+                    ):
+                        confidence, match = "corroborated", "same-remote"
+                    else:
+                        confidence, match = "unresolved", "none"
+                elif source.provider == "claude" and path.parent.name == encoded:
+                    evidence, confidence, match = "folder-name", "heuristic", "folder-name"
                 else:
-                    confidence, match = "unresolved", "none"
-            elif source.provider == "claude" and path.parent.name == encoded:
-                evidence, confidence, match = "folder-name", "heuristic", "folder-name"
-            else:
-                evidence, confidence, match = "none", "unresolved", "none"
+                    evidence, confidence, match = "none", "unresolved", "none"
+            except (ValueError, RuntimeError, OSError):
+                counts["unreadable"] += 1
+                continue
             if confidence == "unresolved":
                 counts["unresolved"] += 1
                 if not include_unresolved:
@@ -348,58 +372,94 @@ def find_sessions(
     )
 
 
+def _refusal_reason(recent: tuple[NativeSession, ...], minutes: int) -> str:
+    if len(recent) != 1:
+        return (
+            f"{len(recent)} sessions were updated in the last {minutes} minutes"
+            if recent
+            else f"no authoritative session was updated in the last {minutes} minutes"
+        )
+    only = recent[0]
+    if only.confidence != "authoritative":
+        return (
+            f"the one session updated in the last {minutes} minutes is "
+            f"{only.confidence}, not an exact project match"
+        )
+    return (
+        f"the one session updated in the last {minutes} minutes is a Codex session "
+        "that did not start at the project root or lacks a session ID"
+    )
+
+
 def resolve_self_identity(
     project: Path,
     *,
     state_dir: Path,
     environ: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    provider: str | None = None,
 ) -> SelfIdentity:
-    """The calling worker's own session, or a refusal listing candidates; never a guess."""
+    """The calling worker's own session, or a refusal listing candidates; never a guess.
+
+    An ID the provider exported binds when its log is an exact project match or is not
+    written yet. Otherwise the one recent session binds only when nothing else was
+    recently active for the project, it is authoritative and, for Codex, it started at
+    the project root (a rollout binds only when its header cwd equals the project).
+    """
     environ = os.environ if environ is None else environ
     now = now or datetime.now(UTC)
-    result = find_sessions(project, state_dir=state_dir)
+    project = Path(project).expanduser().resolve()
     declared = (environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if declared:
-        match = next(
-            (s for s in result.sessions if s.provider == "claude" and s.session_id == declared),
-            None,
+        if provider not in (None, "claude"):
+            raise ValueError(
+                f"--provider {provider} contradicts CLAUDE_CODE_SESSION_ID, "
+                "which names a claude session"
+            )
+        result = find_sessions(
+            project, providers=("claude",), include_unresolved=True, state_dir=state_dir
         )
-        workspace = match.workspace if match else _cwd_workspace(state_dir)
+        match = next((s for s in result.sessions if s.session_id == declared), None)
+        if match is not None and match.confidence != "authoritative":
+            raise AmbiguousIdentity(
+                f"CLAUDE_CODE_SESSION_ID names a session whose log is {match.confidence} "
+                "for this project, not an exact match; name it with --provider-session-id",
+                (match,),
+            )
         return SelfIdentity(
             "claude",
             declared,
             "provider-environment",
             match.confidence if match else None,
             match.path if match else None,
-            workspace,
+            match.workspace if match else _cwd_workspace(state_dir),
         )
+    result = find_sessions(
+        project, providers=(provider,) if provider else None, state_dir=state_dir
+    )
     recent = tuple(
         s
         for s in result.sessions
-        if s.confidence == "authoritative"
-        and s.session_id
-        and now - datetime.fromisoformat(s.updated_at) <= timedelta(seconds=RECENT_SECONDS)
+        if now - datetime.fromisoformat(s.updated_at) <= timedelta(seconds=RECENT_SECONDS)
     )
     if len(recent) == 1:
         (only,) = recent
-        assert only.session_id is not None
-        return SelfIdentity(
-            only.provider,
-            only.session_id,
-            "unique-recent-session",
-            "authoritative",
-            only.path,
-            only.workspace,
+        starts_at_root = only.provider != "codex" or (
+            only.cwd is not None and Path(only.cwd).resolve() == project
         )
+        if only.confidence == "authoritative" and only.session_id and starts_at_root:
+            return SelfIdentity(
+                only.provider,
+                only.session_id,
+                "unique-recent-session",
+                "authoritative",
+                only.path,
+                only.workspace,
+            )
     minutes = RECENT_SECONDS // 60
-    reason = (
-        f"{len(recent)} authoritative sessions were updated in the last {minutes} minutes"
-        if recent
-        else f"no authoritative session was updated in the last {minutes} minutes"
-    )
     raise AmbiguousIdentity(
-        f"Cannot identify this worker: {reason}; name it with --provider-session-id",
+        "Cannot identify this worker: "
+        f"{_refusal_reason(recent, minutes)}; name it with --provider-session-id",
         recent or result.sessions[:10],
     )
 

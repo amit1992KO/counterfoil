@@ -217,6 +217,61 @@ class BoundaryTests(FinderCase):
         self.assertEqual(result.omissions.capped, 5)
         self.assertEqual(result.sessions[0].session_id, "s-000")  # newest first
 
+    def test_codex_cap_is_three_hundred_files(self) -> None:
+        now = time.time()
+        for index in range(native_sessions.MAX_FILES + 5):
+            path = self.codex_log(
+                self.home / ".codex", f"n{index:03d}", self.project, session_id=f"c-{index}"
+            )
+            os.utime(path, (now - index, now - index))
+        result = self.find(providers=("codex",))
+        self.assertEqual(len(result.sessions), native_sessions.MAX_FILES)
+        self.assertEqual(result.omissions.capped, 5)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "mkfifo unavailable")
+    def test_fifo_named_like_a_log_is_skipped_as_unsafe_without_blocking(self) -> None:
+        good = self.claude_log("s-good", self.project)
+        os.mkfifo(good.with_name("s-fifo.jsonl"))
+        result = self.find()
+        self.assertEqual([s.session_id for s in result.sessions], ["s-good"])
+        self.assertEqual(result.omissions.unsafe, 1)
+
+    def test_symlinked_codex_home_is_read_once_and_not_unsafe(self) -> None:
+        real = self.root / "dotfiles-codex"
+        self.codex_log(real, "sym", self.project, session_id="cx-sym")
+        (self.home / ".codex").symlink_to(real)
+        result = self.find()
+        self.assertEqual([s.session_id for s in result.sessions], ["cx-sym"])
+        self.assertEqual(result.omissions.unsafe, 0)
+        with patch.dict(os.environ, {"CODEX_HOME": str(real)}):
+            self.assertEqual([s.session_id for s in self.find().sessions], ["cx-sym"])
+
+    def test_lone_surrogate_cwd_is_ignored_and_discovery_continues(self) -> None:
+        self.claude_log("s-good", self.project)
+        bad = self.claude_log("s-bad", None)
+        bad.write_bytes(json.dumps({"cwd": "/x\ud800y"}).encode("ascii") + b"\n")
+        result = self.find()
+        rows = {s.session_id: s for s in result.sessions}
+        self.assertEqual(rows["s-good"].confidence, "authoritative")
+        self.assertEqual(rows["s-bad"].confidence, "heuristic")  # no usable cwd remains
+        self.assertIsNone(rows["s-bad"].cwd)
+        json.dumps(result.to_json()).encode("utf-8")
+
+    def test_classification_failure_for_one_file_counts_unreadable(self) -> None:
+        self.claude_log("s-good", self.project)
+        self.claude_log("s-loop", self.root / "somewhere")
+        real = Path.resolve
+
+        def resolve(path: Path, *args: object, **kwargs: object) -> Path:
+            if path.name == "somewhere":
+                raise RuntimeError("Symlink loop")
+            return real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        with patch.object(Path, "resolve", resolve):
+            result = self.find()
+        self.assertEqual([s.session_id for s in result.sessions], ["s-good"])
+        self.assertEqual(result.omissions.unreadable, 1)
+
     def test_malformed_lines_are_skipped_and_unreadable_files_counted(self) -> None:
         path = self.claude_log("s-bad", None)
         path.write_text("not json\n" + json.dumps({"cwd": str(self.project)}) + "\n")
@@ -270,6 +325,25 @@ class TitleTests(FinderCase):
         self.assertNotIn("sk-proj-abcdefghijklmnop", session.title)
         self.assertLessEqual(len(session.title), native_sessions.TITLE_LIMIT)
 
+    def test_control_characters_are_stripped_from_titles(self) -> None:
+        hostile = "hi \x1b]0;OWNED\x07\x1b[2J\x7f\x9b title"
+        self.claude_log("s-c", self.project, tail=[{"type": "ai-title", "aiTitle": hostile}])
+        (session,) = self.find().sessions
+        assert session.title is not None
+        for char in ("\x1b", "\x07", "\x7f", "\x9b"):
+            self.assertNotIn(char, session.title)
+        self.assertEqual(native_sessions.printable("a\x1b[2Jb\nc\x85d"), "a[2Jbcd")
+
+    def test_lone_surrogate_title_is_ignored(self) -> None:
+        path = self.claude_log("s-t", self.project)
+        with path.open("ab") as handle:
+            handle.write(
+                json.dumps({"type": "custom-title", "customTitle": "t\ud800"}).encode("ascii")
+                + b"\n"
+            )
+        (session,) = self.find().sessions
+        self.assertIsNone(session.title)
+
     def test_no_title_line_leaves_title_empty(self) -> None:
         self.claude_log("s-none", self.project)
         (session,) = self.find().sessions
@@ -299,10 +373,94 @@ class SelfIdentityTests(FinderCase):
     def test_unique_recent_authoritative_session(self) -> None:
         self.claude_log("recent", self.project)
         self.claude_log("stale", self.project, mtime=time.time() - 3600)
-        self.claude_log("guess", None)  # heuristic: never eligible
+        self.claude_log("guess", None, mtime=time.time() - 3600)  # stale heuristic
         identity = resolve_self_identity(self.project, state_dir=self.state, environ={})
         self.assertEqual(identity.session_id, "recent")
         self.assertEqual(identity.identity_source, "unique-recent-session")
+
+    def test_recent_heuristic_beside_an_authoritative_session_refuses(self) -> None:
+        self.claude_log("solid", self.project)
+        self.claude_log("guess", None)
+        with self.assertRaises(AmbiguousIdentity) as refusal:
+            resolve_self_identity(self.project, state_dir=self.state, environ={})
+        self.assertEqual(
+            {c.session_id for c in refusal.exception.candidates}, {"solid", "guess"}
+        )
+
+    def test_only_recent_heuristic_session_never_binds(self) -> None:
+        self.claude_log("guess", None)
+        with self.assertRaisesRegex(AmbiguousIdentity, "heuristic"):
+            resolve_self_identity(self.project, state_dir=self.state, environ={})
+
+    def test_only_recent_corroborated_session_never_binds(self) -> None:
+        repo = repository(self.root / "repo")
+        git("worktree", "add", "-q", str(self.root / "wt"), "-b", "wt", cwd=repo)
+        self.claude_log("wt-only", self.root / "wt", folder=self.root / "wt")
+        with self.assertRaises(AmbiguousIdentity) as refusal:
+            resolve_self_identity(repo, state_dir=self.state, environ={})
+        self.assertEqual([c.session_id for c in refusal.exception.candidates], ["wt-only"])
+
+    def test_operator_session_beside_a_codex_worker_in_a_worktree_refuses(self) -> None:
+        repo = repository(self.root / "repo")
+        git("worktree", "add", "-q", str(self.root / "wt"), "-b", "wt", cwd=repo)
+        self.claude_log("operator", repo, folder=repo)
+        self.codex_log(self.home / ".codex", "w", self.root / "wt", session_id="worker")
+        with self.assertRaises(AmbiguousIdentity) as refusal:
+            resolve_self_identity(repo, state_dir=self.state, environ={})
+        self.assertEqual(
+            {c.session_id for c in refusal.exception.candidates}, {"operator", "worker"}
+        )
+
+    def test_codex_session_below_the_project_root_never_binds(self) -> None:
+        (self.project / "sub").mkdir()
+        self.codex_log(self.home / ".codex", "sub", self.project / "sub", session_id="cx-sub")
+        with self.assertRaises(AmbiguousIdentity):
+            resolve_self_identity(self.project, state_dir=self.state, environ={})
+
+    def test_codex_session_at_the_project_root_binds(self) -> None:
+        self.codex_log(self.home / ".codex", "root", self.project, session_id="cx-root")
+        identity = resolve_self_identity(self.project, state_dir=self.state, environ={})
+        self.assertEqual((identity.provider, identity.session_id), ("codex", "cx-root"))
+
+    def test_provider_filters_the_candidates(self) -> None:
+        self.claude_log("cl", self.project)
+        self.codex_log(self.home / ".codex", "x", self.project, session_id="cx")
+        codex = resolve_self_identity(
+            self.project, state_dir=self.state, environ={}, provider="codex"
+        )
+        claude = resolve_self_identity(
+            self.project, state_dir=self.state, environ={}, provider="claude"
+        )
+        self.assertEqual((codex.provider, codex.session_id), ("codex", "cx"))
+        self.assertEqual((claude.provider, claude.session_id), ("claude", "cl"))
+        with self.assertRaises(AmbiguousIdentity):
+            resolve_self_identity(self.project, state_dir=self.state, environ={})
+
+    def test_environment_id_with_a_heuristic_log_refuses_naming_the_confidence(self) -> None:
+        self.claude_log("env-h", None)
+        with self.assertRaisesRegex(AmbiguousIdentity, "heuristic") as refusal:
+            resolve_self_identity(
+                self.project, state_dir=self.state, environ={"CLAUDE_CODE_SESSION_ID": "env-h"}
+            )
+        self.assertEqual([c.session_id for c in refusal.exception.candidates], ["env-h"])
+
+    def test_environment_id_whose_log_belongs_elsewhere_refuses(self) -> None:
+        other = self.root / "elsewhere"
+        other.mkdir()
+        self.claude_log("env-u", other, folder=other)
+        with self.assertRaisesRegex(AmbiguousIdentity, "unresolved"):
+            resolve_self_identity(
+                self.project, state_dir=self.state, environ={"CLAUDE_CODE_SESSION_ID": "env-u"}
+            )
+
+    def test_environment_id_contradicting_a_codex_provider_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "contradict"):
+            resolve_self_identity(
+                self.project,
+                state_dir=self.state,
+                environ={"CLAUDE_CODE_SESSION_ID": "x"},
+                provider="codex",
+            )
 
     def test_two_recent_sessions_refuse_with_candidates(self) -> None:
         self.claude_log("one", self.project)

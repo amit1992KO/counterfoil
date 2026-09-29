@@ -375,6 +375,11 @@ class DiscoverCliTests(LaneRuntimeCase):
         patcher = patch.object(Path, "home", return_value=self.home)
         patcher.start()
         self.addCleanup(patcher.stop)
+        xdg = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "xdg")})
+        xdg.start()
+        self.addCleanup(xdg.stop)
+        for name in ("CODEX_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"):
+            os.environ.pop(name, None)
 
     def run_main(self, *argv: str) -> tuple[int, str]:
         with redirect_stdout(StringIO()) as output:
@@ -399,6 +404,32 @@ class DiscoverCliTests(LaneRuntimeCase):
         self.assertEqual(data["sessions"][0]["provider"], "claude")
         self.assertTrue(data["sessions"][0]["path"].endswith("abcdef12-0000.jsonl"))
 
+    def folder(self) -> Path:
+        return self.home / ".claude/projects" / claude_log_path(self.project, "x").parent.name
+
+    def test_lone_surrogates_and_control_characters_do_not_break_or_hijack_output(
+        self,
+    ) -> None:
+        folder = self.folder()
+        (folder / "bad-0002.jsonl").write_bytes(b'{"cwd": "/x\\ud800y"}\n')
+        (folder / "bad-0003.jsonl").write_text(
+            json.dumps({"cwd": str(self.project)})
+            + "\n"
+            + json.dumps({"type": "custom-title", "customTitle": "t\ud800"})
+            + "\n"
+            + json.dumps({"type": "ai-title", "aiTitle": "x \x1b]0;OWNED\x07 y"})
+            + "\n",
+            encoding="utf-8",
+            errors="surrogatepass",
+        )
+        code, text = self.run_main("discover", str(self.project))
+        self.assertEqual(code, 0)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+        code, text = self.run_main("discover", str(self.project), "--json")
+        self.assertEqual(code, 0)
+        json.loads(text)
+
     def test_provider_filter_excludes_claude(self) -> None:
         code, text = self.run_main(
             "discover", str(self.project), "--json", "--provider", "codex"
@@ -418,6 +449,11 @@ class SelfRegistrationTests(LaneRuntimeCase):
         patcher = patch.object(Path, "home", return_value=self.home)
         patcher.start()
         self.addCleanup(patcher.stop)
+        xdg = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "xdg")})
+        xdg.start()
+        self.addCleanup(xdg.stop)
+        for name in ("CODEX_HOME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"):
+            os.environ.pop(name, None)
 
     def log(self, session_id: str) -> Path:
         path = self.folder / f"{session_id}.jsonl"
@@ -475,6 +511,27 @@ class SelfRegistrationTests(LaneRuntimeCase):
         self.assertIn("77777777-0000-4000-8000-000000000002", err)
         self.assertIn("--provider-session-id", err)
         self.assertEqual(self.store.read(self.session["id"]).get("launches", []), [])
+
+    def test_codex_session_below_the_project_root_exits_two_not_one(self) -> None:
+        sub = self.project / "sub"
+        sub.mkdir()
+        rollout = self.home / ".codex/sessions/2026/09/29/rollout-sub.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": "cx-sub", "cwd": str(sub)}})
+            + "\n"
+        )
+        code, out, err = self.register_self()
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("cx-sub", err)
+
+    def test_refusal_lines_strip_control_characters(self) -> None:
+        self.log("99999999-0000-4000-8000-000000000001")
+        (self.folder / "evil\x1b[2J.jsonl").write_text(json.dumps({"cwd": str(self.project)}))
+        code, _, err = self.register_self()
+        self.assertEqual(code, 2)
+        self.assertNotIn("\x1b", err)
 
     def test_self_and_explicit_id_are_mutually_exclusive(self) -> None:
         with self.assertRaises(SystemExit):
