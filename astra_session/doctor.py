@@ -166,6 +166,7 @@ class RepairResult:
     previously_completed: tuple[str, ...] = ()
     stale_journal: bool = False
     journal_kept: bool = False
+    journal_error: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -658,12 +659,15 @@ def render_repair_text(result: RepairResult) -> str:
     for outcome in result.outcomes:
         suffix = f" ({outcome.reason})" if outcome.reason else ""
         lines.append(f"{outcome.step_id}: {outcome.outcome}{suffix}")
+    if result.journal_error:
+        lines.append(f"Journal problem: {result.journal_error}")
     if result.journal_kept:
         remaining = [
             o.step_id for o in result.outcomes if o.outcome not in ("repaired", "already-done")
         ]
+        left = f"remaining: {', '.join(remaining)}" if remaining else "no step remains"
         lines.append(
-            f"Journal kept; remaining: {', '.join(remaining)}. Rerun the same command after "
+            f"Journal kept; {left}. Rerun the same command after "
             "an interruption, or review a fresh plan with astra doctor."
         )
     lines += ["", render_text(result.report)]
@@ -678,6 +682,7 @@ def repair_to_json(result: RepairResult) -> dict[str, Any]:
         "previously_completed": list(result.previously_completed),
         "stale_journal": result.stale_journal,
         "journal_kept": result.journal_kept,
+        "journal_error": result.journal_error,
         "steps": [
             {"id": o.step_id, "outcome": o.outcome, "reason": o.reason} for o in result.outcomes
         ],

@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -257,6 +258,60 @@ class ResumeTests(RepairCase):
         self.assertEqual(result.exit_code, 2)
         self.assertFalse((self.home / ".claude" / "skills").exists())
 
+    def forged_journal(self, steps: list[RepairStep]) -> str:
+        digest = doctor.plan_digest(tuple(steps))
+        assert digest is not None
+        self.user_state.mkdir(parents=True, exist_ok=True)
+        self.user_state.chmod(0o700)
+        self.journal().write_text(
+            json.dumps(
+                {
+                    "schema": "astra-doctor-repair-v1",
+                    "plan_digest": digest,
+                    "started_at": "2026-01-01T00:00:00+00:00",
+                    "plan": [step.to_json() for step in steps],
+                    "completed": [],
+                }
+            )
+        )
+        return digest
+
+    def test_a_journal_plan_aiming_outside_the_current_inputs_is_refused(self) -> None:
+        outside = self.root / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        skill = self.root / "outside-skills" / SKILL
+        cases = {
+            "chmod-dir": RepairStep(
+                "chmod-dir:user-state",
+                "state-dirs",
+                "chmod-dir",
+                str(outside),
+                doctor.identity(outside.lstat()),
+            ),
+            "place-skill": RepairStep(
+                "place-skill:claude",
+                "skills",
+                "place-skill",
+                str(skill),
+                {"provider": "claude", "planned": "installed"},
+            ),
+            "create-key": RepairStep(
+                "create-key", "fingerprint-key", "create-key", str(outside / KEY_NAME), {}
+            ),
+        }
+        for name, step in cases.items():
+            with self.subTest(name):
+                digest = self.forged_journal([step])
+                report = self.report()
+                before = snapshot(self.root)
+                result = apply_repairs(report, digest)
+                self.assertIn("would not plan", result.refused or "")
+                self.assertEqual(result.exit_code, 2)
+                self.assertEqual(result.outcomes, ())
+                self.assertEqual(snapshot(self.root), before)
+                self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o755)
+
 
 class SafetyTests(RepairCase):
     def test_a_changed_precondition_is_reported_and_not_written(self) -> None:
@@ -324,6 +379,74 @@ class SafetyTests(RepairCase):
         self.assertEqual(kept(), before)
         self.assertEqual(result.exit_code, 1)
         self.assertIn("fingerprint-key", self.failing(result.report))
+
+
+class LockAndJournalFailureTests(RepairCase):
+    def refused_for_lock(self, make_lock: Callable[[Path], None]) -> None:
+        report = self.broken()
+        make_lock(self.user_state / "doctor-repair.lock")
+        result = apply_repairs(report, self.digest(report))
+        self.assertTrue(result.refused)
+        self.assertNotIn("\n", result.refused or "")
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.outcomes, ())
+        self.assertFalse((self.home / ".claude" / "skills").exists())
+        self.assertFalse((self.root / "elsewhere").exists())
+
+    def test_a_symlinked_lock_path_is_refused(self) -> None:
+        self.refused_for_lock(lambda lock: lock.symlink_to(self.root / "elsewhere"))
+
+    def test_a_directory_lock_path_is_refused(self) -> None:
+        self.refused_for_lock(lambda lock: lock.mkdir())
+
+    def test_an_oserror_on_the_first_journal_write_is_a_refusal(self) -> None:
+        report = self.broken()
+        with patch.object(doctor_repair, "write_journal", side_effect=OSError("disk full")):
+            result = apply_repairs(report, self.digest(report))
+        self.assertIn("disk full", result.refused or "")
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.outcomes, ())
+
+    def test_a_step_journal_write_failure_continues_and_keeps_the_journal(self) -> None:
+        report = self.broken()
+        real = doctor_repair.write_journal
+        calls: list[int] = []
+
+        def flaky(*args: object) -> None:
+            calls.append(1)
+            if len(calls) > 1:
+                raise OSError("disk full")
+            real(*args)  # type: ignore[arg-type]
+
+        with patch.object(doctor_repair, "write_journal", flaky):
+            result = apply_repairs(report, self.digest(report))
+        self.assertIsNone(result.refused)
+        self.assertEqual([o for _, o in self.outcomes(result)], ["repaired"] * 3)
+        self.assertTrue(result.journal_kept)
+        self.assertIn("disk full", result.journal_error or "")
+        self.assertEqual(self.failing(result.report), [])
+        self.assertTrue(self.journal().exists())
+
+    def test_an_unlink_failure_is_recorded_not_raised(self) -> None:
+        report = self.broken()
+        real = os.unlink
+
+        def failing(path: object, *args: object, **kwargs: object) -> None:
+            if path == "doctor-repair.json":
+                raise OSError("busy")
+            real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        with patch.object(doctor_repair.os, "unlink", failing):
+            result = apply_repairs(report, self.digest(report))
+        self.assertIsNone(result.refused)
+        self.assertTrue(result.journal_kept)
+        self.assertIn("busy", result.journal_error or "")
+        self.assertEqual(self.failing(result.report), [])
+
+    def test_a_fifo_journal_is_reported_unreadable_without_blocking(self) -> None:
+        self.user_state.mkdir(parents=True)
+        os.mkfifo(self.journal())
+        self.assertEqual(doctor_repair.read_journal(self.journal()), (None, True))
 
 
 if __name__ == "__main__":

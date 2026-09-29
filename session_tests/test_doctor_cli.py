@@ -163,6 +163,29 @@ class DoctorCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("chmod-dir:project-state", out)
 
+    def repair_with_blocked_lock(self, make_lock: object) -> tuple[int, dict[str, object]]:
+        (self.user_state / KEY_NAME).unlink()
+        _, out, _ = self.run_cli("doctor", "--json")
+        digest = json.loads(out)["plan_digest"]
+        make_lock(self.user_state / "doctor-repair.lock")  # type: ignore[operator]
+        code, out, _ = self.run_cli("doctor", "--repair", "--expected-digest", digest, "--json")
+        return code, json.loads(out)
+
+    def test_a_symlinked_lock_path_is_a_json_refusal_exiting_2(self) -> None:
+        target = self.root / "victim"
+        code, value = self.repair_with_blocked_lock(lambda lock: lock.symlink_to(target))
+        self.assertEqual(code, 2)
+        self.assertEqual(value["schema"], "astra-doctor-repair-result-v1")
+        self.assertTrue(value["refused"])
+        self.assertFalse(target.exists())
+        self.assertFalse((self.user_state / KEY_NAME).exists())
+
+    def test_a_directory_lock_path_is_a_json_refusal_exiting_2(self) -> None:
+        code, value = self.repair_with_blocked_lock(lambda lock: lock.mkdir())
+        self.assertEqual(code, 2)
+        self.assertTrue(value["refused"])
+        self.assertFalse((self.user_state / KEY_NAME).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
