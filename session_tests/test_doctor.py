@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -106,6 +107,7 @@ class DoctorCase(unittest.TestCase):
         }
         self.cwd = self.root / "work"
         self.cwd.mkdir()
+        self.prefix = self.root / "prefix"
         self.package_root = self.root / "checkout"  # a source checkout: no receipt
         (self.package_root / "astra_session").mkdir(parents=True)
 
@@ -140,7 +142,7 @@ class DoctorCase(unittest.TestCase):
         return next(check for check in report.checks if check.id == check_id)
 
     def install_layout(self, **receipt: object) -> Path:
-        prefix = self.root / "prefix"
+        prefix = self.prefix
         app = prefix / "share" / "astra" / "app"
         (app / "astra_session").mkdir(parents=True)
         value: dict[str, object] = {
@@ -300,6 +302,82 @@ class InstallTests(DoctorCase):
         check = self.check(self.report(), "install")
         self.assertEqual(check.status, "fail")
         self.assertIn("astra on PATH", check.summary)
+
+
+class WrapperTests(DoctorCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.prefix = self.home / ".local"
+        self.install_layout()
+        self.shim = self.prefix / "bin" / "astra"
+        self.wrapper_dir = self.root / "launcher"
+        self.wrapper_dir.mkdir()
+        self.environ["PATH"] = f"{self.wrapper_dir}{os.pathsep}{self.bin}"
+
+    def wrapper(self, text: str) -> Path:
+        path = self.wrapper_dir / "astra"
+        path.write_text(text)
+        path.chmod(0o755)
+        return path
+
+    def install_check(self) -> CheckResult:
+        return self.check(self.report(), "install")
+
+    def test_wrapper_using_home_variable_is_ok(self) -> None:
+        wrapper = self.wrapper('#!/bin/sh\nREAL="$HOME/.local/bin/astra"\nexec "$REAL" "$@"\n')
+        report = self.report()
+        install = self.check(report, "install")
+        self.assertEqual(install.status, "ok")
+        expected = f"astra on PATH is a wrapper that references the shim: {wrapper}"
+        self.assertIn(expected, install.detail)
+        self.assertNotEqual(self.check(report, "skills").status, "skip")
+
+    def test_wrapper_with_the_literal_shim_path_is_ok(self) -> None:
+        self.wrapper(f'#!/bin/sh\nexec "{self.shim}" "$@"\n')
+        self.assertEqual(self.install_check().status, "ok")
+
+    def test_wrapper_home_spellings_are_ok(self) -> None:
+        for spelling in ("${HOME}", "~", "$HOME"):
+            with self.subTest(spelling=spelling):
+                self.wrapper(f'#!/bin/sh\nexec {spelling}/.local/bin/astra "$@"\n')
+                self.assertEqual(self.install_check().status, "ok")
+
+    def test_script_that_does_not_reference_the_shim_fails(self) -> None:
+        self.wrapper('#!/bin/sh\nexec /usr/bin/other "$@"\n')
+        check = self.install_check()
+        self.assertEqual((check.status, check.fix), ("fail", INSTALL_FIX))
+        self.assertEqual(
+            check.summary, f"astra on PATH is {self.wrapper_dir / 'astra'}, not {self.shim}"
+        )
+
+    def test_symlink_to_the_shim_is_ok(self) -> None:
+        (self.wrapper_dir / "astra").symlink_to(self.shim)
+        check = self.install_check()
+        self.assertEqual(check.status, "ok")
+        self.assertFalse(any("wrapper" in line for line in check.detail))
+
+    def test_oversized_wrapper_fails(self) -> None:
+        self.wrapper(f'#!/bin/sh\n# {"x" * 70_000}\nexec "{self.shim}"\n')
+        self.assertEqual(self.install_check().status, "fail")
+
+    def test_binary_wrapper_fails(self) -> None:
+        path = self.wrapper_dir / "astra"
+        path.write_bytes(b"\xff\xfe\x00\x80" + str(self.shim).encode())
+        path.chmod(0o755)
+        self.assertEqual(self.install_check().status, "fail")
+
+    def test_fifo_named_astra_fails_without_hanging(self) -> None:
+        fifo = self.wrapper_dir / "astra"
+        os.mkfifo(fifo)
+        fifo.chmod(0o755)
+        result: list[CheckResult] = []
+        thread = threading.Thread(
+            target=lambda: result.append(self.install_check()), daemon=True
+        )
+        thread.start()
+        thread.join(5)
+        self.assertFalse(thread.is_alive(), "doctor hung on a FIFO")
+        self.assertEqual(result[0].status, "fail")
 
 
 class SourceDriftTests(DoctorCase):

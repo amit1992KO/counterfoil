@@ -348,6 +348,39 @@ def _shim_problems(shim: Path, package_root: Path) -> list[str]:
     return []
 
 
+MAX_WRAPPER_BYTES = 64 * 1024
+
+
+def _wrapper_references_shim(found: Path, shim: Path) -> bool:
+    """True when `found` is a small regular text file naming the shim. Never raises."""
+    try:
+        target = Path(os.path.realpath(found))
+        if not stat.S_ISREG(target.lstat().st_mode):
+            return False
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                raw = handle.read(MAX_WRAPPER_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > MAX_WRAPPER_BYTES:
+            return False
+        text = raw.decode("utf-8")
+    except (OSError, ValueError):
+        return False
+    spellings = [str(shim)]
+    try:
+        relative = shim.relative_to(Path.home()).as_posix()
+    except (ValueError, RuntimeError, OSError):
+        relative = None
+    if relative is not None:
+        spellings += [f"{head}/{relative}" for head in ("$HOME", "${HOME}", "~")]
+    return any(spelling in text for spelling in spellings)
+
+
 def _install(inputs: DoctorInputs) -> CheckResult:
     path = inputs.package_root / "install-receipt.json"
     if not path.exists():
@@ -358,6 +391,7 @@ def _install(inputs: DoctorInputs) -> CheckResult:
         summary = f"install receipt unreadable: {exc}"[:200]
         return CheckResult("install", "fail", summary, (str(path),), INSTALL_FIX)
     problems: list[str] = []
+    notes: list[str] = []
     if receipt.get("format") != RECEIPT_FORMAT:
         problems.append(f"receipt format is {receipt.get('format')!r}, not {RECEIPT_FORMAT}")
     if receipt.get("version") != __version__:
@@ -369,9 +403,13 @@ def _install(inputs: DoctorInputs) -> CheckResult:
     found = shutil.which("astra", path=inputs.environ.get("PATH", os.defpath))
     if found is None:
         problems.append("astra is not on PATH")
-    elif Path(found).resolve() != shim.resolve():
+    elif Path(found).resolve() == shim.resolve():
+        pass
+    elif _wrapper_references_shim(Path(found), shim):
+        notes.append(f"astra on PATH is a wrapper that references the shim: {found}")
+    else:
         problems.append(f"astra on PATH is {found}, not {shim}")
-    detail = (f"receipt: {path}", f"shim: {shim}", *problems)
+    detail = (f"receipt: {path}", f"shim: {shim}", *notes, *problems)
     if problems:
         return CheckResult("install", "fail", problems[0], detail, INSTALL_FIX)
     return CheckResult("install", "ok", f"Astra {__version__} installed", detail)

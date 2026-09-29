@@ -868,7 +868,9 @@ The checks run in this order:
 - `executables`: git, claude, codex, gemini, tmux and cmux. A missing git fails; a missing
   provider, or a failed `--probe`, warns.
 - `install`: the receipt next to the running package (format 2, same version); the marked
-  shim; `astra` on PATH resolving to that shim. Running from a source checkout warns.
+  shim; `astra` on PATH resolving to that shim, or a small text wrapper (regular file, at most
+  64 KiB) that names the shim path, with `$HOME`, `${HOME}` or `~` accepted for the home
+  directory (doctor only reads it, never runs it). Running from a source checkout warns.
 - `source-drift`: the receipt's source revision against that checkout's HEAD.
 - `skills`: the placement plan for each provider, from the same decision the installer makes
   (see the skill paragraph above). A missing or outdated Astra copy fails and has a repair;
