@@ -1,6 +1,48 @@
 # Verification
 
-## Current 0.8.0 integration evidence — 2026-09-24
+## Current local audit-repair evidence — 2026-10-07
+
+This source package repairs evidence admission, managed-launch identity/recovery,
+saved-authority runtime composition and selected-project UI behavior. It does not
+change application/method version or claim installed activation, real provider
+behavior, downstream remote acceptance, external delivery or semantic purpose achievement.
+The source architecture remains provider-neutral; no fixed WS00–WS05 sequence is introduced.
+
+Focused package receipts under ignored `outputs/audit-repair-execution-20261007/`
+record: A's 146 assessment/native/entry/project-isolation/review tests; B's 172 distinct
+journal/managed/session/Git/internal tests; C's 165 runtime service tests; and D's
+selected-project/guide/UI regressions. The follow-up G repairs unconditional guide group
+cleanup, additive exact runtime-TUI/terminal-open composition, inherited correlation,
+responsive first mount and captured graph joins. The coordinator's final assembled
+session/application suite passed **1,274 tests in 983.116 seconds**. Independent E/F
+reviews accepted the final local source boundaries; focused counts overlap and are
+not summed into that suite count.
+
+| Mechanical comparison | Before | Local repair | Limit |
+|---|---:|---:|---|
+| One-row projection page, 1,000 input records | 1,001 Python input rows | 2 | Indexed SQL count and legacy receipt JSON parsing still scale; native SQLite allocation is not measured by Python tracemalloc |
+| Journal append/retry, 100 retained sessions | 1,011 numbered event files | 11 | Complete selected chain remains checked; damaged metadata rebuilds all retained authoritative history |
+| Scoped status, ten unrelated registered repositories | 11 repository identity reads | 1 | Selected-project state and bounded shared lifecycle metadata are still validated |
+
+The same deciding boundaries remain tested: transitive mandatory hashes, excluded-owner
+coverage/qualified review, exact ProjectRef/private state, unchanged grants, source/launch
+freshness, uncertain process state, expired-lease rollback and exact recovery. Improvements
+are synthetic operation-count/materialization observations, not production latency/cost
+or business-success claims.
+
+The coordinator's final source check matches **10/10 original source hashes**,
+with no source-file diff; **62 reference-kernel tests** and **7 JavaScript tests** pass.
+Final whole-tree Ruff format (**145 files**), Ruff lint, Biome (**3 web files**) and
+diff whitespace checks pass. Earlier A–D integration fixture failures are retained
+in their diagnostic logs and superseded by the final assembled suite above. No provider or real
+terminal is needed for the mocked/synthetic acceptance fixtures. Historical screenshots
+remain historical; current synthetic 17–18 captures were regenerated at 80×24 and
+60×20 and visually inspected. The capture helper now awaits actual initial worker
+completion, retaining readiness assertions; visible cache age can vary. These captures
+do not prove installed UI or provider execution. Two downstream isolated packages carry their own source/test/activation
+limits and are not added to Astra's application test count.
+
+## Historical 0.8.0 integration evidence — 2026-09-24
 
 Application metadata and `python3 -m astra_session --version` now report 0.8.0.
 The project method remains 2.1.0; saved-session, managed-lifecycle, loadout and

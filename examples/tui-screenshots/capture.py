@@ -125,6 +125,7 @@ async def capture(output: Path) -> None:
         store = Store(root / "private-state")
         app = AstraTui(store, atlas)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
             picker = app.query_one("#workspace-picker-list")
             picker.highlighted = 1  # Codex is selected for preview, never spawned.
@@ -179,6 +180,7 @@ async def capture(output: Path) -> None:
         )
         blocked_app = AstraTui(store, atlas)
         async with blocked_app.run_test(size=(60, 20)) as pilot:
+            await blocked_app.workers.wait_for_complete()
             await pilot.pause()
             if "blocked 1" not in str(blocked_app.query_one("#workspace-detail").render()):
                 raise AssertionError("Synthetic blocked lifecycle is not visible")

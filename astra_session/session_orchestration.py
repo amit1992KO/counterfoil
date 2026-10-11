@@ -15,7 +15,7 @@ from typing import Any
 
 from .context_budget import measure_launch_context, render_loadout_input
 from .git_workspace import git_lifecycle_lock, inspect_git_identity
-from .launch import _resolved_provider_command, process_probe, prompt_for
+from .launch import _identity_observation, _resolved_provider_command, process_probe, prompt_for
 from .lifecycle import (
     _revalidate_start_checkout,
     _revalidate_start_source,
@@ -33,7 +33,7 @@ from .loadouts import (
 from .project import project_context_for
 from .project_scope import ProjectRef, main_project_ref, resolve_project
 from .providers import build_native_command
-from .store import Store, now, session_root_lock
+from .store import LaunchCorrelation, Store, now, session_root_lock
 from .work_session import StartPlan, StartReceipt, WorkSessionState, valid_work_session_id
 from .work_session_store import (
     LifecycleConflict,
@@ -49,9 +49,10 @@ class ManagedLaunchPhase(StrEnum):
     RENDERED = "launch-rendered"
     SPAWN_REQUESTED = "spawn-requested"
     SPAWNED = "provider-spawned"
+    FAILED = "spawn-failed"
 
 
-_PHASES = tuple(ManagedLaunchPhase)
+_PHASES = tuple(phase for phase in ManagedLaunchPhase if phase is not ManagedLaunchPhase.FAILED)
 _INTENT_SCHEMA = "astra-managed-session-plan-v1"
 _SNAPSHOT_SCHEMA = "astra-managed-session-snapshot-v2"
 
@@ -580,6 +581,55 @@ def _spawn_provider(command: list[str], *, cwd: str, environment: dict[str, str]
     return subprocess.Popen(command, cwd=cwd, env=environment, close_fds=True)
 
 
+def _reconcile_failed_spawn(
+    plan: ManagedSessionPlan, journal: WorkSessionStore, store: Store, saved_session_id: str
+) -> None:
+    """Replay proven no-process cancellation of the exact reserved launch only."""
+    view = journal.read(plan.work_session_id)
+    failed = _event(view, ManagedLaunchPhase.FAILED)
+    requested = _event(view, ManagedLaunchPhase.SPAWN_REQUESTED)
+    if (
+        failed is None
+        or requested is None
+        or failed.request_digest != plan.digest
+        or requested.request_digest != plan.digest
+        or failed.payload.get("launch_id") != _launch_id(plan)
+        or failed.payload.get("saved_session_id") != saved_session_id
+        or failed.payload.get("no_process") is not True
+        or failed.payload.get("command_digest") != requested.payload.get("command_digest")
+    ):
+        raise ValueError("Managed no-process reconciliation identity differs")
+
+    def mark(value: dict) -> None:
+        if (
+            value.get("work_session_id") != plan.work_session_id
+            or value.get("project_id") != plan.start.project_id
+            or value.get("work_ref") != plan.start.work_ref
+        ):
+            raise ValueError("Managed failed launch saved-session binding differs")
+        for row in value["launches"]:
+            if row.get("id") == _launch_id(plan):
+                if (
+                    row.get("pid") is not None
+                    or row.get("status") not in {"reserved", "launch-failed"}
+                    or row.get("provider") != plan.provider
+                    or row.get("project_id") != plan.start.project_id
+                    or row.get("work_ref") != plan.start.work_ref
+                    or row.get("launcher") != "astra"
+                ):
+                    raise ValueError("Managed failed launch process identity differs")
+                row.update(
+                    status="launch-failed",
+                    ended_at=failed.at,
+                    error=failed.payload["error_type"],
+                    no_process=True,
+                )
+                return
+        raise ValueError("Managed failed launch association was lost")
+
+    store.update(saved_session_id, mark)
+
+
 def _receipt(plan: ManagedSessionPlan, journal: WorkSessionStore) -> ManagedSessionReceipt:
     view = journal.read(plan.work_session_id)
     start_event = _event(view, ManagedLaunchPhase.STARTED)
@@ -622,15 +672,15 @@ def _receipt(plan: ManagedSessionPlan, journal: WorkSessionStore) -> ManagedSess
                 raise ValueError("Managed launch association was lost")
 
             store.update(start.saved_session_id, reconcile)
+    failed = _event(view, ManagedLaunchPhase.FAILED)
     process_state = "unknown"
-    if spawned is not None:
-        probe = process_probe(pid)
-        if probe.state == "present" and probe.fingerprint == spawned.payload.get(
-            "process_fingerprint"
-        ):
-            process_state = "running"
-        elif probe.state == "not-running" or (probe.state == "present" and probe.fingerprint):
-            process_state = "not-running"
+    if failed is not None:
+        _reconcile_failed_spawn(plan, journal, store, start.saved_session_id)
+        process_state = "not-running"
+    elif spawned is not None:
+        process_state = _identity_observation(pid, spawned.payload.get("process_fingerprint"))[
+            "state"
+        ]
     return ManagedSessionReceipt(
         plan.work_session_id,
         start.saved_session_id,
@@ -679,6 +729,7 @@ def apply_managed_session(
         if existing is not None and _phase(existing) in {
             ManagedLaunchPhase.SPAWN_REQUESTED,
             ManagedLaunchPhase.SPAWNED,
+            ManagedLaunchPhase.FAILED,
         }:
             validate_managed_session_retry_target(plan)
             return _receipt(plan, journal)
@@ -806,14 +857,43 @@ def apply_managed_session(
         )
         if current_command != command or current_command != snapshot["command"]:
             raise ValueError("Managed provider command changed before spawn")
-        environment = dict(os.environ)
-        environment.update(
-            {
-                "ASTRA_SESSION_ID": start.saved_session_id,
-                "ASTRA_METHOD_REVISION": str(snapshot["session_context"]["method_revision"]),
+        environment = LaunchCorrelation(
+            start.saved_session_id,
+            launch_id,
+            snapshot["project_id"],
+            snapshot["work_ref"],
+            snapshot["session_context"]["method_revision"],
+        ).environment(dict(os.environ))
+        try:
+            process = _spawn_provider(command, cwd=start.worktree_path, environment=environment)
+        except OSError as exc:
+            # Popen's synchronous OS failure guarantees no provider process was
+            # returned. Other interruptions remain uncertain and never respawn.
+            failure = {
+                "launch_id": launch_id,
+                "saved_session_id": start.saved_session_id,
+                "command_digest": _digest(command),
+                "no_process": True,
+                "error_type": type(exc).__name__,
+                "errno": exc.errno,
             }
-        )
-        process = _spawn_provider(command, cwd=start.worktree_path, environment=environment)
+            while True:
+                latest = journal.read(plan.work_session_id)
+                try:
+                    journal.append(
+                        plan.work_session_id,
+                        expected_revision=latest.revision,
+                        kind=ManagedLaunchPhase.FAILED.value,
+                        request_digest=plan.digest,
+                        retry_key="managed-spawn-failed-" + launch_id,
+                        payload=failure,
+                    )
+                    break
+                except LifecycleConflict:
+                    continue
+            _checkpoint(ManagedLaunchPhase.FAILED)
+            _reconcile_failed_spawn(plan, journal, store, start.saved_session_id)
+            raise
         probe = process_probe(process.pid)
         _append_phase(
             journal,
@@ -945,7 +1025,12 @@ def recover_managed_session(work_session_id: str, *, state_root: Path) -> Manage
         phase = _phase(journal.read(work_session_id))
     except (FileNotFoundError, ValueError):
         phase = None
-    if phase in {ManagedLaunchPhase.SPAWN_REQUESTED, ManagedLaunchPhase.SPAWNED}:
+    if phase in {
+        ManagedLaunchPhase.SPAWN_REQUESTED,
+        ManagedLaunchPhase.SPAWNED,
+        ManagedLaunchPhase.FAILED,
+    }:
+        validate_managed_session_retry_target(plan)
         return _receipt(plan, journal)
     return apply_managed_session(plan, expected_digest=plan.digest, retry_key=plan.retry_key)
 

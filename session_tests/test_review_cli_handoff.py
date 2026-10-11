@@ -421,6 +421,8 @@ class ReviewLoopTests(unittest.TestCase):
         ref = self.nested_record_work()
         receipt = assess(self.project, ref, sources=[])
         snapshot = receipt["snapshot"]
+        node_ids = {node["id"] for node in snapshot["graph"]["nodes"]}
+        self.assertTrue(all(edge["source"] in node_ids for edge in snapshot["graph"]["edges"]))
         self.assertEqual(
             {e["ref"] for e in snapshot["evidence"]},
             {"record:parent", "record:child", "child.astra.json", "required.md"},

@@ -29,13 +29,15 @@ from .runtime_facade import (
     RuntimeFacade,
     StrictJson,
     StructuralChangeRequest,
+    TerminalOpenRequest,
     TerminalPrepareRequest,
     UseGateRequest,
 )
 
 LEGACY_RECORDS_NOTICE = "records is the legacy v1 fallback interface"
 MANUAL_PROVIDER_NOTICE = (
-    "Terminal preparation opens a manual provider handoff; Astra does not run a provider."
+    "Prepare: manual provider handoff preview; open: explicit terminal request. "
+    "Astra never runs a provider."
 )
 
 
@@ -174,6 +176,11 @@ def configure_commands(commands: argparse._SubParsersAction) -> None:
     prepare = terminals.add_parser("prepare", help=MANUAL_PROVIDER_NOTICE)
     prepare.add_argument("--file", type=Path, required=True)
     _common(prepare)
+    opening = terminals.add_parser(
+        "open", help="Explicitly open a terminal with a selected provider/version capability"
+    )
+    opening.add_argument("--file", type=Path, required=True)
+    _common(opening)
     status = terminals.add_parser(
         "status", help="Inspect terminal handoff evidence; provider state remains native"
     )
@@ -428,13 +435,16 @@ def dispatch(args: argparse.Namespace, facade: RuntimeFacade) -> int:
         else:
             response = facade.invocation_status(args.invocation_id)
     elif args.command == "terminal":
-        response = (
-            facade.terminal_prepare(
+        if args.terminal_action == "prepare":
+            response = facade.terminal_prepare(
                 TerminalPrepareRequest.from_dict(facade.auth, read_request_file(args.file))
             )
-            if args.terminal_action == "prepare"
-            else facade.terminal_status(args.invocation_id)
-        )
+        elif args.terminal_action == "open":
+            response = facade.terminal_open(
+                TerminalOpenRequest.from_dict(facade.auth, read_request_file(args.file))
+            )
+        else:
+            response = facade.terminal_status(args.invocation_id)
     else:
         raise ValueError("Unknown runtime command")
     _print(response, bool(getattr(args, "json", False)))

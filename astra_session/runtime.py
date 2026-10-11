@@ -262,6 +262,7 @@ class EntityRuntime:
         lease_owner: str,
         *,
         now_at: float,
+        clock: Callable[[], float] | None = None,
     ) -> MessageReceipt:
         """Apply deterministic local work or stage a provider-required handoff."""
         if not self.is_active:
@@ -279,45 +280,36 @@ class EntityRuntime:
                 receipt.envelope.message_id,
                 lease_owner,
                 now_at=now_at,
+                clock=clock,
             )
         else:
-            outcome = self._handler(receipt)
+            staged = self.store.get_provider_work(receipt.envelope.message_id)
+            if staged is None:
+                outcome = self._handler(receipt)
+            else:
+                body = staged["body"]
+                if (
+                    staged["runtime_id"] != self.address.runtime_id
+                    or body.get("digest") != receipt.digest
+                    or body.get("envelope") != receipt.envelope.as_dict()
+                    or body.get("requires_provider") is not True
+                ):
+                    raise ValueError(
+                        "Stored provider outcome does not match the claimed message"
+                    )
+                outcome = MessageHandlingOutcome(
+                    result=body["handler_result"], requires_provider=True
+                )
             if not isinstance(outcome, MessageHandlingOutcome):
                 raise ValueError("Runtime handler must return MessageHandlingOutcome")
             handler_result = _thaw(outcome.result)
-            if outcome.requires_provider:
-                self.store.save_provider_work(
-                    self.address,
-                    receipt.envelope.message_id,
-                    {
-                        "digest": receipt.digest,
-                        "envelope": receipt.envelope.as_dict(),
-                        "handler_result": handler_result,
-                        "requires_provider": True,
-                    },
-                )
-                handled = self.messages.acknowledge(
-                    receipt.envelope.message_id,
-                    lease_owner,
-                    {
-                        "status": "requires-provider",
-                        "requires_provider": True,
-                        "work_message_id": receipt.envelope.message_id,
-                        "handler_result": handler_result,
-                    },
-                    now_at=now_at,
-                )
-            else:
-                handled = self.messages.acknowledge(
-                    receipt.envelope.message_id,
-                    lease_owner,
-                    {
-                        "status": "handled",
-                        "kind": receipt.envelope.kind.value,
-                        "handler_result": handler_result,
-                    },
-                    now_at=now_at,
-                )
+            handled = self.messages.complete_handler(
+                receipt,
+                lease_owner,
+                handler_result,
+                requires_provider=outcome.requires_provider,
+                clock=clock or (lambda: now_at),
+            )
         requires_provider = bool(
             handled.result is not None and handled.result.get("requires_provider") is True
         )

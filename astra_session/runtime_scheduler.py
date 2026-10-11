@@ -103,6 +103,7 @@ class RuntimeScheduler:
                     claimed,
                     self.lease_owner,
                     now_at=observed,
+                    clock=self._now,
                 )
             finally:
                 self.manager.release(claimed.envelope.target)

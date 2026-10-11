@@ -29,7 +29,7 @@ from .runtime_contracts import (
     ProjectionSourceKind,
     RuntimeAddress,
 )
-from .store import Store, codex_session_id, now
+from .store import LaunchCorrelation, Store, codex_session_id, now
 
 
 def prompt_for(session: dict, attachment_id: str = "") -> str:
@@ -1052,13 +1052,13 @@ def launch(store: Store, session_id: str, provider: str, extra: list[str] | None
                 log = claude_log_path(session["project"], provider_id)
                 store.add_source(session_id, provider, log, launch_id=launch_id)
                 entry["observation"] = "native-log-path-assigned-by-session-id"
-            environment = dict(os.environ)
-            environment.update(
-                {
-                    "ASTRA_SESSION_ID": session_id,
-                    "ASTRA_METHOD_REVISION": str(session["method_revision"]),
-                }
-            )
+            environment = LaunchCorrelation(
+                session_id,
+                launch_id,
+                session.get("project_id"),
+                session.get("work_ref"),
+                session["method_revision"],
+            ).environment(dict(os.environ))
             process = subprocess.Popen(
                 command,
                 cwd=session["project"],

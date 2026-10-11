@@ -12,6 +12,7 @@ import unittest
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from astra_session.invocations import (
     FocusChangeRequest,
@@ -398,14 +399,30 @@ class MacOSTerminalLauncherTests(unittest.TestCase):
                 "ASTRA_PROJECTION_PATH": str(project / "projection with spaces;$().txt"),
                 "ASTRA_PROJECTION_DIGEST": hashlib.sha256(b"context").hexdigest(),
             }
-            result = MacOSTerminalLauncher(runner=runner).open_terminal(
-                cwd=project, environment=environment
-            )
+            inherited = {
+                "ASTRA_SESSION_ID": "parent-session",
+                "ASTRA_LAUNCH_ID": "parent-launch",
+                "ASTRA_PROJECT_ID": "parent-project",
+                "ASTRA_WORK_REF": "file:parent-work",
+                "ASTRA_METHOD_REVISION": "9",
+                "ASTRA_INVOCATION_ID": "parent-invocation",
+                "CLAUDE_CODE_SESSION_ID": "provider-owned",
+            }
+            with patch.dict(os.environ, inherited):
+                result = MacOSTerminalLauncher(runner=runner).open_terminal(
+                    cwd=project, environment=environment
+                )
         self.assertTrue(result.accepted)
         self.assertEqual(result.launcher_reference, "macos-launch-services:accepted")
         self.assertEqual(tuple(calls[0][0]), result.argv)
         self.assertNotIn("codex", result.argv)
         self.assertNotIn("claude", result.argv)
+        self.assertFalse(
+            any(key.startswith("ASTRA_") and key in inherited for key in calls[0][1]["env"])
+        )
+        self.assertEqual(calls[0][1]["env"]["CLAUDE_CODE_SESSION_ID"], "provider-owned")
+        for key, value in environment.items():
+            self.assertIn(f"{key}={value}", result.argv)
 
 
 if __name__ == "__main__":

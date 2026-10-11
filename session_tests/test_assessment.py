@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +23,12 @@ from astra_session.assessment import (
     review_assessment,
 )
 from astra_session.project import initialize, primitive_store, project_context, revise_method
+from astra_session.project_creation import (
+    InternalProjectRequest,
+    apply_internal_project,
+    preview_internal_project,
+)
+from astra_session.project_scope import resolve_project
 
 FIXTURE = Path(__file__).parent / "fixtures/assessment/structural.json"
 
@@ -502,6 +509,394 @@ class AssessmentTests(unittest.TestCase):
         )
         self.assertTrue(captured["mandatory"])
         self.assertEqual(len(snapshot["source_versions"]), 3)
+
+    def test_plain_json_dependency_matches_named_work_and_retains_transitive_pins(self) -> None:
+        evidence = self.owner.parent / "required.md"
+        evidence.write_text("Current mandatory evidence")
+        for suffix in (".astra.json", ".json"):
+            with self.subTest(suffix=suffix):
+                child = self.owner.parent / ("child" + suffix)
+                grandchild = self.owner.parent / ("grandchild" + suffix)
+                grandchild.write_text(
+                    json.dumps(
+                        {
+                            "title": "Grandchild",
+                            "evidence": [
+                                {
+                                    "path": "lanes/alpha/required.md",
+                                    "mandatory": False,
+                                    "sha256": "0" * 64,
+                                }
+                            ],
+                        }
+                    )
+                )
+                child.write_text(
+                    json.dumps(
+                        {
+                            "title": "Child",
+                            "dependencies": [
+                                "file:" + str(grandchild.relative_to(self.project))
+                            ],
+                        }
+                    )
+                )
+                self.body["dependencies"] = ["file:" + str(child.relative_to(self.project))]
+                self.save()
+                snapshot = inspect_work(self.project, self.ref, sources=[])
+                node_ids = {node["id"] for node in snapshot["graph"]["nodes"]}
+                self.assertTrue(
+                    all(edge["source"] in node_ids for edge in snapshot["graph"]["edges"])
+                )
+                self.assertEqual(len(snapshot["declared_hash_mismatches"]), 1)
+                item = next(
+                    e for e in snapshot["evidence"] if e["ref"] == "lanes/alpha/required.md"
+                )
+                self.assertTrue(item["mandatory"])
+                self.assertEqual(len(snapshot["source_versions"]), 4)
+                self.assertIn(
+                    {
+                        "source": str(child.relative_to(self.project)),
+                        "target": str(grandchild.relative_to(self.project)),
+                        "relation": "depends_on",
+                    },
+                    snapshot["graph"]["edges"],
+                )
+                self.assertIn(
+                    {
+                        "source": self.ref,
+                        "target": str(child.relative_to(self.project)),
+                        "relation": "dependencies",
+                    },
+                    snapshot["graph"]["edges"],
+                )
+                self.assertTrue(
+                    all(
+                        edge["target"] in node_ids
+                        for edge in snapshot["graph"]["edges"]
+                        if edge["target"].removeprefix("file:") in node_ids
+                    )
+                )
+                self.assertTrue(
+                    any(
+                        e["target"] == "lanes/alpha/required.md"
+                        for e in snapshot["graph"]["edges"]
+                    )
+                )
+
+    def test_plain_json_selected_step_traverses_only_its_dependencies(self) -> None:
+        child = self.owner.parent / "steps.json"
+        evidence = self.owner.parent / "selected.md"
+        evidence.write_text("Selected step evidence")
+        child.write_text(
+            json.dumps(
+                {
+                    "steps": [
+                        {
+                            "sid": "selected",
+                            "evidence": [{"path": "lanes/alpha/selected.md"}],
+                            "dependencies": ["file:lanes/alpha/missing.json"],
+                        },
+                        {
+                            "sid": "other",
+                            "evidence": [{"path": "lanes/alpha/other-missing.md"}],
+                        },
+                    ]
+                }
+            )
+        )
+        self.body["dependencies"] = ["file:lanes/alpha/steps.json#selected"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "missing.json"):
+            inspect_work(self.project, self.ref, sources=[])
+        document = json.loads(child.read_text())
+        document["steps"][0]["dependencies"] = []
+        child.write_text(json.dumps(document))
+        snapshot = inspect_work(self.project, self.ref, sources=[])
+        self.assertEqual(
+            {p["path"] for p in snapshot["source_versions"]},
+            {
+                "lanes/alpha/case.astra.json",
+                "lanes/alpha/steps.json",
+                "lanes/alpha/selected.md",
+            },
+        )
+        self.assertIn(
+            {
+                "source": "lanes/alpha/steps.json#selected",
+                "target": "lanes/alpha/selected.md",
+                "relation": "evidence",
+            },
+            snapshot["graph"]["edges"],
+        )
+        node_ids = {node["id"] for node in snapshot["graph"]["nodes"]}
+        self.assertTrue(all(edge["source"] in node_ids for edge in snapshot["graph"]["edges"]))
+        self.assertIn(
+            {
+                "source": self.ref,
+                "target": "lanes/alpha/steps.json#selected",
+                "relation": "dependencies",
+            },
+            snapshot["graph"]["edges"],
+        )
+
+    def test_bare_root_json_step_reference_is_a_file_dependency(self) -> None:
+        (self.project / "steps.json").write_text(
+            json.dumps(
+                {
+                    "steps": [
+                        {"sid": "chosen", "evidence": [{"path": "deciding.md"}]},
+                    ]
+                }
+            )
+        )
+        (self.project / "deciding.md").write_text("Exact deciding bytes")
+        self.body["dependencies"] = ["steps.json#chosen"]
+        self.save()
+        snapshot = inspect_work(self.project, self.ref, sources=[])
+        self.assertEqual(
+            {pin["path"] for pin in snapshot["source_versions"]},
+            {
+                "lanes/alpha/case.astra.json",
+                "steps.json",
+                "deciding.md",
+            },
+        )
+
+    def test_arbitrary_json_evidence_is_not_a_work_dependency_owner(self) -> None:
+        child = self.owner.parent / "data.json"
+        child.write_text(json.dumps({"evidence": [{"path": "missing.md"}]}))
+        self.body["dependencies"] = ["file:lanes/alpha/data.json"]
+        self.save()
+        snapshot = inspect_work(self.project, self.ref, sources=[])
+        self.assertEqual(len(snapshot["source_versions"]), 2)
+
+    def test_native_descendant_is_owned_but_nested_git_owner_is_refused(self) -> None:
+        descendant = self.project / "ordinary/nested"
+        descendant.mkdir(parents=True)
+        source = self.root / "descendant.jsonl"
+        source.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": "run-one",
+                        "cwd": str(descendant),
+                    },
+                }
+            )
+            + "\n"
+        )
+        snapshot = inspect_work(
+            self.project, self.ref, sources=[{"provider": "codex", "path": str(source)}]
+        )
+        self.assertTrue(snapshot["coverage"]["native_sources"][0]["project_scope_observed"])
+        (self.project / "ordinary/.git").mkdir()
+        with self.assertRaisesRegex(ValueError, "another project"):
+            inspect_work(
+                self.project, self.ref, sources=[{"provider": "codex", "path": str(source)}]
+            )
+
+    def test_malformed_plain_json_work_dependency_is_refused(self) -> None:
+        child = self.owner.parent / "malformed.json"
+        child.write_text(json.dumps({"title": "Child", "evidence": "not a list"}))
+        self.body["dependencies"] = ["file:lanes/alpha/malformed.json"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "evidence must be a list"):
+            inspect_work(self.project, self.ref, sources=[])
+
+    def test_native_child_project_owner_is_refused_and_owner_changes_are_stale(self) -> None:
+        child = self.project / "ordinary"
+        child.mkdir()
+        source = self.root / "ownership.jsonl"
+        source.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": "run-one",
+                        "cwd": str(child),
+                    },
+                }
+            )
+            + "\n"
+        )
+        receipt = assess(
+            self.project,
+            self.ref,
+            sources=[{"provider": "codex", "path": str(source)}],
+            persist=True,
+        )
+        initialize(child)
+        with self.assertRaisesRegex(ValueError, "another project"):
+            assert_fresh(self.project, receipt)
+
+    def test_native_mixed_owner_slice_records_exact_exclusions_and_breaks_correlation(
+        self,
+    ) -> None:
+        other = self.project / "child-owner"
+        other.mkdir()
+        (other / ".git").mkdir()
+        source = self.root / "mixed.jsonl"
+        rows = [
+            {"type": "session_meta", "payload": {"id": "run-one", "cwd": str(self.project)}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "a",
+                    "name": "Read",
+                    "arguments": "{}",
+                },
+            },
+            {"type": "turn_context", "payload": {"cwd": str(other)}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "foreign",
+                    "name": "Read",
+                    "arguments": "{}",
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "foreign",
+                    "output": "foreign bytes",
+                },
+            },
+            {"type": "turn_context", "payload": {"cwd": str(self.project)}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "a",
+                    "output": "selected bytes",
+                },
+            },
+        ]
+        source.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+        spec = {
+            "provider": "codex",
+            "path": str(source),
+            "work_ref": self.ref,
+            "run_id": "run-one",
+        }
+        with self.assertRaisesRegex(ValueError, "another project"):
+            inspect_work(self.project, self.ref, sources=[spec])
+        spec["excluded_cwds"] = [str(other)]
+        snapshot = inspect_work(self.project, self.ref, sources=[spec])
+        self.assertEqual(len(snapshot["events"]), 2)
+        self.assertIsNone(snapshot["events"][1]["correlated_call"])
+        coverage = snapshot["coverage"]["native_sources"][0]
+        self.assertEqual(coverage["excluded_cwds"], [str(other)])
+        self.assertEqual([row["line"] for row in coverage["excluded_lines"]], [3, 4, 5])
+        pin = next(p for p in snapshot["source_versions"] if p["kind"] == "log")
+        self.assertEqual(pin["sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertEqual({row["selected"] for row in pin["native_scope"]}, {True, False})
+        self.reviewable_case()
+        receipt = assess(self.project, self.ref, sources=[spec], persist=True)
+        omission = next(
+            f for f in receipt["findings"] if f["rule"] == "native.source-exclusions"
+        )
+        self.assertEqual(omission["severity"], "question")
+        with self.assertRaisesRegex(ValueError, "Unqualified"):
+            self.review(receipt, "accepted")
+        self.assertEqual(self.review(receipt)["verdict"], "accepted-with-gaps")
+        spec["excluded_cwds"] = [str(self.project)]
+        with self.assertRaisesRegex(ValueError, "cannot omit selected-project"):
+            inspect_work(self.project, self.ref, sources=[spec])
+
+    def test_native_internal_project_scope_is_exact_and_refreshes_on_declaration_change(
+        self,
+    ) -> None:
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        content = self.project / "content/alpha"
+        content.mkdir(parents=True)
+        request = InternalProjectRequest(
+            "project-alpha", "alpha", "Alpha", ("content/alpha",), "alpha"
+        )
+        plan = preview_internal_project(self.project, request)
+        apply_internal_project(self.project, request, plan.digest, request.retry_key)
+        selected = resolve_project(self.project, "project-alpha")
+        work = content / "work.json"
+        work.write_text(json.dumps({"title": "Alpha"}))
+        source = self.root / "alpha.jsonl"
+        source.write_text(
+            json.dumps(
+                {"type": "session_meta", "payload": {"id": "alpha-run", "cwd": str(content)}}
+            )
+            + "\n"
+        )
+        spec = {"provider": "codex", "path": str(source), "project_id": "project-alpha"}
+        snapshot = inspect_work(selected, "file:content/alpha/work.json", sources=[spec])
+        root_source = self.root / "alpha-root.jsonl"
+        root_source.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": "alpha-run",
+                        "cwd": str(self.project),
+                    },
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "call_id": "alpha-read",
+                        "name": "Read",
+                        "arguments": "{}",
+                    },
+                }
+            )
+            + "\n"
+        )
+        root_spec = {
+            **spec,
+            "path": str(root_source),
+            "project": str(self.project),
+            "replica_id": selected.replica_id,
+            "work_ref": "file:content/alpha/work.json",
+            "launch_id": "alpha-launch",
+            "provider_session_id": "alpha-run",
+        }
+        bound = inspect_work(selected, "file:content/alpha/work.json", sources=[root_spec])
+        self.assertEqual(
+            bound["events"][0]["source"]["work_ref"], "file:content/alpha/work.json"
+        )
+        self.assertEqual(
+            bound["coverage"]["native_sources"][0]["root_cwd_association"]["native_runs"],
+            ["alpha-run"],
+        )
+        for field in ("project", "replica_id", "work_ref", "provider_session_id"):
+            unbound = {k: v for k, v in root_spec.items() if k != field}
+            with (
+                self.subTest(missing=field),
+                self.assertRaisesRegex(ValueError, "another project"),
+            ):
+                inspect_work(selected, "file:content/alpha/work.json", sources=[unbound])
+        mismatched = {**root_spec, "provider_session_id": "other-run"}
+        with self.assertRaisesRegex(ValueError, "another project"):
+            inspect_work(selected, "file:content/alpha/work.json", sources=[mismatched])
+        self.assertTrue(snapshot["coverage"]["native_sources"][0]["project_scope_observed"])
+        with self.assertRaisesRegex(ValueError, "another project"):
+            inspect_work(self.project, self.ref, sources=[spec])
+        from astra_session.assessment_sources import assert_pins
+
+        declaration = selected.declaration_path
+        manifest = json.loads(declaration.read_text())
+        manifest["display_name"] = "Changed Alpha"
+        declaration.write_text(json.dumps(manifest))
+        # The selected declaration identity remains valid, but changing ownership
+        # declaration bytes must invalidate a previously captured source pin.
+        with self.assertRaisesRegex(ValueError, "ownership changed"):
+            assert_pins(selected, snapshot["source_versions"])
 
     def test_review_tampering_is_refused(self) -> None:
         receipt = self.check(True)

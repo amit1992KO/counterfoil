@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -100,6 +100,24 @@ class EntryTests(unittest.TestCase):
         ):
             self.assertEqual(self.cli("claude")[0], 1)
         launch.assert_not_called()
+
+    def test_provider_entry_preserves_json_and_streaming_stdout(self) -> None:
+        for native_output in ('{"result":"ok"}\n', "data: first\n\ndata: second\n\n"):
+            with self.subTest(output=native_output):
+                stderr = io.StringIO()
+
+                def provider(*args: object, output: str = native_output) -> int:
+                    print(output, end="")
+                    return 0
+
+                with (
+                    redirect_stderr(stderr),
+                    patch("astra_session.launch.launch", side_effect=provider),
+                ):
+                    code, output = self.cli("codex", "--", "--json")
+                self.assertEqual(code, 0)
+                self.assertEqual(output, native_output)
+                self.assertIn("Astra project:", stderr.getvalue())
 
     def test_internal_project_entry_uses_selected_method_and_declaration(self) -> None:
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)

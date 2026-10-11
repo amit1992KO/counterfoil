@@ -671,6 +671,38 @@ class TerminalPrepareRequest:
 
 
 @dataclass(frozen=True)
+class TerminalOpenRequest:
+    invocation_id: str
+    expected_revision: int
+    retry_key: str
+    provider: str
+    provider_version: str
+    _canonical: str
+
+    @classmethod
+    def from_dict(
+        cls, auth: RuntimeAuthContext, value: Mapping[str, object]
+    ) -> TerminalOpenRequest:
+        data, canonical = _pinned_data(
+            auth,
+            value,
+            schema="astra-terminal-open-request-v1",
+            fields=_TERMINAL_PREPARE_FIELDS | {"provider", "provider_version"},
+        )
+        return cls(
+            _identifier(data["invocation_id"], "invocation_id"),
+            _nonnegative(data["expected_revision"], "expected_revision"),
+            _identifier(data["retry_key"], "retry_key"),
+            _identifier(data["provider"], "provider"),
+            _reference(data["provider_version"], "provider_version", 160),
+            canonical,
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return json.loads(self._canonical)
+
+
+@dataclass(frozen=True)
 class ProjectionLookupRequest:
     invocation_id: str
     projection_id: str
@@ -786,6 +818,8 @@ class RuntimeMutationServices(Protocol):
     def invocation_focus(self, request: InvocationFocusRequest) -> Mapping[str, object]: ...
 
     def terminal_prepare(self, request: TerminalPrepareRequest) -> Mapping[str, object]: ...
+
+    def terminal_open(self, request: TerminalOpenRequest) -> Mapping[str, object]: ...
 
 
 class RuntimeFacade:
@@ -1078,6 +1112,16 @@ class RuntimeFacade:
             "terminal-status",
             self.reads.terminal_status(IdentifierRequest(invocation_id)),
             mutation=False,
+        )
+
+    def terminal_open(self, request: TerminalOpenRequest) -> FacadeResponse:
+        if not isinstance(request, TerminalOpenRequest):
+            raise _invalid("A strict terminal open request is required")
+        return self._response(
+            "terminal-open",
+            self._mutation_service().terminal_open(request),
+            mutation=True,
+            status_code=201,
         )
 
 
@@ -1418,10 +1462,33 @@ class ExistingRuntimeReads:
             raise FacadeError("message-not-found", 404, "Runtime message was not found")
         return self._message(row)
 
-    def _projection(self, request: ProjectionLookupRequest) -> tuple[Any, list[Any]]:
+    def _projection_context(
+        self, request: ProjectionLookupRequest, row: Any, *, reasons_only: bool
+    ) -> dict[str, object]:
+        return {
+            "operation": "projection-why" if reasons_only else "projection-retrieve",
+            "project_id": self.auth.project_id,
+            "replica_id": self.auth.replica_id,
+            "target_runtime_id": row["runtime_id"],
+            "subject_id": request.projection_id,
+            "query_digest": request.expected_digest,
+            "page_size": request.limit,
+            "source_revision": _canonical_digest(
+                {"digest": row["digest"], "input_count": row["input_count"]}
+            ),
+        }
+
+    def _projection(
+        self, request: ProjectionLookupRequest, *, reasons_only: bool = False
+    ) -> tuple[Any, list[Any]]:
+        """Read small receipt metadata and at most one indexed page plus lookahead."""
         with self.store.transaction() as database:
             row = database.execute(
-                "SELECT * FROM runtime_projections WHERE projection_id=? AND invocation_id=?",
+                "SELECT runtime_id, digest, "
+                "json_remove(receipt_json, '$.inputs', '$.record_pins') AS receipt_json, "
+                "(SELECT COUNT(*) FROM runtime_projection_inputs i "
+                "WHERE i.projection_id=p.projection_id) AS input_count "
+                "FROM runtime_projections p WHERE projection_id=? AND invocation_id=?",
                 (request.projection_id, request.invocation_id),
             ).fetchone()
             if row is None:
@@ -1430,34 +1497,27 @@ class ExistingRuntimeReads:
                 )
             if row["digest"] != request.expected_digest:
                 raise FacadeError("stale-projection", 409, "Projection digest changed")
+            expected = self._projection_context(request, row, reasons_only=reasons_only)
+            after = (
+                0
+                if request.cursor is None
+                else _cursor_payload(request.cursor, expected)["after"]
+            )
             inputs = database.execute(
                 "SELECT * FROM runtime_projection_inputs WHERE projection_id=? "
-                "ORDER BY ordinal",
-                (request.projection_id,),
+                "AND ordinal>=? ORDER BY ordinal LIMIT ?",
+                (request.projection_id, after, request.limit + 1),
             ).fetchall()
         return row, inputs
 
     def _projection_page(
         self, request: ProjectionLookupRequest, *, reasons_only: bool
     ) -> Mapping[str, object]:
-        row, rows = self._projection(request)
-        source_revision = _canonical_digest({"digest": row["digest"], "input_count": len(rows)})
-        expected = {
-            "operation": "projection-why" if reasons_only else "projection-retrieve",
-            "project_id": self.auth.project_id,
-            "replica_id": self.auth.replica_id,
-            "target_runtime_id": row["runtime_id"],
-            "subject_id": request.projection_id,
-            "query_digest": request.expected_digest,
-            "page_size": request.limit,
-            "source_revision": source_revision,
-        }
-        after = 0
-        if request.cursor is not None:
-            after = _cursor_payload(request.cursor, expected)["after"]
-        selected = [item for item in rows if item["ordinal"] >= after]
-        visible = selected[: request.limit]
-        has_more = len(selected) > request.limit
+        row, rows = self._projection(request, reasons_only=reasons_only)
+        expected = self._projection_context(request, row, reasons_only=reasons_only)
+        source_revision = expected["source_revision"]
+        visible = rows[: request.limit]
+        has_more = len(rows) > request.limit
         items = []
         for item in visible:
             value = {
@@ -1512,23 +1572,19 @@ class ExistingRuntimeReads:
         return self._projection_page(request, reasons_only=True)
 
     def projection_use_gate(self, request: UseGateRequest) -> Mapping[str, object]:
-        with self.store.transaction() as database:
-            rows = database.execute(
-                "SELECT selected, reason_code FROM runtime_projection_inputs "
-                "WHERE projection_id=? AND use_name=? ORDER BY ordinal",
-                (request.projection_id, request.use_name),
-            ).fetchall()
-        ready = bool(rows) and all(bool(row["selected"]) for row in rows)
+        from .runtime_retrieval import UseGate
+
+        view = self.store.saved_invocation_view(request.invocation_id)
+        decision = UseGate(view).check(
+            request.invocation_id, request.use_name, request.projection_id
+        )
         return {
             "schema": "astra-runtime-use-gate-v1",
             "project_id": self.auth.project_id,
             "replica_id": self.auth.replica_id,
-            "invocation_id": request.invocation_id,
-            "projection_id": request.projection_id,
-            "use_name": request.use_name,
-            "ready": ready,
-            "status": "allowed" if ready else "blocked",
-            "reasons": [row["reason_code"] for row in rows],
+            **decision.as_dict(),
+            "ready": decision.status == "allowed",
+            "reasons": [] if decision.status == "allowed" else [decision.status],
         }
 
     def _invocation(self, request: IdentifierRequest) -> dict[str, object]:
@@ -1719,10 +1775,11 @@ class ExplicitRuntimeMutations:
 
     def _task8(self, name: str, request: object) -> Mapping[str, object]:
         if self.invocation_port is None:
-            raise FacadeError(
-                "runtime-unavailable",
-                409,
-                "Invocation and terminal mutation services are unavailable",
+            from .runtime_mutations import ProductionRuntimeMutations
+
+            registry, _, messages, _, _ = self._core()
+            self.invocation_port = ProductionRuntimeMutations(
+                self.auth, self.store, self.reads, registry, messages
             )
         method = getattr(self.invocation_port, name)
         return method(request)
@@ -1744,6 +1801,9 @@ class ExplicitRuntimeMutations:
 
     def terminal_prepare(self, request: TerminalPrepareRequest) -> Mapping[str, object]:
         return self._task8("terminal_prepare", request)
+
+    def terminal_open(self, request: TerminalOpenRequest) -> Mapping[str, object]:
+        return self._task8("terminal_open", request)
 
 
 def open_project_runtime_facade(
@@ -1849,6 +1909,7 @@ __all__ = [
     "StrictJson",
     "StructuralChangeRequest",
     "TerminalPrepareRequest",
+    "TerminalOpenRequest",
     "UseGateRequest",
     "map_facade_error",
     "open_project_runtime_facade",

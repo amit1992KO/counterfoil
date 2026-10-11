@@ -217,6 +217,22 @@ project-overview compatibility read with `scope:"project"`, `legacy-capped`, and
 `coverage.total_known:false`; it may retain observer bookkeeping writes, while the
 new scoped GET does not call it or write session state.
 
+Managed and legacy launches use frozen `LaunchCorrelation`: all ten inherited Astra
+legacy/runtime correlation environment names are cleared before the five exact current
+legacy launch fields are set; absent optional IDs stay absent. The terminal launcher
+clears the same inherited set before supplying six explicit runtime bindings. Synchronous process-creation `OSError` publishes a
+digest-bound `spawn-failed` no-process event and matching saved-launch failure. Recovery
+reconciles only that exact proof; uncertain interruptions remain non-respawning and an
+initially missing process fingerprint remains unknown. Work start compares owner bytes with
+both HEAD and the exact integration/base OID before provisioning.
+
+A synced private `.generation-pending` marker records one journal-index increment before
+authoritative event publication. Ordinary append/exact retry validate the complete selected
+chain and CAS while avoiding unrelated histories. Marker recovery avoids double increments;
+missing/malformed disposable metadata reconstructs all authoritative retained chains.
+Selected-chain length and damaged-index reconstruction remain unbounded by unrelated-history
+optimizations.
+
 ## Evergreen runtime CLI and inspector wire contract
 
 Runtime diagnostics are optional and require an already migrated `astra-runtime-v2` project.
@@ -229,7 +245,7 @@ focus or starts a provider. Mutation services are composed only for an explicit 
 The project CLI adds `entity resolve|children|register|reparent|tombstone|restore`,
 `runtime status|activate|release|drain`, `message page|status|enqueue|edit-request|import`,
 `projection build|retrieve|why|use-gate`, `invocation prepare|focus|status`, and
-`terminal prepare|status`. `astra runtime migrate [--apply --expected-digest DIGEST]` retains its
+`terminal prepare|open|status`. `astra runtime migrate [--apply --expected-digest DIGEST]` retains its
 legacy migration implementation. Registration is a read-only preview unless `--apply` and the
 preview's lowercase SHA-256 `--expected-digest` are supplied together. `astra context` also
 accepts the exact tuple `--invocation ID --projection ID --expected-digest DIGEST`, plus
@@ -298,6 +314,52 @@ mutation port is `RuntimeMutationServices.invocation_focus(InvocationFocusReques
 creates the new runtime-bound invocation and terminal handoff preparation; no Task 9 route runs a provider.
 Provider executable, argv, cwd, environment, native session, prompt, permissions,
 approval, authentication, history, tool, subagent, compaction and checkpoint controls are absent.
+
+Normal production mutation factories lazily compose `runtime_mutations.py` over the
+existing message/projection/invocation services. Ordinary message sources and named-use
+checks recover exact saved invocation/principal authority; absent or mismatched saved
+identity refuses. Use gates delegate to `UseGate`, including latest projection, named
+requirement membership/revision, applicability and exact supplements. New projections
+bootstrap only the registered project root with its existing fixed non-agent scopes and
+owner refs. Focus preserves grants and uses the authoritative successor ledger; no DTO
+can add scopes, owner grants or provider execution.
+
+`astra-terminal-prepare-request-v1` retains exactly
+`{schema,project_id,replica_id,invocation_id,expected_revision,retry_key}`.
+Its production result is `astra-terminal-handoff-preview-v1`, `status: manual-preview`,
+with durable invocation `prepared`, `terminal_opened: false`, `provider_started: false`,
+`delivery: unknown`, `capabilities: not-supplied` and
+`reason_code: capability-selection-required`. It checks exact private projection file
+identity/bytes and fresh saved authority; it supplies no command choice or terminal effect.
+The additive CLI-only `astra terminal open --file REQUEST --project PATH [--json]`
+uses `astra-terminal-open-request-v1` with exactly the prepare fields plus
+`provider,provider_version`. Existing exact version-pinned capability manifests and
+`RuntimeTerminalService` verify the supported native surface with its bounded version
+probe, projection/file freshness and terminal reservation/retry/uncertain boundaries.
+`MacOSTerminalLauncher` accepts only project cwd and the six existing ASTRA variables.
+`astra-terminal-open-receipt-v1` reports `status/delivery: launcher-accepted`,
+`terminal_opened: unobserved`, `provider_started: false`; the core handoff retains false
+terminal-visibility/provider-event/projection-read/model-compliance observations.
+No browser terminal-open route or caller-supplied argv/env/grant fields are added.
+The operator starts the provider manually; neither version selection nor launcher
+acceptance is proof of authentication or native execution.
+
+`runtime_tui_adapter.py` composes only the explicit
+`astra tui --project PATH --invocation ID` route over a saved invocation and exact main
+`ProjectRef`/replica/private-root identity. It works for adopted Git and non-Git roots
+and refuses reads that would adopt, migrate, bootstrap authority or choose a latest
+invocation. Ordinary TUI entry retains Workspace. Entity/message pages keep bounded
+opaque cursors; projection metadata shows the first bounded page and an explicit remaining
+omission, and historical pins require a fresh named-use gate. Native history/execution
+remain unobserved. Explicit focus creates a saved successor, preserving visible thread,
+existing scopes/owner refs and prior attribution.
+
+Projection metadata pages use indexed ordinal pagination with `limit + 1` rows and never
+select prompt bytes. SQLite count work and old denormalized JSON parsing remain source-size
+dependent; no Python-row improvement implies constant total SQL work. Handler effects and
+completion recheck the scheduler's trusted clock in their transaction. Exact provider
+outcomes and terminal mailbox completion publish together; historical separately staged
+outcomes recover their saved identity/result without replaying the handler.
 
 New runtime route errors are bounded `{error,code}` objects. Status/code pairs are: 400
 `invalid-request|invalid-cursor|identity-mismatch|cross-replica-envelope-required`; 404
@@ -369,10 +431,15 @@ Work references are `record:ID`, `file:relative/record.json`,
 `file:relative/container.json#STEP-ID`, and `legacy:ID`. Listings return
 `{work_ref,title,owner,lane}` and stop at 500 items. An unadopted canonical checkout
 has a deterministic `readonly:` identity and supports inspection and
-`persist=False`; persistence requires explicit adoption. Reads create no paths.
+`persist=False`; persistence requires explicit adoption. Reads create no paths. Assessment services and context inventory accept the existing
+exact `ProjectRef` alongside Path-compatible callers. TUI/guide/check/review/source reads
+retain selected internal identity and nondefault private state. Internal handoff retains
+its explicit project-scoped-service refusal; it never falls back to main.
 
 Native source specs are `{provider:"claude"|"codex",path:absolute_JSONL_path,
-work_ref?:explicit_reference,run_id?:selected_run,coverage?:declared_status}`.
+work_ref?:explicit_reference,run_id?:selected_run,coverage?:declared_status,
+project_id?:explicit_project,project?:canonical_repository_path,replica_id?:explicit_replica,
+excluded_cwds?:[absolute_canonical_foreign_scope,...]}`.
 Launch-linked specs additionally carry `launch_id` (Astra identity) and
 `provider_session_id` (native identity). In those specs the historical saved-source
 `run_id` is retained as an Astra launch alias, and is never used to select a native
@@ -381,6 +448,21 @@ run. Event sources expose native `run_id`/`provider_session_id`; `launch_id` and
 Missing or different native identities remain unassigned and cannot reconcile a
 capability. Coverage distinguishes `declared_work_ref` from the actually observed
 `work_ref` and lists `associated_native_runs`.
+Native cwd admission includes ordinary selected-owned descendants but refuses intervening
+`.git`/`.astra/project.json` owners and excluded internal content scopes. Codex turn-context
+cwd is checked alongside session metadata and Claude cwd. Selected internal root-cwd logs
+require exact supplied project/replica/Work/native-selector binding recovered from the
+immutable saved source/launch association; this is supplied association, not independent
+native ownership attestation. Later Work selection cannot relabel an earlier source.
+
+Default mixed-owner capture refuses. Up to 32 explicit canonical foreign `excluded_cwds`
+boundaries can select a slice; excluding selected-owned evidence refuses. Excluded line/cwd/
+native-run coverage remains visible, call correlation resets across slices, and the entire
+raw-log hash/length stays pinned. `native.source-exclusions` blocks unqualified acceptance;
+a qualified review retains that coverage limit. Additive `native_scope` source-pin rows carry
+canonical cwd, selected admission and `ownership_sha256`; freshness rechecks directory
+identity, owner marker presence/absence and exact root/internal declaration bytes.
+
 `sources=[]` disables discovery. `None` discovers native project logs, whose work
 association remains unknown until explicitly provided. Provider/path/run scopes
 isolate call correlation. Native capture remains partial even at EOF or a terminal
@@ -395,7 +477,11 @@ The snapshot (`astra-work-snapshot-v1`) contains project identity/method metadat
 `trace_assertions`, `declared_hash_mismatches`, `source_specs`, `limits` and
 `method_projection`. Related records include inbound work associations and
 outbound/transitive dependency closure. File work dependencies retain their
-mandatory evidence closure. Graph edges come from actual declared links, evidence
+mandatory evidence closure. Ordinary `.json` Work uses the existing shared Work-entry
+schema and selected step fragments traverse only their dependencies, while pinning container
+bytes. Mandatory transitive hash contradictions/missing files remain blocking; arbitrary
+JSON does not become Work from an evidence key. Historical minimal `.astra.json` dependency
+envelopes remain compatible; exact shared file pins do not erase distinct selected fragments. Graph edges come from actual declared links, evidence
 references and dependency fields; timestamps do not create edges.
 Explicit `file:` dependencies and `{path: ...}` declarations use the same path
 admission checks at the project root as in nested directories. Bare text-file paths

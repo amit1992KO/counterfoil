@@ -362,6 +362,73 @@ class SelfIdentityTests(FinderCase):
         self.assertEqual(identity.match_confidence, "authoritative")
         self.assertEqual(identity.log_path, path)
 
+    def test_environment_id_is_validated_beyond_discovery_cap(self) -> None:
+        other = self.root / "elsewhere"
+        other.mkdir()
+        path = self.claude_log("old-foreign", other, folder=other, mtime=1)
+        for index in range(native_sessions.MAX_FILES):
+            self.claude_log(f"new-{index}", self.project)
+        self.assertEqual(self.find().omissions.capped, 1)
+        with self.assertRaisesRegex(AmbiguousIdentity, "unresolved") as refusal:
+            resolve_self_identity(
+                self.project,
+                state_dir=self.state,
+                environ={"CLAUDE_CODE_SESSION_ID": "old-foreign"},
+            )
+        self.assertEqual(refusal.exception.candidates[0].path, path)
+
+    def test_environment_owned_id_beyond_discovery_cap_keeps_its_exact_log(self) -> None:
+        path = self.claude_log("old-owned", self.project, mtime=1)
+        for index in range(native_sessions.MAX_FILES):
+            self.claude_log(f"recent-{index}", self.project)
+        identity = resolve_self_identity(
+            self.project,
+            state_dir=self.state,
+            environ={"CLAUDE_CODE_SESSION_ID": "old-owned"},
+        )
+        self.assertEqual(identity.log_path, path)
+        self.assertEqual(identity.match_confidence, "authoritative")
+
+    def test_exact_environment_id_refuses_unsafe_duplicate_and_path_patterns(self) -> None:
+        path = self.claude_log("duplicate", self.project)
+        self.claude_log("duplicate", self.project, folder=self.root / "other")
+        with self.assertRaisesRegex(AmbiguousIdentity, "ambiguous"):
+            resolve_self_identity(
+                self.project,
+                state_dir=self.state,
+                environ={"CLAUDE_CODE_SESSION_ID": "duplicate"},
+            )
+        path.unlink()
+        path.symlink_to(self.root / "not-yet-written")
+        with self.assertRaisesRegex(AmbiguousIdentity, "unsafe"):
+            resolve_self_identity(
+                self.project,
+                state_dir=self.state,
+                environ={"CLAUDE_CODE_SESSION_ID": "duplicate"},
+            )
+        for session_id in ("../other", "*", "with/slash"):
+            with (
+                self.subTest(session_id=session_id),
+                self.assertRaisesRegex(ValueError, "safe bounded"),
+            ):
+                resolve_self_identity(
+                    self.project,
+                    state_dir=self.state,
+                    environ={"CLAUDE_CODE_SESSION_ID": session_id},
+                )
+
+    def test_declared_descendant_session_with_an_intervening_owner_is_refused(self) -> None:
+        nested = self.project / "nested"
+        nested.mkdir()
+        (nested / ".git").mkdir()
+        self.claude_log("nested-owner", nested)
+        with self.assertRaisesRegex(AmbiguousIdentity, "unresolved"):
+            resolve_self_identity(
+                self.project,
+                state_dir=self.state,
+                environ={"CLAUDE_CODE_SESSION_ID": "nested-owner"},
+            )
+
     def test_environment_id_without_a_log_still_binds_by_id(self) -> None:
         identity = resolve_self_identity(
             self.project, state_dir=self.state, environ={"CLAUDE_CODE_SESSION_ID": "fresh"}

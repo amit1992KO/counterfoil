@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from .project import (
@@ -63,7 +64,8 @@ def enter(
     print(
         f"Astra project: {project}\nMethod: {manifest['method_version']} / "
         f"revision {session['method_revision']}\n"
-        f"Project ID: {manifest['project_id']}\nOwners: {project / '.astra/project.json'}"
+        f"Project ID: {manifest['project_id']}\nOwners: {project / '.astra/project.json'}",
+        file=sys.stderr,
     )
     if provider:
         args = extra or []
@@ -509,7 +511,7 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
             )
             or (args.command == "projection" and args.projection_action == "build")
             or (args.command == "invocation" and args.invocation_action in {"prepare", "focus"})
-            or (args.command == "terminal" and args.terminal_action == "prepare")
+            or (args.command == "terminal" and args.terminal_action in {"prepare", "open"})
         )
         facade = open_project_runtime_facade(
             selected,

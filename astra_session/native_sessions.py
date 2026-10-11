@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .observer import _encoded, _safe_path, _safe_text
+from .owner_config import same_scope_directory
+from .project_scope import declared_internal_content_scopes
 from .repo_fingerprint import RepositoryFingerprint, fingerprint_key, repository_fingerprint
 
 Provider = Literal["claude", "codex"]
@@ -207,7 +209,12 @@ def _claude_title(path: Path, size: int) -> tuple[str | None, Literal["custom", 
 
 
 def _candidates(
-    source: SessionSource, project: Path, since: datetime | None, counts: Counter[str]
+    source: SessionSource,
+    project: Path,
+    since: datetime | None,
+    counts: Counter[str],
+    *,
+    exact_session_id: str | None = None,
 ) -> list[tuple[Path, os.stat_result]]:
     found: dict[Path, tuple[Path, os.stat_result]] = {}
     roots: dict[Path, None] = {}
@@ -222,7 +229,8 @@ def _candidates(
         if not _safe_path(root):
             counts["unsafe"] += 1
             continue
-        for path in root.glob(source.file_glob):
+        pattern = f"*/{exact_session_id}.jsonl" if exact_session_id else source.file_glob
+        for path in root.glob(pattern):
             try:
                 info = path.lstat()
             except OSError:
@@ -235,6 +243,8 @@ def _candidates(
                 continue
             found.setdefault(path, (path, info))
     ordered = sorted(found.values(), key=lambda item: item[1].st_mtime, reverse=True)
+    if exact_session_id is not None:
+        return ordered[:2]  # Two matches suffice to refuse an ambiguous exact ID.
     counts["capped"] += max(0, len(ordered) - MAX_FILES)
     return ordered[:MAX_FILES]
 
@@ -258,13 +268,34 @@ def _identity(
     return path.stem, cwd, branch  # a Claude log is named by its own session ID
 
 
-def find_sessions(
+def _same_project_cwd(project: Path, recorded: Path, internal_scopes: tuple[str, ...]) -> bool:
+    """A descendant is exact only when no separate owner intervenes."""
+    if recorded == project:
+        return True
+    if project not in recorded.parents:
+        return False
+    relative = str(recorded.relative_to(project))
+    if any(same_scope_directory(project, relative, scope) for scope in internal_scopes):
+        return False
+    for directory in (recorded, *recorded.parents):
+        if directory == project:
+            return True
+        if any(
+            (directory / marker).exists() or (directory / marker).is_symlink()
+            for marker in (".git", ".astra/project.json")
+        ):
+            return False
+    return False
+
+
+def _find_sessions(
     project: Path,
     *,
     providers: Iterable[str] | None = None,
     since: datetime | None = None,
     include_unresolved: bool = False,
     state_dir: Path,
+    _exact_session_id: str | None = None,
 ) -> FindResult:
     """Every native session tied to this project, newest first, with its confidence."""
     project = Path(project).expanduser().resolve()
@@ -287,12 +318,19 @@ def find_sessions(
         return cache[path]
 
     own = workspace_of(project)
+    internal_scopes = (
+        declared_internal_content_scopes(project)
+        if (project / ".astra/projects").exists()
+        else ()
+    )
     encoded = _encoded(project)
     found: list[tuple[float, NativeSession]] = []
     for source in SOURCES:
         if source.provider not in wanted:
             continue
-        for path, info in _candidates(source, project, since, counts):
+        for path, info in _candidates(
+            source, project, since, counts, exact_session_id=_exact_session_id
+        ):
             if not _safe_path(path):
                 counts["unsafe"] += 1
                 continue
@@ -313,7 +351,7 @@ def find_sessions(
                     resolved = recorded.resolve()
                     workspace = workspace_of(resolved)
                     evidence = "log-cwd"
-                    if resolved == project or project in resolved.parents:
+                    if _same_project_cwd(project, resolved, internal_scopes):
                         confidence, match = "authoritative", "exact"
                     elif own and workspace and workspace.common_dir == own.common_dir:
                         confidence, match = "corroborated", "worktree"
@@ -372,6 +410,24 @@ def find_sessions(
     )
 
 
+def find_sessions(
+    project: Path,
+    *,
+    providers: Iterable[str] | None = None,
+    since: datetime | None = None,
+    include_unresolved: bool = False,
+    state_dir: Path,
+) -> FindResult:
+    """Bounded native discovery; exact declared identity uses its own lookup."""
+    return _find_sessions(
+        project,
+        providers=providers,
+        since=since,
+        include_unresolved=include_unresolved,
+        state_dir=state_dir,
+    )
+
+
 def _refusal_reason(recent: tuple[NativeSession, ...], minutes: int) -> str:
     if len(recent) != 1:
         return (
@@ -416,10 +472,22 @@ def resolve_self_identity(
                 f"--provider {provider} contradicts CLAUDE_CODE_SESSION_ID, "
                 "which names a claude session"
             )
-        result = find_sessions(
-            project, providers=("claude",), include_unresolved=True, state_dir=state_dir
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,200}", declared) is None:
+            raise ValueError("CLAUDE_CODE_SESSION_ID is not a safe bounded session ID")
+        result = _find_sessions(
+            project,
+            providers=("claude",),
+            include_unresolved=True,
+            state_dir=state_dir,
+            _exact_session_id=declared,
         )
-        match = next((s for s in result.sessions if s.session_id == declared), None)
+        if result.omissions.unsafe or result.omissions.unreadable or len(result.sessions) > 1:
+            raise AmbiguousIdentity(
+                "CLAUDE_CODE_SESSION_ID exact log lookup is unsafe, unreadable or ambiguous; "
+                "name it with --provider-session-id",
+                result.sessions,
+            )
+        match = result.sessions[0] if result.sessions else None
         if match is not None and match.confidence != "authoritative":
             raise AmbiguousIdentity(
                 f"CLAUDE_CODE_SESSION_ID names a session whose log is {match.confidence} "

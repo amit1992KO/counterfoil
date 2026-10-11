@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,59 @@ _SESSION_LOCKS: dict[str, threading.RLock] = {}
 _SESSION_LOCK_DEPTH = threading.local()
 _SESSION_GENERATION = ".sessions-generation"
 _DEFAULT_RUNTIME_INPUT_BYTE_BUDGET = 256_000
+
+ASTRA_CORRELATION_ENVIRONMENT_NAMES = frozenset(
+    {
+        "ASTRA_SESSION_ID",
+        "ASTRA_LAUNCH_ID",
+        "ASTRA_PROJECT_ID",
+        "ASTRA_WORK_REF",
+        "ASTRA_METHOD_REVISION",
+        "ASTRA_REPLICA_ID",
+        "ASTRA_RUNTIME_ID",
+        "ASTRA_INVOCATION_ID",
+        "ASTRA_PROJECTION_PATH",
+        "ASTRA_PROJECTION_DIGEST",
+    }
+)
+
+
+@dataclass(frozen=True)
+class LaunchCorrelation:
+    """Explicit identity of this launch, never inferred from the parent process."""
+
+    session_id: str
+    launch_id: str
+    project_id: str | None
+    work_ref: str | None
+    method_revision: int
+
+    def environment(self, parent: dict[str, str]) -> dict[str, str]:
+        values = {
+            "ASTRA_SESSION_ID": self.session_id,
+            "ASTRA_LAUNCH_ID": self.launch_id,
+            "ASTRA_PROJECT_ID": self.project_id,
+            "ASTRA_WORK_REF": self.work_ref,
+            "ASTRA_METHOD_REVISION": str(self.method_revision),
+        }
+        if (
+            not self.session_id
+            or not self.launch_id
+            or type(self.method_revision) is not int
+            or self.method_revision < 1
+            or any(
+                value is not None and (type(value) is not str or not value)
+                for value in values.values()
+            )
+        ):
+            raise ValueError("Invalid explicit launch correlation")
+        environment = {
+            key: value
+            for key, value in parent.items()
+            if key not in ASTRA_CORRELATION_ENVIRONMENT_NAMES
+        }
+        environment.update({key: value for key, value in values.items() if value is not None})
+        return environment
 
 
 def codex_session_id(path: Path, project: Path) -> str | None:
@@ -314,7 +368,12 @@ class Store:
             from .work_session_store import WorkSessionStore
 
             # Journal read precedes the saved-session root lock in the global order.
-            lifecycle = WorkSessionStore(self.root).read(work_session_id)
+            try:
+                lifecycle = WorkSessionStore(self.root).read(work_session_id)
+            except FileNotFoundError as exc:
+                raise ValueError(
+                    "Managed saved-session binding requires an existing work session"
+                ) from exc
             if (
                 lifecycle.identity.project_id != bound_context["project_id"]
                 or lifecycle.identity.project_path != str(project)

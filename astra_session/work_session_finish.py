@@ -211,19 +211,51 @@ def _worker_findings(binding: _Binding) -> list[str]:
         if row.kind == "launch-association"
     }
     reserved = _event(view, "launch-reserved")
+    requested = _event(view, "spawn-requested")
+    failed = _event(view, "spawn-failed")
+    failed_launch_id = (
+        reserved.payload.get("launch_id")
+        if reserved is not None
+        and requested is not None
+        and failed is not None
+        and failed.request_digest == requested.request_digest == reserved.request_digest
+        and failed.payload.get("launch_id")
+        == requested.payload.get("launch_id")
+        == reserved.payload.get("launch_id")
+        and failed.payload.get("command_digest") == requested.payload.get("command_digest")
+        and failed.payload.get("saved_session_id") == binding.start.saved_session_id
+        and failed.payload.get("no_process") is True
+        else None
+    )
     managed_launch_id = (
         reserved.payload.get("launch_id")
         if reserved is not None and _event(view, "provider-spawned") is not None
         else None
     )
     findings = []
+    reconciled_failed_launch = False
     for worker in saved.get("launches", []):
         association = associations.get(worker.get("id"))
-        if worker.get("id") != managed_launch_id and (
-            association is None
-            or association.payload.get("saved_session_id") != binding.start.saved_session_id
-            or association.payload.get("work_ref") != binding.start.work_ref
-            or association.payload.get("provider") != worker.get("provider")
+        proven_failed = (
+            failed_launch_id is not None
+            and worker.get("id") == failed_launch_id
+            and worker.get("status") == "launch-failed"
+            and worker.get("no_process") is True
+            and worker.get("pid") is None
+            and worker.get("launcher") == "astra"
+            and worker.get("project_id") == binding.start.project_id
+            and worker.get("work_ref") == binding.start.work_ref
+        )
+        reconciled_failed_launch = reconciled_failed_launch or proven_failed
+        if (
+            worker.get("id") != managed_launch_id
+            and not proven_failed
+            and (
+                association is None
+                or association.payload.get("saved_session_id") != binding.start.saved_session_id
+                or association.payload.get("work_ref") != binding.start.work_ref
+                or association.payload.get("provider") != worker.get("provider")
+            )
         ):
             findings.append("worker-unassociated")
         if worker.get("launcher") == "external":
@@ -245,7 +277,11 @@ def _worker_findings(binding: _Binding) -> list[str]:
         if state != "not-running":
             findings.append("worker-" + state)
     phases = {row.kind for row in view.events}
-    if "launch-reserved" in phases and "provider-spawned" not in phases:
+    if (
+        "launch-reserved" in phases
+        and "provider-spawned" not in phases
+        and not reconciled_failed_launch
+    ):
         findings.append("launch-reservation-unreconciled")
     if "provider-spawned" in phases:
         launch_id = None if reserved is None else reserved.payload.get("launch_id")
