@@ -26,6 +26,32 @@ def current_project() -> Path:
     return project
 
 
+def bound_session(store: Store, project: Path) -> dict | None:
+    """Honor ASTRA_SESSION_ID, the explicit launch binding select_session already honors.
+
+    Without it, provider entry reuses the project's standing session, and every
+    headless launch inherits that session's selected Work.
+    """
+    session_id = os.environ.get("ASTRA_SESSION_ID")
+    if not session_id:
+        return None
+    try:
+        session = store.for_launch(session_id)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"ASTRA_SESSION_ID {session_id} is not saved in {store.root}; run astra sessions"
+        ) from exc
+    if (
+        session.get("project") != str(project.resolve())
+        or session.get("method_source") != "project"
+    ):
+        raise ValueError(
+            f"ASTRA_SESSION_ID {session_id} is not bound to {project}; "
+            "unset it or launch from its project"
+        )
+    return session
+
+
 def enter(
     store: Store, project: Path, provider: str | None = None, extra: list[str] | None = None
 ) -> int:
@@ -33,7 +59,7 @@ def enter(
     from .launch import launch
 
     manifest = initialize(project)
-    session = store.project_session(project)
+    session = bound_session(store, project) or store.project_session(project)
     print(
         f"Astra project: {project}\nMethod: {manifest['method_version']} / "
         f"revision {session['method_revision']}\n"

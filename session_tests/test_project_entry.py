@@ -68,6 +68,39 @@ class EntryTests(unittest.TestCase):
             self.assertEqual(self.store.for_launch(sid)["project"], str(self.project))
         self.assertTrue((self.project / "GEMINI.md").exists())
 
+    def test_provider_shortcut_launches_into_the_bound_session(self) -> None:
+        initialize(self.project)
+        code, output = self.cli("new", "--purpose", "Court seat")
+        self.assertEqual(code, 0)
+        bound = json.loads(output)["id"]
+        standing = self.store.project_session(self.project)["id"]
+        self.assertNotEqual(bound, standing)
+        with (
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": bound}),
+            patch("astra_session.launch.launch", return_value=0) as launch,
+        ):
+            self.assertEqual(self.cli("claude")[0], 0)
+        self.assertEqual(launch.call_args.args[1], bound)
+
+    def test_provider_shortcut_refuses_an_unknown_bound_session(self) -> None:
+        with (
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": "20990101-0000000000"}),
+            patch("astra_session.launch.launch", return_value=0) as launch,
+        ):
+            self.assertEqual(self.cli("claude")[0], 1)
+        launch.assert_not_called()
+
+    def test_provider_shortcut_refuses_a_session_bound_to_another_project(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        foreign = self.store.project_session(initialize(other) and other)["id"]
+        with (
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign}),
+            patch("astra_session.launch.launch", return_value=0) as launch,
+        ):
+            self.assertEqual(self.cli("claude")[0], 1)
+        launch.assert_not_called()
+
     def test_internal_project_entry_uses_selected_method_and_declaration(self) -> None:
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         initialize(self.project)
