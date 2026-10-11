@@ -98,6 +98,35 @@ def evaluate(snapshot: dict) -> dict:
                 "omitted content boundary."
             ),
         )
+    excluded_sources = [
+        source
+        for source in snapshot["coverage"]["native_sources"]
+        if source.get("excluded_lines")
+    ]
+    if excluded_sources:
+        distinctions["observed"]["native_source_exclusions"] = [
+            {
+                "source": source["source"],
+                "excluded_cwds": source["excluded_cwds"],
+                "excluded_lines": source["excluded_lines"],
+            }
+            for source in excluded_sources
+        ]
+        finding(
+            "native.source-exclusions",
+            "WS00",
+            "question",
+            (
+                "Declared other-owner native event slices were omitted; "
+                "deciding coverage remains scoped."
+            ),
+            (
+                "Review the exact excluded lines against the Work contract and retain "
+                "required deciding evidence through an owner-scoped packet or a "
+                "qualified review."
+            ),
+            [source["source"] for source in excluded_sources],
+        )
     for mismatch in snapshot["declared_hash_mismatches"]:
         finding(
             "evidence.hash-mismatch",

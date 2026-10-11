@@ -172,7 +172,7 @@ class ProjectAPITests(unittest.TestCase):
 
     def test_non_git_project_refuses_scoped_reads_before_status_or_loadout(self) -> None:
         saved = self.store.read(self.sid)
-        with patch("astra_session.app.workspace_status") as status_service:
+        with patch("astra_session.app.selected_workspace_status") as status_service:
             for route in ("workspace", "project", "loadouts", "loadout"):
                 fields = {
                     "project_id": saved["project_id"],

@@ -269,6 +269,7 @@ def _session_repository(view: WorkSessionView) -> GitRepositoryIdentity | None:
 
 def _sessions(
     state_root: Path,
+    selected_repository: Path | None = None,
 ) -> tuple[tuple[tuple[WorkSessionView, GitRepositoryIdentity], ...], int, int]:
     journal = state_root / "work-sessions"
     if not journal.exists() and not journal.is_symlink():
@@ -295,6 +296,21 @@ def _sessions(
             if not (journal / name / "events" / "00000001.json").exists():
                 continue
             view = store.read(name)
+            if selected_repository is not None:
+                source = next(
+                    (event for event in view.events if event.kind == "provision-intent"), None
+                )
+                try:
+                    path = (
+                        source.payload["plan"]["repository"]["project_path"]
+                        if source is not None
+                        else view.identity.project_path
+                    )
+                except (KeyError, TypeError):
+                    unattributed += 1
+                    continue
+                if path != str(selected_repository):
+                    continue
             identity = _session_repository(view)
             if identity is not None:
                 views.append((view, identity))
@@ -833,7 +849,14 @@ def _with_reason(project: WorkspaceProjectStatus, code: str) -> WorkspaceProject
     return replace(project, reasons=reasons, availability=_availability(reasons))
 
 
-def workspace_status(state_root: Path, entry_repository: Path | None) -> WorkspaceView:
+def selected_workspace_status(state_root: Path, repository: Path) -> WorkspaceView:
+    """Inspect this repository only, without reading or visiting the registry."""
+    return workspace_status(state_root, repository, include_registered=False)
+
+
+def workspace_status(
+    state_root: Path, entry_repository: Path | None, *, include_registered: bool = True
+) -> WorkspaceView:
     """Project local registered repositories and the current entry without writes."""
     reasons = []
     try:
@@ -842,7 +865,9 @@ def workspace_status(state_root: Path, entry_repository: Path | None) -> Workspa
         root = None
         reasons.append(WorkspaceReason("workspace-state-invalid"))
     try:
-        rows, row_errors = read_registry(root) if root is not None else ((), ())
+        rows, row_errors = (
+            read_registry(root) if root is not None and include_registered else ((), ())
+        )
         reasons.extend(WorkspaceReason(error.split(":", 1)[0], error) for error in row_errors)
     except (OSError, ValueError):
         rows = ()
@@ -857,7 +882,11 @@ def workspace_status(state_root: Path, entry_repository: Path | None) -> Workspa
             continue
         paths.append((path, row))
     try:
-        sessions, invalid, unattributed = _sessions(root) if root is not None else ((), 0, 0)
+        sessions, invalid, unattributed = (
+            _sessions(root, None if include_registered else entry_repository)
+            if root is not None
+            else ((), 0, 0)
+        )
         if invalid:
             reasons.append(WorkspaceReason("work-session-invalid", str(invalid)))
         if unattributed:

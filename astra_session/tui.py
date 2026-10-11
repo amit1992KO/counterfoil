@@ -12,6 +12,8 @@ import hashlib
 import json
 import shlex
 import sqlite3
+import threading
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -91,6 +93,7 @@ from .tui_state import (
 from .workspace_status import (
     WorkspaceProjectStatus,
     WorkspaceView,
+    selected_workspace_status,
     workspace_status,
 )
 from .workspace_tui_state import (
@@ -216,6 +219,11 @@ class AstraTui(App[None]):
         self.only_current = self.entry_project is not None
         self.view = "workspace"
         self.workspace_view: WorkspaceView | None = None
+        self.workspace_refresh_busy = False
+        self.workspace_refresh_requested = False
+        self.workspace_observed_at: float | None = None
+        self.workspace_refresh_error = ""
+        self.workspace_status_notice = ""
         self.workspace_selection = WorkspaceSelection()
         self.workspace_rows: dict[str, tuple[Path, WorkspaceProjectStatus]] = {}
         self.workspace_plan: ManagedSessionPlan | None = None
@@ -232,6 +240,7 @@ class AstraTui(App[None]):
         self.focus_work_ref: str | None = None
         self.session_id: str | None = None
         self.coordination_id: str | None = None
+        self._guide_lock = asyncio.Lock()
         self.guide_answer: GuideAnswer | None = None
         self.guide_session_id: str | None = None
         self.review_target: tuple[str, str] | None = None
@@ -444,9 +453,9 @@ class AstraTui(App[None]):
             yield Static(id="runtime-notice", classes="notice")
             yield Static(id="runtime-hint", classes="hint")
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         self._refresh_launcher()
-        self._refresh_workspace()
+        self.set_interval(1, self._workspace_freshness)
         self._set_layout()
         if self.runtime_state is not None:
             self._show("runtime")
@@ -454,6 +463,9 @@ class AstraTui(App[None]):
             self.query_one("#runtime-input", Input).focus()
         else:
             self.query_one("#workspace-list", OptionList).focus()
+        # Finish mounting before Git-backed reads; Resume is immediately usable.
+        if self.runtime_state is None:
+            self._refresh_workspace()
 
     def on_resize(self) -> None:
         self._set_layout()
@@ -526,10 +538,76 @@ class AstraTui(App[None]):
     def _refresh_workspace(self, *, invalidate_plan: bool = False) -> None:
         if invalidate_plan:
             self.workspace_plan = None
-        self.workspace_view = workspace_status(self.store.root, self.entry_project)
-        self.query_one("#workspace-notice", Static).update(
-            ", ".join(reason.code for reason in self.workspace_view.reasons[:2])
+            self._render_workspace()
+        if self.workspace_refresh_busy:
+            self.workspace_refresh_requested = True
+            self._workspace_freshness()
+            return
+        self.workspace_refresh_busy = True
+        self._workspace_freshness()
+        self.run_worker(self._refresh_workspace_async(), group="workspace-status")
+
+    def _workspace_freshness(self) -> None:
+        if not self.query("#workspace-scope"):
+            return
+        age = (
+            "no cached result"
+            if self.workspace_observed_at is None
+            else f"cached {max(0, int(time.monotonic() - self.workspace_observed_at))}s ago"
         )
+        state = (
+            "refreshing"
+            if self.workspace_refresh_busy
+            else f"refresh failed: {self.workspace_refresh_error}"
+            if self.workspace_refresh_error
+            else "last read completed"
+        )
+        self.query_one("#workspace-scope", Static).update(f"Status {age} · {state}")
+
+    async def _refresh_workspace_async(self) -> None:
+        try:
+            while True:
+                self.workspace_refresh_requested = False
+                job = asyncio.create_task(
+                    asyncio.to_thread(workspace_status, self.store.root, self.entry_project)
+                )
+                try:
+                    view = await asyncio.shield(job)
+                except asyncio.CancelledError:
+                    # Keep ownership until the single read ends; do not accumulate
+                    # background scans when the app shuts down or workers cancel.
+                    while not job.done():
+                        try:
+                            await asyncio.shield(job)
+                        except asyncio.CancelledError:
+                            continue
+                        except (OSError, ValueError, KeyError, TypeError):
+                            break
+                    if job.done() and not job.cancelled():
+                        job.exception()
+                    raise
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    self.workspace_refresh_error = str(exc)[:160]
+                else:
+                    self.workspace_view = view
+                    self.workspace_observed_at = time.monotonic()
+                    self.workspace_refresh_error = ""
+                    self._render_workspace()
+                if not self.workspace_refresh_requested:
+                    break
+        finally:
+            self.workspace_refresh_busy = False
+            self._workspace_freshness()
+
+    def _render_workspace(self) -> None:
+        if self.workspace_view is None or not self.query("#workspace-list"):
+            return
+        notice = self.query_one("#workspace-notice", Static)
+        status_notice = ", ".join(reason.code for reason in self.workspace_view.reasons[:2])
+        # An asynchronous read must not erase a newer explicit action result.
+        if str(notice.render()) in {"", self.workspace_status_notice}:
+            notice.update(status_notice)
+        self.workspace_status_notice = status_notice
         listing = self.query_one("#workspace-list", OptionList)
         listing.clear_options()
         self.workspace_rows = {}
@@ -643,7 +721,10 @@ class AstraTui(App[None]):
         key = self.workspace_selection.project
         if key is None:
             raise ValueError("project-required")
-        fresh = workspace_status(self.store.root, self.entry_project)
+        matches = [path for path, status in self.workspace_rows.values() if status.key == key]
+        if len(matches) != 1:
+            raise ValueError("project-repository-stale")
+        fresh = selected_workspace_status(self.store.root, matches[0])
         status = fresh.project(key)
         repository = next(
             (
@@ -1090,6 +1171,8 @@ class AstraTui(App[None]):
             self.runtime_state = change_visible_focus(
                 state, result.receipt, result.handoff_item
             )
+            # Focus creates a new prepared invocation at its initial revision.
+            self.runtime_state = replace(self.runtime_state, active_invocation_revision=0)
         except (OSError, ValueError, KeyError, TypeError):
             self.runtime_state = replace(
                 state, notice="Focus change refused; visible conversation was preserved."
@@ -1398,6 +1481,7 @@ class AstraTui(App[None]):
         if self.session_id is None:
             return
         self.store.for_launch(self.session_id)
+        self.workers.cancel_group(self, "guide")
         self._show("home")
         self.query_one("#home-notice", Static).update("")
         self.guide_answer = None
@@ -1433,9 +1517,10 @@ class AstraTui(App[None]):
         if self.session_id is None:
             return
         session = self.store.for_launch(self.session_id)
-        project = Path(session["project"])
+        repository = Path(session["project"])
+        project = self.store.project_ref_for_session(self.session_id) or repository
         title = session.get("purpose") or "Untitled session"
-        self.query_one("#home-title", Static).update(f"astra  {project.name} / {title}")
+        self.query_one("#home-title", Static).update(f"astra  {repository.name} / {title}")
         self.query_one("#home-scope", Static).update(
             f"{self.session_id[-6:]} · method r{session['method_revision']}"
             + (f" · {self.coordination_id[-6:]} multi" if self.coordination_id else "")
@@ -1482,7 +1567,9 @@ class AstraTui(App[None]):
         return measure_launch_context(
             session,
             prompt_for(session, PREFLIGHT_ATTACHMENT_ID),
-            context_inventory(Path(session["project"])),
+            context_inventory(
+                self.store.project_ref_for_session(self.session_id) or Path(session["project"])
+            ),
         )
 
     @staticmethod
@@ -1830,7 +1917,9 @@ class AstraTui(App[None]):
             return
         try:
             session = self.store.for_launch(self.session_id)
-            self.context = context_inventory(Path(session["project"]))
+            self.context = context_inventory(
+                self.store.project_ref_for_session(self.session_id) or Path(session["project"])
+            )
             self.context_budget = measure_launch_context(
                 session, prompt_for(session, PREFLIGHT_ATTACHMENT_ID), self.context
             )
@@ -2029,7 +2118,10 @@ class AstraTui(App[None]):
         if not ref:
             return "No work selected for the next launch. Choose work first."
         try:
-            history = assessment.assessment_history(Path(session["project"]), ref)
+            history = assessment.assessment_history(
+                self.store.project_ref_for_session(self.session_id) or Path(session["project"]),
+                ref,
+            )
             if not history:
                 return f"{ref}\nNo saved assessment. Run Check explicitly from / actions."
             latest = history[0]
@@ -2388,7 +2480,34 @@ class AstraTui(App[None]):
 
     async def _ask_async(self, session_id: str, question: str) -> None:
         try:
-            answer = await asyncio.to_thread(ask_guide, self.store, session_id, question)
+            # Cancellation holds the single-job lock until the owned process is
+            # terminated and reaped. A replacement never overlaps old guide work.
+            async with self._guide_lock:
+                cancellation = threading.Event()
+                job = asyncio.create_task(
+                    asyncio.to_thread(
+                        ask_guide,
+                        self.store,
+                        session_id,
+                        question,
+                        cancel_event=cancellation,
+                    )
+                )
+                try:
+                    answer = await asyncio.shield(job)
+                except asyncio.CancelledError:
+                    cancellation.set()
+                    # Repeated cancellation must not release ownership early.
+                    while not job.done():
+                        try:
+                            await asyncio.shield(job)
+                        except asyncio.CancelledError:
+                            continue
+                        except (OSError, ValueError, KeyError, TypeError):
+                            break
+                    if job.done() and not job.cancelled():
+                        job.exception()
+                    raise
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if self.session_id == session_id:
                 self.query_one("#home-ai", Static).update(f"Astra  Guide unavailable: {exc}")
@@ -2562,9 +2681,13 @@ class AstraTui(App[None]):
             return
         try:
             result = assessment.assess(
-                Path(session["project"]),
+                self.store.project_ref_for_session(self.session_id) or Path(session["project"]),
                 ref,
-                sources=selected_sources(session, ref),
+                sources=selected_sources(
+                    session,
+                    ref,
+                    project_ref=self.store.project_ref_for_session(self.session_id),
+                ),
                 persist=True,
             )
             self._refresh_home()
@@ -2583,7 +2706,10 @@ class AstraTui(App[None]):
             self._notice("Select work explicitly before previewing a handoff")
             return
         try:
-            result = preview_handoff(Path(session["project"]), ref, 256_000)
+            project = self.store.project_ref_for_session(self.session_id)
+            if project is not None and project.kind == "internal":
+                raise ValueError("Internal handoff requires a project-scoped handoff service")
+            result = preview_handoff(project or Path(session["project"]), ref, 256_000)
             self._notice(
                 f"Handoff {'ready' if result.get('ready') else 'blocked'}: "
                 + str(result.get("reason", "Review and freshness requirements checked"))
@@ -2604,7 +2730,10 @@ class AstraTui(App[None]):
             self._notice("Select work explicitly before reviewing")
             return
         try:
-            history = assessment.assessment_history(Path(session["project"]), ref)
+            history = assessment.assessment_history(
+                self.store.project_ref_for_session(self.session_id) or Path(session["project"]),
+                ref,
+            )
             if not history:
                 raise ValueError("No saved assessment; run Check first")
             latest = history[0]
@@ -2630,7 +2759,10 @@ class AstraTui(App[None]):
         try:
             if not isinstance(verdict, str):
                 raise ValueError("Choose a verdict")
-            project = Path(self.store.for_launch(self.session_id)["project"])
+            session = self.store.for_launch(self.session_id)
+            project = self.store.project_ref_for_session(self.session_id) or Path(
+                session["project"]
+            )
             result = assessment.review_assessment(
                 project, assessment_id, verdict, reviewer, rationale, expected_digest=digest
             )
@@ -2660,7 +2792,17 @@ class AstraTui(App[None]):
             self._notice(f"Provider launch refused: {exc}")
 
 
-def run_tui(store: Store, project: Path | None = None) -> int:
+def run_tui(
+    store: Store, project: Path | None = None, *, invocation_id: str | None = None
+) -> int:
     """Run the terminal UI; the caller chooses the plain fallback first."""
-    AstraTui(store, project).run()
+    if invocation_id is None:
+        AstraTui(store, project).run()
+    else:
+        if project is None:
+            raise ValueError("Runtime TUI requires an exact selected project")
+        from .runtime_tui_adapter import runtime_tui_entry
+
+        state, services = runtime_tui_entry(project, invocation_id)
+        AstraTui(store, project, runtime_state=state, runtime_services=services).run()
     return 0

@@ -83,7 +83,7 @@ class SessionTests(unittest.TestCase):
 
     def test_managed_binding_requires_matching_existing_journal(self) -> None:
         initialize(self.project)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "existing work session"):
             self.store.create(self.project, project_bound=True, work_session_id="absent")
         identity = WorkSessionIdentity(
             work_session_id="wrong-path",
@@ -182,6 +182,12 @@ class SessionTests(unittest.TestCase):
             f"Path({str(receipt)!r}).write_text(json.dumps({{'cwd':os.getcwd(),"
             "'args':sys.argv[1:],'session':os.environ['ASTRA_SESSION_ID'],"
             "'revision':os.environ['ASTRA_METHOD_REVISION'],"
+            "'launch':os.environ['ASTRA_LAUNCH_ID'],"
+            "'project':os.environ.get('ASTRA_PROJECT_ID'),"
+            "'work':os.environ.get('ASTRA_WORK_REF'),"
+            "'runtime':{k:os.environ.get(k) for k in "
+            "['ASTRA_REPLICA_ID','ASTRA_RUNTIME_ID','ASTRA_INVOCATION_ID',"
+            "'ASTRA_PROJECTION_PATH','ASTRA_PROJECTION_DIGEST']},"
             "'inherited':os.environ['ASTRA_TEST_SENTINEL']}))\n"
             "sys.exit(7)\n"
         )
@@ -190,7 +196,20 @@ class SessionTests(unittest.TestCase):
                 "astra_session.launch.provider_command",
                 return_value=[sys.executable, str(fixture), "a b", "$(not-shell)"],
             ),
-            patch.dict(os.environ, {"ASTRA_TEST_SENTINEL": "preserved"}),
+            patch.dict(
+                os.environ,
+                {
+                    "ASTRA_TEST_SENTINEL": "preserved",
+                    "ASTRA_LAUNCH_ID": "parent-launch",
+                    "ASTRA_PROJECT_ID": "parent-project",
+                    "ASTRA_WORK_REF": "file:parent/work.json",
+                    "ASTRA_REPLICA_ID": "parent-replica",
+                    "ASTRA_RUNTIME_ID": "parent-runtime",
+                    "ASTRA_INVOCATION_ID": "parent-invocation",
+                    "ASTRA_PROJECTION_PATH": "/parent/projection.txt",
+                    "ASTRA_PROJECTION_DIGEST": "0" * 64,
+                },
+            ),
         ):
             code = launch(self.store, self.sid, "claude")
         self.assertEqual(code, 7)
@@ -200,6 +219,10 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result["inherited"], "preserved")
         self.assertEqual(result["revision"], "1")
         entry = self.store.read(self.sid)["launches"][0]
+        self.assertEqual(result["launch"], entry["id"])
+        self.assertIsNone(result["project"])
+        self.assertIsNone(result["work"])
+        self.assertTrue(all(value is None for value in result["runtime"].values()))
         self.assertEqual(entry["exit_code"], 7)
         self.assertEqual(entry["status"], "failed")
         self.assertTrue(entry["ended_at"])

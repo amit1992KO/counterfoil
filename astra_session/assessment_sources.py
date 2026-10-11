@@ -466,8 +466,69 @@ class Capture:
         )
 
 
+def _native_cwd_scope(target: ProjectTarget, cwd: str) -> dict:
+    """Recompute the exact cwd's owning boundary, including absent child markers."""
+    project = project_root(target)
+    supplied = Path(cwd).expanduser()
+    if not supplied.is_absolute() or ".." in supplied.parts:
+        raise ValueError("Native cwd must be an absolute canonical directory")
+    resolved = supplied.resolve(strict=True)
+    if resolved != supplied or not resolved.is_dir():
+        raise ValueError("Native cwd must be an absolute canonical directory")
+    selected = resolved == project or project in resolved.parents
+    excluded_scopes = _internal_scopes(project)
+    relative = str(resolved.relative_to(project)) if selected else None
+    if selected and isinstance(target, ProjectRef) and target.kind == "internal":
+        selected = any(
+            same_scope_directory(project, relative or "", scope)
+            for scope in target.content_scope
+        )
+    elif selected:
+        selected = not any(
+            same_scope_directory(project, relative or "", scope) for scope in excluded_scopes
+        )
+    boundaries = []
+    if relative is not None:
+        for directory in (resolved, *resolved.parents):
+            info = directory.stat()
+            markers = {}
+            for name in (".git", ".astra/project.json"):
+                marker = directory / name
+                if marker.is_symlink():
+                    markers[name] = "symlink"
+                elif marker.is_file():
+                    markers[name] = hashlib.sha256(read_bytes(marker)).hexdigest()
+                elif marker.exists():
+                    marker_info = marker.stat()
+                    markers[name] = [marker_info.st_dev, marker_info.st_ino]
+                else:
+                    markers[name] = None
+            boundaries.append([str(directory), info.st_dev, info.st_ino, markers])
+            if directory == project:
+                break
+            if any(value is not None for value in markers.values()):
+                selected = False
+    return {
+        "cwd": str(resolved),
+        "selected": selected,
+        "ownership_sha256": digest(
+            {
+                "boundaries": boundaries,
+                "internal_scopes": excluded_scopes,
+                "project_id": target.project_id if isinstance(target, ProjectRef) else None,
+                "content_scope": target.content_scope if isinstance(target, ProjectRef) else (),
+                "selected_declaration": hashlib.sha256(
+                    read_bytes(target.declaration_path)
+                ).hexdigest()
+                if isinstance(target, ProjectRef)
+                else None,
+            }
+        ),
+    }
+
+
 def _native_events(
-    project: Path, sources: list[dict], capture: Capture
+    project: ProjectTarget, sources: list[dict], capture: Capture, *, work_ref: str
 ) -> tuple[list[dict], list[dict]]:
     """Normalize public tool envelopes; correlation is per provider/path/run, never global."""
     if not isinstance(sources, list) or len(sources) > 16:
@@ -517,6 +578,27 @@ def _native_events(
                 "bytes": len(raw),
             }
         )
+        pin = capture.pins[-1]
+        pin["native_scope"] = []
+        declared_exclusions = spec.get("excluded_cwds", [])
+        if (
+            not isinstance(declared_exclusions, list)
+            or len(declared_exclusions) > 32
+            or any(not isinstance(cwd, str) for cwd in declared_exclusions)
+        ):
+            raise ValueError("Native excluded_cwds must be at most 32 absolute cwd boundaries")
+        exclusions = []
+        for cwd in declared_exclusions:
+            boundary = _native_cwd_scope(project, cwd)
+            if boundary["selected"]:
+                raise ValueError("Native exclusions cannot omit selected-project cwd evidence")
+            exclusions.append(Path(boundary["cwd"]))
+            if boundary not in pin["native_scope"]:
+                pin["native_scope"].append(boundary)
+        excluded_lines = []
+        scope_cache: dict[str, dict] = {}
+        admitted = True
+        observed_cwd = None
         calls: dict[tuple[str, str], dict] = {}
         launch_id = spec.get("launch_id")
         selected_run = spec.get("provider_session_id") if launch_id else spec.get("run_id")
@@ -527,6 +609,18 @@ def _native_events(
         scoped = False
         association = spec.get("work_ref")
         assigned_runs = set()
+        root_associated_runs = set()
+        root_binding = (
+            isinstance(project, ProjectRef)
+            and project.kind == "internal"
+            and spec.get("project_id") == project.project_id
+            and spec.get("project") == str(project.repository)
+            and "replica_id" in spec
+            and spec["replica_id"] == project.replica_id
+            and association == work_ref
+            and isinstance(selected_run, str)
+            and bool(selected_run)
+        )
         for line, text in enumerate(raw.splitlines(), 1):
             try:
                 row = json.loads(text)
@@ -536,23 +630,53 @@ def _native_events(
                 malformed += 1
                 continue
             payload = row.get("payload", {})
-            if row.get("type") == "session_meta" and isinstance(payload, dict):
-                run = str(payload.get("id", run))
-                cwd = payload.get("cwd")
-                if cwd is not None and not isinstance(cwd, str):
-                    malformed += 1
-                    continue
-                if cwd and Path(cwd).resolve() != project:
-                    raise ValueError("Native source belongs to another project")
-                scoped = bool(cwd)
-            if row.get("cwd"):
-                if not isinstance(row["cwd"], str):
-                    malformed += 1
-                    continue
-                if Path(row["cwd"]).resolve() != project:
-                    raise ValueError("Native source belongs to another project")
-                scoped = True
+            cwd = None
+            if isinstance(payload, dict):
+                if row.get("type") == "session_meta":
+                    run = str(payload.get("id", run))
+                if row.get("type") in {"session_meta", "turn_context"}:
+                    cwd = payload.get("cwd")
+            if "cwd" in row:
+                cwd = row["cwd"]
             run = str(row.get("sessionId", run))
+            if cwd is not None:
+                if not isinstance(cwd, str) or not cwd:
+                    raise ValueError("Native cwd must be a nonempty absolute directory")
+                if cwd not in scope_cache:
+                    scope_cache[cwd] = _native_cwd_scope(project, cwd)
+                boundary = scope_cache[cwd]
+                if boundary not in pin["native_scope"]:
+                    pin["native_scope"].append(boundary)
+                observed_cwd = boundary["cwd"]
+                root_associated = (
+                    root_binding
+                    and observed_cwd == str(project.repository)
+                    and run == selected_run
+                )
+                admitted = boundary["selected"] or root_associated
+                if root_associated:
+                    root_associated_runs.add(run)
+                if not admitted and not any(
+                    Path(observed_cwd) == excluded or excluded in Path(observed_cwd).parents
+                    for excluded in exclusions
+                ):
+                    raise ValueError("Native source belongs to another project")
+                scoped = scoped or boundary["selected"]
+                # Ownership transitions cannot correlate calls across an omitted slice.
+                if not admitted:
+                    calls.clear()
+            if root_binding and observed_cwd == str(project.repository) and run != selected_run:
+                raise ValueError("Native source belongs to another project")
+            if not admitted:
+                excluded_lines.append(
+                    {
+                        "line": line,
+                        "cwd": observed_cwd,
+                        "run_id": run,
+                        "reason": "declared other-owner exclusion",
+                    }
+                )
+                continue
             blocks = []
             if (
                 spec["provider"] == "codex"
@@ -658,7 +782,15 @@ def _native_events(
                 "launch_id": launch_id,
                 "provider_session_id": selected_run,
                 "associated_native_runs": sorted(assigned_runs),
+                "root_cwd_association": {
+                    "basis": "explicit project/replica/Work/native-run source binding",
+                    "native_runs": sorted(root_associated_runs),
+                }
+                if root_associated_runs
+                else None,
                 "malformed_lines": malformed,
+                "excluded_cwds": [str(cwd) for cwd in exclusions],
+                "excluded_lines": excluded_lines,
                 "reason": (
                     "Native log is a bounded observation, not an attested complete "
                     "capability/account census"
@@ -820,27 +952,42 @@ def _evidence_graph(graph: dict, evidence: list[dict], owners: list[tuple[str, d
                 "source_version": item["source_version"],
             },
         )
-        if item["ref"].endswith(".astra.json") and isinstance(item["content"], str):
-            document = json.loads(item["content"])
-            if isinstance(document, dict):
-                owners.append((item["ref"], document))
     for owner, document in owners:
+        node_id = owner if owner in nodes else owner.removeprefix("file:")
+        nodes.setdefault(node_id, {"id": node_id, "kind": "work", "ws": "WS01"})
         for item in document.get("evidence", []):
             if isinstance(item, dict) and isinstance(item.get("path"), str):
-                edges.append({"source": owner, "target": item["path"], "relation": "evidence"})
+                edges.append(
+                    {"source": node_id, "target": item["path"], "relation": "evidence"}
+                )
         for item in document.get("dependencies", []):
             target = item.get("path") if isinstance(item, dict) else item
             if isinstance(target, str):
                 edges.append(
                     {
-                        "source": owner,
+                        "source": node_id,
                         "target": target.removeprefix("file:"),
                         "relation": "depends_on",
                     }
                 )
     return {
         "nodes": list(nodes.values()),
-        "edges": list({digest(edge): edge for edge in edges}.values()),
+        "edges": list(
+            {
+                digest(normalized): normalized
+                for edge in edges
+                for normalized in [
+                    {
+                        **edge,
+                        "target": edge["target"].removeprefix("file:"),
+                    }
+                    if edge["target"] not in nodes
+                    and edge["target"].startswith("file:")
+                    and edge["target"].removeprefix("file:") in nodes
+                    else edge
+                ]
+            }.values()
+        ),
     }
 
 
@@ -1064,27 +1211,54 @@ def inspect_work(
             explicit_file
             or isinstance(dependency, dict)
             or "/" in relative_dependency
-            or Path(relative_dependency).suffix in TEXT_SUFFIXES
+            or Path(relative_dependency.partition("#")[0]).suffix in TEXT_SUFFIXES
         ):
             continue  # graph reference only; unresolved refs are explicit below
         if relative_dependency in visited_dependencies:
             continue
         visited_dependencies.add(relative_dependency)
-        raw = capture.file(relative_dependency, role="work dependency")
-        if relative_dependency.endswith(".astra.json"):
-            dependency_body = json.loads(raw)
-            if not isinstance(dependency_body, dict):
-                raise ValueError("Dependency work file must be an object")
-            child_dependencies = dependency_body.get("dependencies", [])
-            if not isinstance(child_dependencies, list) or len(child_dependencies) > 80:
-                raise ValueError("Work dependencies must contain at most 80 references")
-            dependency_queue.extend(child_dependencies)
-            capture.evidence_items(
-                dependency_body.get("evidence", []),
-                "file:" + relative_dependency,
-                role="dependency evidence",
-                mandatory=True,
-            )
+        dependency_path, separator, fragment = relative_dependency.partition("#")
+        raw = capture.file(dependency_path, role="work dependency")
+        if Path(dependency_path).suffix != ".json":
+            if separator:
+                raise ValueError("Work step fragment requires a JSON container")
+            continue
+        document = json.loads(raw)
+        try:
+            entries = dict(work_entries(document))
+        except ValueError:
+            # Historical .astra.json dependencies can be minimal owner envelopes.
+            # Ordinary JSON data does not become Work merely by declaring evidence.
+            if (
+                not separator
+                and dependency_path.endswith(".astra.json")
+                and isinstance(document, dict)
+                and "steps" not in document
+            ):
+                entries = {"": document}
+            elif separator or (
+                isinstance(document, dict)
+                and any(field in document for field in ("steps", "title", "outcome", "work_id"))
+            ):
+                raise
+            else:
+                continue
+        selected = "#" + fragment if separator else ""
+        if selected not in entries:
+            raise ValueError("Dependency work record or step fragment not found")
+        dependency_body = entries[selected]
+        dependency_owner = "file:" + relative_dependency
+        dependency_owners.append((dependency_owner, dependency_body))
+        child_dependencies = dependency_body.get("dependencies", [])
+        if not isinstance(child_dependencies, list) or len(child_dependencies) > 80:
+            raise ValueError("Work dependencies must contain at most 80 references")
+        dependency_queue.extend(child_dependencies)
+        capture.evidence_items(
+            dependency_body.get("evidence", []),
+            dependency_owner,
+            role="dependency evidence",
+            mandatory=True,
+        )
     registry_ref = body.get("registry_ref")
     if isinstance(registry_ref, str):
         capture.file(registry_ref, role="registry owner")
@@ -1106,7 +1280,7 @@ def inspect_work(
         )
     ):
         raise ValueError("Native source is not bound to the selected project")
-    events, log_coverage = _native_events(project, source_specs, capture)
+    events, log_coverage = _native_events(target, source_specs, capture, work_ref=work_ref)
     checks = original_checks
     input_assertions = []
     if input_file is not None:
@@ -1227,5 +1401,9 @@ def assert_pins(project: ProjectTarget, pins: list[dict]) -> None:
             current = digest(legacy[pin["id"]]) if pin["id"] in legacy else None
         else:
             raise ValueError("Unknown source pin kind")
+        if pin["kind"] == "log" and "native_scope" in pin:
+            for boundary in pin["native_scope"]:
+                if _native_cwd_scope(project, boundary["cwd"]) != boundary:
+                    raise ValueError("Stale source: native cwd ownership changed")
         if current != pin["sha256"]:
             raise ValueError("Stale source: " + str(pin.get("path", pin.get("id"))))

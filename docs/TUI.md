@@ -12,7 +12,10 @@ selected-project detail, and action hints visible at 60×20, 80×24, and 120×32
 From Workspace, **r** opens the preserved saved-session picker (Resume), **n** starts a
 default managed-session preview, **c** selects a saved loadout or ad hoc package/skill IDs
 for a custom managed preview, **p** previews an internal-project creation, **f** refreshes,
-and **?** shows a compact key reminder. **Esc** from a picker or form returns to Workspace.
+and **?** shows a compact key reminder. Selected-project status inspects only that
+repository; full Workspace refresh runs off the event loop with one in-flight scan and
+one coalesced pending refresh. Cached data shows age, refreshing state and any read error.
+A failed read retains prior data and does not silently restore a stale action digest. **Esc** from a picker or form returns to Workspace.
 These actions use exact project keys; a changed project selection discards the Work/provider
 draft and preview. No provider is launched merely by previewing.
 
@@ -118,11 +121,20 @@ The evidence view distinguishes a current or stale structural check from a human
 
 In a coordination session, `/` → **Switch project** changes the active child explicitly:
 
-The work list, selected assignment, method pin, assessment, and next guide context are read again for that child. There is no ambient cross-project search or silent transfer of facts.
+The work list, selected assignment, method pin, assessment, and next guide context are read again for that child through its exact saved `ProjectRef` and private state. Internal context lists only its selected declaration/method/guide. Internal handoff reports the same explicit project-scoped-service refusal as CLI/inspector; it cannot reconstruct main as a fallback. There is no ambient cross-project search or silent transfer of facts.
 
 ## Work across Evergreen runtimes
 
-Runtime-v2 sessions can use the additive runtime workbench. Legacy sessions keep the existing
+The additive runtime workbench is selected explicitly:
+
+```sh
+astra tui --project /exact/canonical/project --invocation SAVED_INVOCATION_ID
+```
+
+The project must already be migrated and the exact invocation/principal must be saved.
+This entry does not guess the latest invocation, adopt/migrate, construct authority or
+launch a provider; main-project identity and replica are revalidated through the facade.
+Runtime-v2 records are not automatically attached to the ordinary Workspace session path. Legacy sessions keep the existing
 guide and native-launch path; they are not reinterpreted as runtime conversations. The header keeps
 project, replica, entity, runtime, invocation, registration, local activation, provider, and
 transport evidence separate. In particular, registry `active` means registered and usable, while
@@ -140,7 +152,7 @@ The runtime commands are progressive disclosure:
 | Command | Effect |
 |---|---|
 | `/runtime` | Inspect exact runtime and invocation status. Opening it does not activate a runtime. Migration remains a separately previewed and digest-confirmed action. |
-| `/entity` | Read a bounded entity page. Highlight is inspection-only; Enter sends Task 9's exact `astra-runtime-focus-request-v1` through the injected facade port. |
+| `/entity` | Read a bounded entity page. Highlight is inspection-only; Enter sends Task 9's exact `astra-runtime-focus-request-v1` through the exact saved-invocation facade adapter. Focus preserves existing grants and creates an attributed successor; it cannot grant target-owner edit rights. |
 | `/messages` | Read bounded envelopes and delivery states. Viewing does not drain a mailbox or start a provider. |
 | `/why` | Inspect projection identity, exact bytes, selected revisions, reasons, freshness, omissions, staged uses, and bounded delivery evidence. It never changes focus. |
 
@@ -161,7 +173,15 @@ does not prove a provider command ran. `provider-unobserved` means no native pro
 supplied. Authentication, approvals, tools, native history, subagents, compaction, and provider
 session identity remain provider-owned and are not recreated in the TUI. A later bounded event may
 be displayed only with exact invocation/runtime attribution; absence of such evidence stays
-unknown.
+unknown. `terminal prepare` remains a manual preview with `delivery: unknown`; explicit
+provider/version terminal opening is a separate strict CLI action and uses the existing
+terminal service. Its accepted launcher request still does not start a provider.
+
+Guide cancellation signals the owned process group, escalates if needed and reaps the
+direct child before releasing the one-job lock. Cleanup also runs after successful or
+failed parent exit, so an owned descendant cannot overlap fallback/replacement work.
+Cancellation never invokes provider fallback. Arbitrarily detached descendants remain
+outside the independently observed cleanup boundary.
 
 Runtime migration preview and apply never share setup confirmation state. Each operation displays
 and confirms its own digest; failure retains the reviewed preview and recovery action. Entity

@@ -394,39 +394,121 @@ class WorkSessionStore:
         finally:
             os.close(root_fd)
 
+    @staticmethod
+    def _write_index(journal_fd: int, name: str, value: object) -> None:
+        stage = f".generation-{uuid.uuid4().hex}"
+        fd = os.open(
+            stage,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=journal_fd,
+        )
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(json.dumps(value).encode("ascii"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(stage, name, src_dir_fd=journal_fd, dst_dir_fd=journal_fd)
+        os.fsync(journal_fd)
+
+    @staticmethod
+    def _generation_value(journal_fd: int) -> int | None:
+        try:
+            raw = _read_regular(journal_fd, ".generation", 128)
+        except LifecycleIntegrityError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                return None
+            raise
+        try:
+            value = json.loads(raw)
+        except (UnicodeError, ValueError):
+            return None
+        return value if type(value) is int and value >= 0 else None
+
+    def _rebuild_generation(self, journal_fd: int) -> int:
+        """Explicitly recover a missing/damaged disposable index from truth."""
+        published = 0
+        for name in os.listdir(journal_fd):
+            if not valid_work_session_id(name):
+                continue
+            with self._optional_events(journal_fd, name) as events_fd:
+                if events_fd is not None and self._numbered_names(events_fd):
+                    published += len(self._read_events(events_fd, name))
+        self._write_index(journal_fd, ".generation", published)
+        return published
+
+    def _prepare_generation(self, journal_fd: int, event: LifecycleEvent) -> None:
+        # Reconcile any prior crash before reserving this increment. The marker
+        # is disposable, private and synced before numbered-file publication.
+        try:
+            os.stat(".generation-pending", dir_fd=journal_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            self._advance_generation()
+        prior = self._generation_value(journal_fd)
+        if prior is None:
+            prior = self._rebuild_generation(journal_fd)
+        self._write_index(
+            journal_fd,
+            ".generation-pending",
+            {
+                "before": prior,
+                "work_session_id": event.work_session_id,
+                "sequence": event.sequence,
+            },
+        )
+
     def _advance_generation(self) -> None:
+        """Commit one pending increment; healthy exact retries perform no scan."""
         root_fd = self._open_root(create=False)
         try:
             journal_fd = _open_child_dir(root_fd, "work-sessions")
             try:
-                # The index is a projection of committed files, never a precondition
-                # for publication. A malformed regular index is replaced from truth.
+                generation = self._generation_value(journal_fd)
                 try:
-                    prior = os.stat(".generation", dir_fd=journal_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    pass
+                    raw = _read_regular(journal_fd, ".generation-pending", 1024)
+                except LifecycleIntegrityError as exc:
+                    if not isinstance(exc.__cause__, FileNotFoundError):
+                        raise
+                    if generation is None:
+                        self._rebuild_generation(journal_fd)
+                    return
+                try:
+                    pending = json.loads(raw)
+                    valid = (
+                        type(pending) is dict
+                        and set(pending) == {"before", "work_session_id", "sequence"}
+                        and type(pending["before"]) is int
+                        and pending["before"] >= 0
+                        and valid_work_session_id(pending["work_session_id"])
+                        and type(pending["sequence"]) is int
+                        and 1 <= pending["sequence"] <= _MAX_EVENTS
+                        and generation in (pending["before"], pending["before"] + 1)
+                    )
+                except (UnicodeError, ValueError, TypeError, KeyError):
+                    valid = False
+                if valid:
+                    with self._optional_events(
+                        journal_fd, pending["work_session_id"]
+                    ) as events_fd:
+                        committed = False
+                        if events_fd is not None:
+                            try:
+                                _read_regular(
+                                    events_fd,
+                                    f"{pending['sequence']:08d}.json",
+                                    _MAX_EVENT_BYTES,
+                                )
+                                committed = True
+                            except LifecycleIntegrityError as exc:
+                                if not isinstance(exc.__cause__, FileNotFoundError):
+                                    raise
+                        expected = pending["before"] + int(committed)
+                        if generation != expected:
+                            self._write_index(journal_fd, ".generation", expected)
                 else:
-                    if not stat.S_ISREG(prior.st_mode) or prior.st_mode & 0o077:
-                        raise LifecycleIntegrityError("Unsafe lifecycle generation index")
-                published = 0
-                for name in os.listdir(journal_fd):
-                    if not valid_work_session_id(name):
-                        continue
-                    with self._optional_events(journal_fd, name) as events_fd:
-                        if events_fd is not None and self._numbered_names(events_fd):
-                            published += len(self._read_events(events_fd, name))
-                stage = f".generation-{uuid.uuid4().hex}"
-                fd = os.open(
-                    stage,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                    0o600,
-                    dir_fd=journal_fd,
-                )
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(json.dumps(published).encode("ascii"))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(stage, ".generation", src_dir_fd=journal_fd, dst_dir_fd=journal_fd)
+                    self._rebuild_generation(journal_fd)
+                os.unlink(".generation-pending", dir_fd=journal_fd)
                 os.fsync(journal_fd)
             finally:
                 os.close(journal_fd)
@@ -484,6 +566,7 @@ class WorkSessionStore:
                     self._repair_generation_after_commit()
                     return existing
                 staged = self._staged_first_event(events_fd, event)
+                self._prepare_generation(journal_fd, event)
                 if staged is None:
                     self._publish_event(events_fd, event)
                 else:
@@ -545,6 +628,7 @@ class WorkSessionStore:
                     at=at,
                 )
                 derive_view((*events, event))
+                self._prepare_generation(journal_fd, event)
                 self._publish_event(events_fd, event)
             self._repair_generation_after_commit()
         return event

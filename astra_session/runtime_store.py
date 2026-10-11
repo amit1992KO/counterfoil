@@ -682,6 +682,23 @@ class RuntimeStore:
             (principal.invocation_id, *intended, now()),
         )
 
+    def saved_invocation_view(self, invocation_id: str) -> RuntimeReadView:
+        """Recover exact persisted authority without saving or widening a principal."""
+        invocation_id = _identifier(invocation_id, "invocation_id")
+        with self.transaction() as database:
+            row = database.execute(
+                "SELECT project_id, replica_id, runtime_id, principal_json "
+                "FROM runtime_invocations WHERE invocation_id=?",
+                (invocation_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError("Invocation principal is not saved")
+        address = RuntimeAddress(row["project_id"], row["replica_id"], row["runtime_id"])
+        principal = InvocationPrincipal.from_dict(_decode_body(row["principal_json"]))
+        if principal.invocation_id != invocation_id:
+            raise ValueError("Stored invocation principal identity mismatch")
+        return self.for_invocation(address, principal)
+
     def for_invocation(
         self,
         address: RuntimeAddress,
@@ -1191,41 +1208,51 @@ class RuntimeStore:
         body: Mapping[str, object],
     ) -> dict[str, object]:
         """Durably stage provider-required work without invoking a provider."""
+        with self.transaction(write=True) as database:
+            return self.save_provider_work_in_transaction(database, address, message_id, body)
+
+    def save_provider_work_in_transaction(
+        self,
+        database: sqlite3.Connection,
+        address: RuntimeAddress,
+        message_id: str,
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        """Stage work in the same transaction as its checked mailbox completion."""
+        self._require_transaction_identity(database)
         self._address(address)
         message_id = _identifier(message_id, "message_id")
         encoded = _canonical_json(body, "provider-required work")
         timestamp = now()
-        with self.transaction(write=True) as database:
-            prior = database.execute(
-                "SELECT * FROM runtime_provider_work WHERE message_id=?",
-                (message_id,),
-            ).fetchone()
-            if prior is not None:
-                if (
-                    prior["runtime_id"] != address.runtime_id
-                    or prior["state"] != "requires-provider"
-                    or prior["body_json"] != encoded
-                ):
-                    raise ValueError("Provider work identity was already used differently")
-                return {
-                    "message_id": prior["message_id"],
-                    "runtime_id": prior["runtime_id"],
-                    "state": prior["state"],
-                    "body": _decode_body(prior["body_json"], "provider work"),
-                    "created_at": prior["created_at"],
-                    "updated_at": prior["updated_at"],
-                }
-            database.execute(
-                "INSERT INTO runtime_provider_work VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    message_id,
-                    address.runtime_id,
-                    "requires-provider",
-                    encoded,
-                    timestamp,
-                    timestamp,
-                ),
-            )
+        prior = database.execute(
+            "SELECT * FROM runtime_provider_work WHERE message_id=?", (message_id,)
+        ).fetchone()
+        if prior is not None:
+            if (
+                prior["runtime_id"] != address.runtime_id
+                or prior["state"] != "requires-provider"
+                or prior["body_json"] != encoded
+            ):
+                raise ValueError("Provider work identity was already used differently")
+            return {
+                "message_id": prior["message_id"],
+                "runtime_id": prior["runtime_id"],
+                "state": prior["state"],
+                "body": _decode_body(prior["body_json"], "provider work"),
+                "created_at": prior["created_at"],
+                "updated_at": prior["updated_at"],
+            }
+        database.execute(
+            "INSERT INTO runtime_provider_work VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                message_id,
+                address.runtime_id,
+                "requires-provider",
+                encoded,
+                timestamp,
+                timestamp,
+            ),
+        )
         return {
             "message_id": message_id,
             "runtime_id": address.runtime_id,

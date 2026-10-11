@@ -37,7 +37,7 @@ from .runtime_facade import (
 from .store import RevisionConflict, Store, atomic_json, now
 from .work_session_store import WorkSessionStore
 from .workspace_registry import _identity_row
-from .workspace_status import _checkout_id, workspace_status
+from .workspace_status import _checkout_id, selected_workspace_status
 from .workstream_projection import (
     CursorCodec,
     ProjectionScope,
@@ -59,7 +59,18 @@ def _session_sources_for_project(sources: list[dict], project: ProjectTarget) ->
             or source.get("project_id", project.project_id) != project.project_id
         ):
             raise ValueError("Native source is not bound to the selected project")
-        bound.append({**source, "project_id": project.project_id})
+        if source.get("project", str(project.repository)) != str(project.repository):
+            raise ValueError("Native source is not bound to the selected project")
+        if source.get("replica_id", project.replica_id) != project.replica_id:
+            raise ValueError("Native source is not bound to the selected project replica")
+        bound.append(
+            {
+                **source,
+                "project_id": project.project_id,
+                "project": str(project.repository),
+                "replica_id": project.replica_id,
+            }
+        )
     return bound
 
 
@@ -137,7 +148,7 @@ class Inspector:
 
     def scoped_workspace_status(self, ref: ProjectRef, key: dict) -> tuple[dict, dict]:
         """Return only the selected row, even when the registry has other projects."""
-        view = workspace_status(self.store.root, ref.repository)
+        view = selected_workspace_status(self.store.root, ref.repository)
         matches = [
             (repository, project)
             for repository in view.repositories
@@ -332,7 +343,9 @@ class Inspector:
         candidates = (
             prepared
             if scope_name == "project"
-            else selected_sources({**saved, "sources": prepared}, work_ref or "")
+            else selected_sources(
+                {**saved, "sources": prepared}, work_ref or "", project_ref=ref
+            )
             + [source for source in prepared if source.get("work_ref") is None]
         )
         overflow = max(0, len(candidates) - 24)
@@ -381,7 +394,14 @@ class Inspector:
         snapshot = assessment.inspect_work(
             project,
             work_ref,
-            sources=_session_sources_for_project(selected_sources(session, work_ref), project),
+            sources=_session_sources_for_project(
+                selected_sources(
+                    session,
+                    work_ref,
+                    project_ref=project if isinstance(project, ProjectRef) else None,
+                ),
+                project,
+            ),
         )
         return {
             "project_id": context["project_id"],
@@ -440,7 +460,12 @@ class Inspector:
                     project,
                     work_ref,
                     sources=_session_sources_for_project(
-                        selected_sources(session, work_ref), project
+                        selected_sources(
+                            session,
+                            work_ref,
+                            project_ref=project if isinstance(project, ProjectRef) else None,
+                        ),
+                        project,
                     ),
                     persist=data["persist"],
                     input_file=data["input_file"],

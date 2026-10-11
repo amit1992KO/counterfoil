@@ -672,6 +672,141 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertEqual(recovered.phase.value, "spawn-requested")
         self.assertEqual(recovered.process_state, "unknown")
 
+    def test_child_environment_replaces_parent_launch_project_and_work(self) -> None:
+        plan = self.preview()
+        observed_path = self.root / "child-environment.json"
+        fixture = self.root / "environment-fixture.py"
+        fixture.write_text(
+            "import os, json\nfrom pathlib import Path\n"
+            f"Path({str(observed_path)!r}).write_text(json.dumps(dict(os.environ)))\n"
+        )
+
+        def fixture_spawn(_command, *, cwd, environment):
+            process = subprocess.Popen([sys.executable, str(fixture)], cwd=cwd, env=environment)
+            process.wait(timeout=3)
+            return process
+
+        inherited = {
+            "ASTRA_SESSION_ID": "parent-session",
+            "ASTRA_LAUNCH_ID": "parent-launch",
+            "ASTRA_PROJECT_ID": "parent-project",
+            "ASTRA_WORK_REF": "file:parent/work.json",
+            "ASTRA_REPLICA_ID": "parent-replica",
+            "ASTRA_RUNTIME_ID": "parent-runtime",
+            "ASTRA_INVOCATION_ID": "parent-invocation",
+            "ASTRA_PROJECTION_PATH": "/parent/projection.txt",
+            "ASTRA_PROJECTION_DIGEST": "0" * 64,
+        }
+        with (
+            patch.dict(os.environ, inherited),
+            patch(
+                "astra_session.session_orchestration._spawn_provider", side_effect=fixture_spawn
+            ) as spawn,
+        ):
+            receipt = apply_managed_session(
+                plan, expected_digest=plan.digest, retry_key=plan.retry_key
+            )
+        environment = spawn.call_args.kwargs["environment"]
+        self.assertEqual(json.loads(observed_path.read_text()), environment)
+        self.assertEqual(environment["ASTRA_SESSION_ID"], receipt.saved_session_id)
+        self.assertEqual(environment["ASTRA_LAUNCH_ID"], receipt.launch_id)
+        self.assertEqual(environment["ASTRA_PROJECT_ID"], receipt.project_id)
+        self.assertEqual(environment["ASTRA_WORK_REF"], receipt.work_ref)
+        for key in inherited.keys() - {
+            "ASTRA_SESSION_ID",
+            "ASTRA_LAUNCH_ID",
+            "ASTRA_PROJECT_ID",
+            "ASTRA_WORK_REF",
+        }:
+            self.assertNotIn(key, environment)
+
+    def test_initial_unknown_process_identity_stays_unknown_when_probe_improves(self) -> None:
+        plan = self.preview()
+        with (
+            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch(
+                "astra_session.session_orchestration.process_probe",
+                return_value=ProcessProbe("unknown"),
+            ),
+        ):
+            spawn.return_value.pid = os.getpid()
+            first = apply_managed_session(
+                plan, expected_digest=plan.digest, retry_key=plan.retry_key
+            )
+        self.assertEqual(first.process_state, "unknown")
+        recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
+        self.assertEqual(recovered.process_state, "unknown")
+
+    def test_definite_no_process_spawn_failure_reconciles_and_allows_finish(self) -> None:
+        plan = self.preview()
+        with patch(
+            "astra_session.session_orchestration._spawn_provider",
+            side_effect=FileNotFoundError("missing executable"),
+        ) as spawn:
+            with self.assertRaises(FileNotFoundError):
+                apply_managed_session(
+                    plan, expected_digest=plan.digest, retry_key=plan.retry_key
+                )
+            recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
+            replay = apply_managed_session(
+                plan, expected_digest=plan.digest, retry_key=plan.retry_key
+            )
+        self.assertEqual(spawn.call_count, 1)
+        self.assertEqual(recovered.phase.value, "spawn-failed")
+        self.assertEqual(recovered.process_state, "not-running")
+        self.assertEqual(replay.phase, recovered.phase)
+        saved = Store(self.state).read(recovered.saved_session_id)
+        self.assertEqual(saved["launches"][0]["status"], "launch-failed")
+        self.assertIsNone(saved["launches"][0]["pid"])
+        checkout = Path(plan.start.worktree_path)
+        (checkout / "work/item.json").write_text(
+            '{"title":"locally completed after failed spawn"}\n'
+        )
+        _git(checkout, "add", "work/item.json")
+        _git(checkout, "commit", "-m", "complete synthetic work without provider")
+        finish = preview_work_session_finish(
+            main_project_ref(self.project),
+            plan.work_session_id,
+            state_root=self.state,
+        )
+        self.assertTrue(finish.ready, finish.findings)
+
+    def test_failed_spawn_event_recovers_saved_reservation_after_crash(self) -> None:
+        plan = self.preview()
+
+        def crash_after_failure(phase: ManagedLaunchPhase) -> None:
+            if phase is ManagedLaunchPhase.FAILED:
+                raise RuntimeError("crash after no-process event")
+
+        with (
+            patch(
+                "astra_session.session_orchestration._spawn_provider",
+                side_effect=PermissionError(13, "refused"),
+            ) as spawn,
+            patch(
+                "astra_session.session_orchestration._checkpoint",
+                side_effect=crash_after_failure,
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "crash after no-process event"):
+                apply_managed_session(
+                    plan, expected_digest=plan.digest, retry_key=plan.retry_key
+                )
+        saved_id = next(
+            row
+            for row in WorkSessionStore(self.state).read(plan.work_session_id).events
+            if row.kind == "work-session-started"
+        ).payload["receipt"]["saved_session_id"]
+        self.assertEqual(Store(self.state).read(saved_id)["launches"][0]["status"], "reserved")
+        with patch("astra_session.session_orchestration._spawn_provider") as retry_spawn:
+            recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
+        retry_spawn.assert_not_called()
+        self.assertEqual(spawn.call_count, 1)
+        self.assertEqual(recovered.process_state, "not-running")
+        self.assertEqual(
+            Store(self.state).read(saved_id)["launches"][0]["status"], "launch-failed"
+        )
+
     def test_concurrent_exact_retry_has_one_spawn(self) -> None:
         plan = self.preview()
         with patch("astra_session.session_orchestration._spawn_provider") as spawn:
@@ -806,7 +941,7 @@ class ManagedLaunchTests(unittest.TestCase):
             spawn.return_value.pid = os.getpid()
             apply_managed_session(plan, expected_digest=plan.digest, retry_key=plan.retry_key)
         with patch(
-            "astra_session.session_orchestration.process_probe",
+            "astra_session.launch.process_probe",
             return_value=ProcessProbe("present", "reused-start"),
         ):
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)

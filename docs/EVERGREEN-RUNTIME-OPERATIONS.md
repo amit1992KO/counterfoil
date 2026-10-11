@@ -10,7 +10,9 @@ prompt or a limit on total project knowledge.
 ## Entry and focus
 
 `astra` opens the project session picker. In a bonded project, `n` creates a fresh
-project-bound Astra session with project cards and method already resolved. In the TUI,
+project-bound Astra session with project cards and method already resolved. The additive runtime TUI requires explicit `astra tui --project PATH --invocation ID`
+against an already migrated main project and an exact saved invocation. It does not guess
+the latest invocation, adopt/migrate a project or bootstrap authority on a read. In that TUI,
 `/runtime`, `/entity`, `/messages` and `/why` open read-only runtime views. Selecting another
 Evergreen entity changes the governing runtime and creates a new invocation receipt while
 retaining the visible thread; it does not copy the previous entity's private projection.
@@ -23,7 +25,7 @@ astra runtime status|activate|release|drain
 astra message page|status|enqueue|edit-request|import
 astra projection build|retrieve|why|use-gate
 astra invocation prepare|focus|status
-astra terminal prepare|status
+astra terminal prepare|open|status
 ```
 
 `records` remains the legacy v1 fallback interface. Registration, reparenting, activation,
@@ -43,19 +45,31 @@ not grant the sender edit rights. Cross-replica imports require an already revie
 
 ## Provider boundary and recovery
 
-`terminal prepare` is terminal-first. Astra verifies a supported, locally authenticated
-subscription CLI, writes a private projection handoff, and opens a terminal in the project
-directory with only the six `ASTRA_*` identity/projection variables. The operator invokes
-Codex or Claude manually. Astra never starts a provider from this route and never claims
-provider session identity, history, streaming events, approvals, authentication, tools,
-subagents, compaction, checkpoints, permissions, projection reading or model compliance.
-Gemini and unknown provider versions are reported unsupported unless a separately verified
-native adapter is added.
+`terminal prepare --file REQUEST.json --project PATH` preserves its v1 request.
+It verifies exact saved authority/projection bytes and returns
+`astra-terminal-handoff-preview-v1`, `status: manual-preview`, invocation `prepared`,
+`terminal_opened: false`, `provider_started: false`, `delivery: unknown` and
+`reason_code: capability-selection-required`. It supplies no provider command choices
+and does not open a terminal.
+
+`terminal open --file REQUEST.json --project PATH` is the separate explicit action.
+The strict `astra-terminal-open-request-v1` supplies project/replica, invocation,
+expected revision, retry key and explicit provider/version. Existing locally verified,
+version-pinned native capabilities and `RuntimeTerminalService` own the handoff;
+the caller cannot supply executable, argv, environment, scopes or owner grants.
+A launcher-accepted receipt means only that the terminal launcher accepted the request.
+The operator invokes the provider manually: this route never spawns it and does not
+prove terminal visibility, authentication, projection reading or model compliance.
+Unsupported providers/versions refuse without native terminal delivery. The prepared
+capability manifests currently include Codex `0.155.1` and Claude `2.1.257`; they do
+not infer support for an installed newer version such as Claude `2.1.291`. No real
+native terminal handoff was performed during this repair validation.
 
 If the terminal effect is interrupted after reservation, the invocation is
 `terminal-uncertain`. It cannot be retried blindly: reconcile the receipt explicitly, then
 prepare a new terminal. Provider-native sessions, history and controls remain provider-owned.
-Astra receipts prove only the local handoff and exact local evidence observed.
+Astra receipts prove only the local handoff and exact local evidence observed. The local
+validation uses mock capability/version observations and a mock launcher, not a real terminal.
 
 ## Compatibility and limits
 
@@ -69,3 +83,22 @@ The local reference assumes a trusted same-user host. It does not authenticate a
 Python callers, isolate credentials, prove provider attention, or infer semantic truth from
 green structural checks. See [provider ownership](PROVIDER-CAPABILITIES.md), the
 [wire interface](../astra_session/INTERFACE.md), and [verification limits](REFERENCE-LIMITS.md).
+
+## Saved authority and bounded read work
+
+Normal CLI/inspector mutation factories compose the existing services. Message sources
+and named-use gates recover exact saved invocation/principal authority. Projection
+bootstrap is limited to the registered project root with existing fixed non-agent scopes;
+requests cannot supply grants. Focus preserves scopes/owner refs and does not add target
+edit rights. A successful transport response is separate from owner application or delivery.
+
+The scheduler rechecks its trusted clock in write transactions before completion.
+Expired handlers cannot publish staged local/provider effects. Matching provider outcomes
+and terminal mailbox completion share one transaction; recovery of historical separately
+staged outcomes uses their exact saved identity/result without replaying the handler.
+
+Projection pages fetch `page_size + 1` indexed metadata rows and never select prompt text.
+At page size one, 1,000 synthetic records materialize two rows rather than 1,001. SQL count
+work still visits matching index entries; old denormalized receipt JSON is parsed/trimmed
+inside SQLite and can scale with its byte size. This bounds Python rows/materialization,
+not every SQL operation or SQLite native allocation. No read silently migrates old data.

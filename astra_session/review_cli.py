@@ -143,31 +143,79 @@ def _session(store: Store, project: ProjectTarget, session_id: str | None) -> di
     )
 
 
-def selected_sources(session: dict | None, work_ref: str) -> list[dict]:
-    """No ambient discovery or relabeling old logs from today's selection."""
+def selected_sources(
+    session: dict | None, work_ref: str, *, project_ref: ProjectRef | None = None
+) -> list[dict]:
+    """Bind verified saved launches, never reinterpret logs from current selection."""
     result = []
     record = session or {}
+    from .project_scope import load_project_ref, resolve_project
+
+    selected = project_ref
+    if selected is None and record.get("replica_id"):
+        private_root = record.get("private_state_root")
+        private_path = Path(private_root) if isinstance(private_root, str) else None
+        selected = resolve_project(
+            Path(record["project"]),
+            record.get("project_id"),
+            state_root=private_path.parent.parent if private_path is not None else None,
+        )
+    if selected is not None:
+        load_project_ref(selected)
+        if (
+            record.get("project") != str(selected.repository)
+            or record.get("project_id") != selected.project_id
+            or (
+                selected.kind == "internal"
+                and (
+                    record.get("replica_id") != selected.require_replica()
+                    or record.get("private_state_root") != str(selected.private_state_root)
+                )
+            )
+        ):
+            raise ValueError("Native source is not bound to the selected project replica")
     for source in record.get("sources", []):
         if source.get("work_ref") != work_ref:
             continue
         source = dict(source)
-        if "launch_id" not in source and source.get("run_id"):
+        launch_id = source.get("launch_id") or source.get("run_id")
+        if launch_id:
             receipt = next(
                 (
                     item
                     for item in record.get("launches", [])
-                    if item["id"] == source["run_id"]
-                    and item["provider"] == source["provider"]
-                    and item.get("work_ref") == work_ref
+                    if item["id"] == launch_id and item["provider"] == source["provider"]
                 ),
                 None,
             )
             if receipt is not None:
-                source = launch_source_binding(source, receipt, Path(record["project"]))
+                if receipt.get("work_ref") != work_ref:
+                    raise ValueError("Native source Work conflicts with its saved launch")
+                if receipt.get("log_path") not in {None, source["path"]}:
+                    raise ValueError("Native source path conflicts with its saved launch")
+                binding = launch_source_binding(source, receipt, Path(record["project"]))
+                if source.get("provider_session_id") not in {
+                    None,
+                    binding["provider_session_id"],
+                }:
+                    raise ValueError("Native source identity conflicts with its saved launch")
+                source = binding
+                if selected is not None:
+                    scope = {
+                        "project_id": selected.project_id,
+                        "project": str(selected.repository),
+                        "replica_id": selected.replica_id,
+                    }
+                    for key, value in scope.items():
+                        if source.get(key, value) != value or receipt.get(key, value) != value:
+                            raise ValueError(
+                                "Native source is not bound to the selected project replica"
+                            )
+                    source.update(scope)
             else:
-                # Saved run_id is the historical Astra namespace. Without its
-                # receipt it must never act as an explicit native run selector.
-                source.update(launch_id=source["run_id"], provider_session_id=None)
+                # Historical Astra aliases without a launch receipt never select
+                # a native run, even if supplied fields claim a current identity.
+                source.update(launch_id=launch_id, provider_session_id=None)
         result.append(source)
     return result
 
@@ -232,7 +280,11 @@ def dispatch(
                 "Specify --work REF or use astra work select REF; this session is unassigned"
             )
         if args.command == "check":
-            sources = selected_sources(session, ref)
+            sources = selected_sources(
+                session,
+                ref,
+                project_ref=store.project_ref_for_session(session["id"]) if session else None,
+            )
             if isinstance(target, ProjectRef) and target.kind == "internal":
                 sources = [
                     {**source, "project_id": source.get("project_id", target.project_id)}

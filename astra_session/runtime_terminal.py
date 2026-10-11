@@ -30,6 +30,7 @@ from .invocations import (
 )
 from .provider_capabilities import ProviderCapabilities
 from .runtime_store import RuntimeReadView
+from .store import ASTRA_CORRELATION_ENVIRONMENT_NAMES
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -325,7 +326,11 @@ class MacOSTerminalLauncher:
         completed = self._runner(
             argv,
             cwd=project,
-            env=None,
+            env={
+                key: value
+                for key, value in os.environ.items()
+                if key not in ASTRA_CORRELATION_ENVIRONMENT_NAMES
+            },
             shell=False,
             check=False,
             stdin=subprocess.DEVNULL,

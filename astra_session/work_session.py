@@ -79,6 +79,7 @@ _AUXILIARY = frozenset(
         "launch-association",
         "quiescence",
         *MANAGED_LAUNCH_PHASES,
+        "spawn-failed",
         "frozen-work-head",
         "check-result",
         "integration-candidate",
@@ -713,6 +714,7 @@ def derive_view(events: Sequence[LifecycleEvent]) -> WorkSessionView:
     blocker: str | None = None
     recovery_required = False
     managed_phase_count = 0
+    managed_spawn_failed = False
     previous = GENESIS_DIGEST
     for number, event in enumerate(events, 1):
         if (
@@ -728,11 +730,52 @@ def derive_view(events: Sequence[LifecycleEvent]) -> WorkSessionView:
         if event.kind in MANAGED_LAUNCH_PHASES:
             if (
                 state is not WorkSessionState.ACTIVE
+                or managed_spawn_failed
                 or managed_phase_count >= len(MANAGED_LAUNCH_PHASES)
                 or event.kind != MANAGED_LAUNCH_PHASES[managed_phase_count]
             ):
                 raise ValueError("Managed launch phase is out of order or inactive")
             managed_phase_count += 1
+        if event.kind == "spawn-failed":
+            requested = next(
+                (
+                    prior
+                    for prior in reversed(events[: number - 1])
+                    if prior.kind == "spawn-requested"
+                ),
+                None,
+            )
+            payload = event.payload
+            if (
+                state is not WorkSessionState.ACTIVE
+                or managed_phase_count != MANAGED_LAUNCH_PHASES.index("spawn-requested") + 1
+                or managed_spawn_failed
+                or event.payload.get("no_process") is not True
+                or set(payload)
+                != {
+                    "launch_id",
+                    "saved_session_id",
+                    "command_digest",
+                    "no_process",
+                    "error_type",
+                    "errno",
+                }
+                or not all(
+                    type(payload.get(key)) is str and 0 < len(payload[key]) <= 80
+                    for key in ("launch_id", "saved_session_id", "error_type")
+                )
+                or type(payload.get("command_digest")) is not str
+                or not _DIGEST.fullmatch(payload["command_digest"])
+                or not (payload.get("errno") is None or type(payload.get("errno")) is int)
+                or requested is None
+                or event.request_digest != requested.request_digest
+                or payload.get("launch_id") != requested.payload.get("launch_id")
+                or payload.get("command_digest") != requested.payload.get("command_digest")
+            ):
+                raise ValueError(
+                    "Managed spawn failure must reconcile one requested no-process launch"
+                )
+            managed_spawn_failed = True
         if state is WorkSessionState.ABANDONED or (
             state is WorkSessionState.FINISHED and event.kind != "cleanup"
         ):

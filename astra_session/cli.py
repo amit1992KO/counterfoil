@@ -490,7 +490,9 @@ def parser() -> argparse.ArgumentParser:
         "--plain", action="store_true", help="Use the line-oriented shell instead of the TUI"
     )
     commands = root.add_subparsers(dest="command")
-    commands.add_parser("tui", help="Open the AI-first terminal session launcher")
+    tui = commands.add_parser("tui", help="Open the terminal Workspace or exact runtime view")
+    tui.add_argument("--project", type=Path, help="Explicit project for terminal entry")
+    tui.add_argument("--invocation", help="Exact saved runtime invocation; no implicit launch")
     create = commands.add_parser(
         "open", help="Create an Astra session before opening any model"
     )
@@ -681,7 +683,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Astra TUI requires the optional Textual dependency") from exc
             from .project import discover_project
 
-            return run_tui(store, discover_project(Path.cwd()))
+            return run_tui(
+                store,
+                args.project or discover_project(Path.cwd()),
+                invocation_id=args.invocation,
+            )
         from .workspace_cli import dispatch as dispatch_workspace
         from .workspace_cli import handles as handles_workspace
 

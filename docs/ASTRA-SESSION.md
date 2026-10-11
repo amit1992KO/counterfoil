@@ -576,9 +576,16 @@ bytes in the saved session, reserves a launch, atomically publishes a v2 immutab
 then records `spawn-requested` before creating a provider process. It rechecks source,
 checkout, declaration, command, and working directory immediately before spawn. Two
 concurrent exact retries can publish only one spawn request. A crash before that request
-can resume the exact intent if pins remain fresh; after the request, recovery reports
-uncertain liveness and requires observation. A recorded PID is considered running only
-when its kernel start identity still matches, so PID reuse is not treated as continuity.
+can resume the exact intent if pins remain fresh; after the request, an uncertain
+interruption remains non-respawning and requires observation. A synchronous process-creation
+`OSError` instead records digest-bound `spawn-failed` no-process proof and matching saved
+launch failure; recovery reconciles only that exact proof. A recorded PID is considered running only
+when its captured kernel start identity still matches. An initially missing fingerprint
+remains unknown; a mismatch of a captured fingerprint or definite absence is stopped.
+Managed and legacy launches share frozen `LaunchCorrelation`, clearing all ten inherited
+Astra legacy/runtime correlation names before setting only the exact current session,
+launch, project, Work and method values. The terminal launcher clears the same inherited
+set before supplying its six explicit runtime bindings. Optional missing IDs stay absent; no task/customer identity is inferred from names or paths.
 The final ACTIVE check, process creation and probe, spawned journal event, and saved PID
 association share the repository lifecycle lock with finish quiescence. A concurrent finish
 therefore waits until the worker is registered, or the launch refuses before spawning.
@@ -785,12 +792,15 @@ native sessions with a confidence for each:
 
 | Confidence | Meaning |
 |---|---|
-| `authoritative` | The log records a working directory in this project |
+| `authoritative` | The log records a selected-owned cwd without an intervening foreign owner or excluded internal content scope |
 | `corroborated` | The recorded directory is a worktree of, or another clone of, this repository |
 | `heuristic` | No working directory was found; the Claude folder name matches this project |
 | `unresolved` | None of the above; shown only with `--all` |
 
-Discovery reads the newest 300 logs per provider, 64 KiB from the head and 256 KiB from the
+The newest-300 discovery cap does not limit exact exported
+`CLAUDE_CODE_SESSION_ID` validation. That independent bounded exact-filename lookup checks
+owned identity and refuses unsafe, unreadable, ambiguous or foreign logs; a genuinely absent
+new log can retain the explicit environment identity. Discovery reads the newest 300 logs per provider, 64 KiB from the head and 256 KiB from the
 tail, and parses only identity fields and title lines. Message bodies are never parsed.
 Skipped files are counted, not hidden. Human output is one row per session (provider, short
 ID, update time, confidence, title), an `omitted:` line with the skip counts, and any
@@ -1238,3 +1248,44 @@ supplied, exited and validated states. They retain metadata rather than raw malf
 output; only validated proposals are saved. These states do not prove model attention,
 instruction compliance, external delivery or semantic acceptance. Tests exercise local
 fixture executables and native CLI help; no live model execution is implied.
+
+
+## Local audit repair boundaries — 2026-10-07
+
+The exact saved `ProjectRef`, replica and private state now accompany TUI/guide Work,
+assessment/evidence/review and context reads, including an explicit nondefault private root.
+Internal context inventories include only that selected declaration/method/guide, not main
+entry cards or other owner context. Internal handoff reports the existing explicit
+project-scoped-service refusal instead of silently reconstructing main.
+
+Native evidence admits ordinary owned descendants but checks intervening owners and
+Codex turn-context cwd. An internal project log at repository root requires explicit
+immutable project/replica/Work/native-run association; it remains supplied association,
+not native attestation. An explicit foreign `excluded_cwds` slice retains excluded line,
+cwd and run coverage, resets cross-slice call joins and pins the whole log. Unqualified
+acceptance is blocked; qualified review preserves the omission. Native source pins also
+recheck path identities and owner marker/declaration bytes. Ordinary JSON Work and selected
+step fragments retain their transitive mandatory source/hash closure through shared schemas.
+
+Managed starts compare exact Work bytes with HEAD and the integration/base OID before
+provisioning, including hidden local changes. Routine lifecycle append/retry uses a synced
+pending generation increment and validates the complete selected chain; damaged disposable
+metadata rebuilds from all authoritative histories. This reduces unrelated reads, not
+selected-chain validation or damage-recovery work.
+
+Guide subprocesses own a separate process group through all exits. Cancellation terminates,
+escalates and reaps the child before one-job ownership releases; successful/failed parent
+exit also cleans the owned group. Canceled work does not invoke fallback. Scoped status
+inspects one selected repository; full Workspace status is single-flight background work
+with one pending refresh and explicit cache age/error. It still validates bounded shared
+private lifecycle metadata to attribute relevant sessions.
+
+The additive runtime workbench requires exact
+`astra tui --project PATH --invocation ID` against an already migrated main project;
+normal TUI entry remains Workspace. Production mutation routes recover saved authority
+and retain existing grants. `terminal prepare` v1 is a `manual-preview` with invocation
+`prepared` and delivery unknown. Separate CLI `terminal open` supplies explicit
+provider/version and uses the existing capability-backed terminal service. Launcher
+acceptance never proves provider start, authentication, terminal visibility or compliance.
+These additions are locally tested transport/adapter boundaries; final integrated checks
+and installed/live acceptance remain distinct in [verification](VERIFICATION.md).

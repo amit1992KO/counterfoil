@@ -258,6 +258,57 @@ class ProjectIsolationTests(unittest.TestCase):
         self.assertEqual(
             detail["snapshot"]["source_specs"][0]["project_id"], self.ref_a.project_id
         )
+        self.assertEqual(detail["snapshot"]["source_specs"][0]["project"], str(self.repository))
+        self.assertEqual(
+            detail["snapshot"]["source_specs"][0]["replica_id"], self.ref_a.replica_id
+        )
+        self.assertEqual(
+            detail["snapshot"]["coverage"]["native_sources"][0]["root_cwd_association"][
+                "native_runs"
+            ],
+            ["native-a"],
+        )
+        from astra_session.review_cli import selected_sources
+
+        original_source = store.read(session["id"])["sources"][0]
+        for field, value in (
+            ("project_id", self.ref_b.project_id),
+            ("project", str(self.root)),
+            ("replica_id", "another-replica"),
+            ("provider_session_id", "another-native-session"),
+        ):
+            with self.subTest(field=field):
+                store.update(
+                    session["id"],
+                    lambda record, key=field, item=value: record["sources"][0].update(
+                        {key: item}
+                    ),
+                )
+                with self.assertRaisesRegex(ValueError, "selected project|conflicts"):
+                    inspector.work_detail(work_ref)
+                store.update(
+                    session["id"],
+                    lambda record: record["sources"].__setitem__(0, dict(original_source)),
+                )
+        # A subsequent selection never rewrites an earlier launch's Work.
+        (self.repository / "content/alpha/other.json").write_text('{"title":"Other Work"}')
+        store.select_work(
+            session["id"], "file:content/alpha/other.json", project_ref=self.ref_a
+        )
+        pinned_sources = selected_sources(store.read(session["id"]), work_ref)
+        self.assertEqual(pinned_sources[0]["work_ref"], work_ref)
+        self.assertEqual(pinned_sources[0]["provider_session_id"], "native-a")
+        store.update(
+            session["id"],
+            lambda record: record["launches"][0].update(
+                work_ref="file:content/alpha/other.json"
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "Work conflicts"):
+            inspector.work_detail(work_ref)
+        store.update(
+            session["id"], lambda record: record["launches"][0].update(work_ref=work_ref)
+        )
         receipt = inspector.action(
             "/api/check",
             {

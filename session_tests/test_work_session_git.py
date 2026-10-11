@@ -1006,6 +1006,29 @@ class GitStartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "policy|integration"):
             self.preview(integration_ref="refs/heads/elsewhere")
 
+    def test_hidden_work_edit_is_not_ready_and_never_provisions(self) -> None:
+        work = self.project / "work/item.json"
+        original = work.read_bytes()
+        git("update-index", "--assume-unchanged", "work/item.json", cwd=self.project)
+        work.write_text('{"title":"hidden local Work"}\n')
+        self.assertEqual(git("status", "--porcelain", cwd=self.project), "")
+        changed = self.preview()
+        self.assertFalse(changed.ready)
+        self.assertIn("uncommitted-work-owner", changed.findings)
+        self.assertFalse(self.state.exists())
+        work.write_bytes(original)
+        ready = self.preview()
+
+        def hidden_edit(phase: str) -> None:
+            if phase == "after-provision-intent":
+                work.write_text('{"title":"hidden race"}\n')
+
+        with patch("astra_session.lifecycle._start_checkpoint", side_effect=hidden_edit):
+            with self.assertRaisesRegex(ValueError, "Work owner|committed"):
+                self.apply(ready)
+        self.assertFalse(Path(ready.worktree_path).exists())
+        self.assertEqual(git("branch", "--list", "astra/*", cwd=self.project), "")
+
     def test_assume_unchanged_manifest_cannot_weaken_committed_policy(self) -> None:
         manifest_path = self.project / ".astra/project.json"
         original = manifest_path.read_bytes()

@@ -46,6 +46,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         saved = self.store.project_session(self.repository, "Continue exact work")
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
+            await app.workers.wait_for_complete()
             self.assertEqual(app.view, "workspace")
             self.assertTrue(app.query_one("#workspace-list", OptionList).display)
             await pilot.press("r")
@@ -98,6 +99,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(size=size):
                 app = AstraTui(self.store, self.repository)
                 async with app.run_test(size=size) as pilot:
+                    await app.workers.wait_for_complete()
                     await pilot.pause()
                     self.assertEqual(
                         app.workspace_selection.project, app.workspace_view.projects[0].key
@@ -135,6 +137,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             listing = app.query_one("#workspace-list", OptionList)
             self.assertEqual(listing.option_count, 2)
             listing.highlighted = 1
@@ -208,6 +211,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             side_effect=AssertionError("provider must not start"),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.press("n")
                 self.assertEqual(app.view, "workspace-pick-work")
                 self.assertEqual(
@@ -236,6 +240,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         work = self.prepare_managed()
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
             listing = app.query_one("#workspace-picker-list", OptionList)
             listing.highlighted = 1
@@ -254,6 +259,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(120, 32)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.press("n", "enter")
                 listing = app.query_one("#workspace-picker-list", OptionList)
                 listing.highlighted = 1
@@ -296,6 +302,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.press("n", "enter")
                 listing = app.query_one("#workspace-picker-list", OptionList)
                 listing.highlighted = 1
@@ -316,6 +323,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         self.prepare_managed()
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
             listing = app.query_one("#workspace-picker-list", OptionList)
             listing.highlighted = 1
@@ -341,6 +349,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         _git(self.repository, "commit", "-m", "many skills")
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
             listing = app.query_one("#workspace-picker-list", OptionList)
             listing.highlighted = 1
@@ -356,6 +365,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         before = declaration.read_bytes()
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("c")
             self.assertEqual(app.view, "workspace-custom")
             from textual.widgets import Input
@@ -391,6 +401,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
                 await pilot.press("c")
                 app.query_one("#workspace-custom-loadout", Input).value = "default"
                 await pilot.press("enter", "enter")
@@ -402,6 +413,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.store.sessions()), 1)
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("c")
             app.query_one("#workspace-custom-loadout", Input).value = "default"
             await pilot.press("enter", "enter")
@@ -419,6 +431,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import Input
 
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("p")
             self.assertEqual(app.view, "workspace-project-create")
             app.query_one("#workspace-project-id", Input).value = "project-alpha"
@@ -455,6 +468,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import Input
 
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("p")
             app.query_one("#workspace-project-id", Input).value = "project-alpha"
             app.query_one("#workspace-project-slug", Input).value = "alpha"
@@ -497,6 +511,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             side_effect=AssertionError("provider must not start"),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
+                await app.workers.wait_for_complete()
                 detail = str(app.query_one("#workspace-detail", Static).render())
                 self.assertIn("runtime-v2-worktree-unsupported", detail)
                 await pilot.press("n", "enter")
@@ -513,6 +528,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         self.prepare_managed()
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n")
             self.assertEqual(app.view, "workspace-pick-work")
             await pilot.press("escape")
@@ -535,6 +551,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         self.prepare_managed()
         app = AstraTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
+            await app.workers.wait_for_complete()
             await pilot.press("n")
             self.assertEqual(app.view, "workspace-pick-work")
             self.repository.rename(self.root / "moved")

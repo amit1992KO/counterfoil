@@ -9,8 +9,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,11 +55,11 @@ class GuideAnswer:
 def guide_context(store: Store, session_id: str) -> dict[str, Any]:
     """Expose only bounded, named structural facts from the selected project."""
     session = store.for_launch(session_id)
-    project = Path(session["project"])
+    project = store.project_ref_for_session(session_id) or Path(session["project"])
     sources: dict[str, Any] = {
         "session": {
             "id": session_id,
-            "project": str(project),
+            "project": session["project"],
             "project_id": session.get("project_id"),
             "purpose": session.get("purpose", ""),
             "method_revision": session.get("method_revision"),
@@ -185,7 +188,37 @@ def _guide_prompt(question: str, context: dict[str, Any]) -> str:
     )
 
 
-def _run_provider(provider: str, prompt: str) -> str:
+class GuideCancelled(ValueError):
+    """The owner cancelled this guide job before its result was accepted."""
+
+
+def _stop_provider(process: subprocess.Popen) -> None:
+    """Terminate the owned process group and reap the native child."""
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        elif process.poll() is None:
+            process.terminate()
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        if os.name != "posix":
+            process.kill()
+    finally:
+        # A descendant may outlive a parent that accepted SIGTERM.
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait()
+
+
+def _run_provider(
+    provider: str, prompt: str, cancel_event: threading.Event | None = None
+) -> str:
     executable = shutil.which(provider)
     if executable is None:
         raise ValueError(f"{provider} CLI is unavailable")
@@ -227,26 +260,57 @@ def _run_provider(provider: str, prompt: str) -> str:
                 "never",
                 prompt,
             ]
-        try:
-            completed = subprocess.run(
+        cancellation = cancel_event or threading.Event()
+        if cancellation.is_set():
+            raise GuideCancelled("AI guide cancelled; no Astra action was taken")
+        # Files bound retained output in memory; check their size while running.
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            process = subprocess.Popen(
                 command,
                 cwd=folder,
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
+                stdout=stdout,
+                stderr=stderr,
+                start_new_session=os.name == "posix",
             )
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("AI guide timed out; no Astra action was taken") from exc
-        if completed.returncode != 0:
-            raise ValueError(f"{provider} guide failed; no Astra action was taken")
-        output = completed.stdout if provider == "claude" else output_path.read_text()
-        if len(output.encode()) > MAX_RESPONSE_BYTES:
-            raise ValueError("AI guide response is too large")
-        return output
+            deadline = time.monotonic() + 90
+            try:
+                while process.poll() is None:
+                    if cancellation.wait(timeout=0.05):
+                        raise GuideCancelled("AI guide cancelled; no Astra action was taken")
+                    if time.monotonic() >= deadline:
+                        raise ValueError("AI guide timed out; no Astra action was taken")
+                    if any(
+                        os.fstat(stream.fileno()).st_size > MAX_OUTPUT_BYTES
+                        for stream in (stdout, stderr)
+                    ):
+                        raise ValueError("AI guide output exceeds the response bound")
+                process.wait()
+                if cancellation.is_set():
+                    raise GuideCancelled("AI guide cancelled; no Astra action was taken")
+                if process.returncode != 0:
+                    raise ValueError(f"{provider} guide failed; no Astra action was taken")
+                if provider == "claude":
+                    stdout.seek(0)
+                    raw = stdout.read(MAX_RESPONSE_BYTES + 1)
+                else:
+                    with output_path.open("rb") as answer:
+                        raw = answer.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise ValueError("AI guide response is too large")
+                return raw.decode("utf-8")
+            finally:
+                # The parent may have exited while descendants still own work.
+                # Always close the group before releasing the single-job owner.
+                _stop_provider(process)
 
 
-def ask_guide(store: Store, session_id: str, question: str) -> GuideAnswer:
+def ask_guide(
+    store: Store,
+    session_id: str,
+    question: str,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> GuideAnswer:
     """Ask a short-lived native AI provider using only named host facts."""
     question = question.strip()
     if not question or len(question) > MAX_QUESTION:
@@ -263,7 +327,11 @@ def ask_guide(store: Store, session_id: str, question: str) -> GuideAnswer:
     failures = []
     for provider in providers:
         try:
-            return _parse_answer(_run_provider(provider, prompt), source_ids, provider)
+            return _parse_answer(
+                _run_provider(provider, prompt, cancel_event), source_ids, provider
+            )
+        except GuideCancelled:
+            raise
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             failures.append(f"{provider}: {exc}")
     raise ValueError("AI guide unavailable: " + "; ".join(failures))

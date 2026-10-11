@@ -30,6 +30,7 @@ from .project import (
     initialize,
     load_project,
     project_context,
+    project_context_for,
     project_lock,
     require_work_session_policy,
     safe_path,
@@ -310,6 +311,14 @@ def _committed_manifest_matches(project: Path, manifest: dict) -> bool:
     return committed == data
 
 
+def _work_matches_base(project: Path, relative: str, digest: str, base_oid: str) -> bool:
+    """Compare Work with the immutable commit that provisioning will check out."""
+    committed = git_bytes(
+        project, "show", f"{base_oid}:{relative}", allow_failure=True, max_output=256_001
+    )
+    return hashlib.sha256(committed).hexdigest() == digest
+
+
 def _start_path(state_root: Path, project_id: str, work_session_id: str) -> Path:
     return state_root / "worktrees" / project_id / work_session_id
 
@@ -351,8 +360,19 @@ def preview_work_session_start(
     if state_root.is_relative_to(project) or state_root.is_symlink():
         raise ValueError("Managed session state must be external and exact")
     relative, work_sha256 = _work_file(project, selected, work_ref, ref=ref)
+    work_committed = True
+    try:
+        pin = committed_file_pin(project, relative, limit=256_000)
+        work_committed = pin["sha256"] == work_sha256
+    except ValueError as exc:
+        if str(exc) != "project-not-integrated: selected source differs from committed HEAD":
+            raise
+        work_committed = False
     source_pins = _internal_pins(project, ref, relative) if ref.kind == "internal" else None
     repository = inspect_repository(project, policy, observe_remote=manifest_committed)
+    work_committed = work_committed and _work_matches_base(
+        project, relative, work_sha256, repository.integration_oid or repository.head_oid
+    )
     policy_digest = _canonical_digest(manifest["work_session"])
     work_session_id = _start_id(
         ref.project_id,
@@ -372,6 +392,8 @@ def preview_work_session_start(
     branch_ref = f"refs/heads/astra/{work_session_id}"
     worktree = _start_path(state_root, ref.project_id, work_session_id)
     findings = list(repository.findings)
+    if not work_committed:
+        findings.append("uncommitted-work-owner")
     if git_command(project, "show-ref", "--verify", branch_ref, allow_failure=True):
         findings.append("branch-collision")
     if worktree.exists() or worktree.is_symlink():
@@ -584,11 +606,17 @@ def _revalidate_start_source(plan: StartPlan, *, allow_owned_worktree: bool) -> 
     relative, work_digest = _work_file(project, selected, plan.work_ref, ref=ref)
     if work_digest != plan.work_sha256:
         raise ValueError("Work owner bytes changed during start")
+    if committed_file_pin(project, relative, limit=256_000)["sha256"] != plan.work_sha256:
+        raise ValueError("Work owner differs from committed start bytes")
     if plan.project_kind == "internal":
         if plan.source_pins != _internal_pins(project, ref, relative):
             raise ValueError("Selected project source path or bytes changed during start")
     current = inspect_repository(project, policy, observe_remote=False)
     expected = plan.repository
+    if not _work_matches_base(
+        project, relative, plan.work_sha256, expected.integration_oid or expected.head_oid
+    ):
+        raise ValueError("Work owner differs from committed start base")
     fields = (
         "project_path",
         "project_device",
@@ -1189,11 +1217,20 @@ def _source(path: Path, role: str, *, declared_context: bool = False) -> dict:
     }
 
 
-def context_inventory(project: Path) -> dict:
-    """Return exact prepared context sources; never claim model acknowledgment."""
-    project = project.expanduser().resolve(strict=True)
-    manifest = load_project(project)
-    current = project_context(project)
+def context_inventory(project: Path | ProjectRef) -> dict:
+    """Return exact selected context sources; never claim model acknowledgment."""
+    selected = project if isinstance(project, ProjectRef) else None
+    project = selected.repository if selected else project.expanduser().resolve(strict=True)
+    read_manifest = (
+        (lambda: load_project_ref(selected)) if selected else (lambda: load_project(project))
+    )
+    read_context = (
+        (lambda: project_context_for(selected))
+        if selected
+        else (lambda: project_context(project))
+    )
+    manifest = read_manifest()
+    current = read_context()
     declared = manifest.get("context", [])
     entry_roles = {
         "AGENTS.md": "project entry card",
@@ -1201,8 +1238,15 @@ def context_inventory(project: Path) -> dict:
         "GEMINI.md": "Gemini provider discovery",
     }
     sources = [
-        *[_source(project / name, entry_roles[name]) for name in ENTRY_FILES],
-        _source(safe_path(project, MANIFEST), "project manifest"),
+        *[
+            _source(project / name, entry_roles[name])
+            for name in ENTRY_FILES
+            if selected is None or selected.kind == "main"
+        ],
+        _source(
+            selected.declaration_path if selected else safe_path(project, MANIFEST),
+            "project manifest",
+        ),
         _source(safe_path(project, manifest["method_file"]), "project method"),
         _source(safe_path(project, manifest["guide_file"]), "project guide"),
         *[
@@ -1211,8 +1255,8 @@ def context_inventory(project: Path) -> dict:
         ],
     ]
     if (
-        load_project(project) != manifest
-        or project_context(project)["method_digest"] != current["method_digest"]
+        read_manifest() != manifest
+        or read_context()["method_digest"] != current["method_digest"]
     ):
         raise ValueError("Project context changed during inventory; refresh and retry")
     sources = [
@@ -1220,6 +1264,8 @@ def context_inventory(project: Path) -> dict:
             **source,
             "transport": "embedded"
             if source["declared_context"]
+            else ("embedded" if source["role"] == "project guide" else "represented")
+            if selected is not None and selected.kind == "internal"
             else source_transport(Path(source["path"]), manifest),
         }
         for source in sources

@@ -9,9 +9,11 @@ import os
 import stat
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import astra_session.work_session_store as journal_module
 from astra_session.work_session import LifecycleEvent, WorkSessionIdentity, WorkSessionState
 from astra_session.work_session_store import (
     LifecycleConflict,
@@ -117,6 +119,43 @@ class WorkSessionTests(unittest.TestCase):
         self._append("provider-spawned", 8)
         with self.assertRaises(ValueError):
             self._append("provider-spawned", 9)
+
+    def test_no_process_failure_is_bound_and_terminal_for_the_launch_only(self) -> None:
+        self._create()
+        self._append("provisioning", 1)
+        self._append("active", 2)
+        phases = (
+            "work-session-started",
+            "loadout-pinned",
+            "launch-reserved",
+            "launch-rendered",
+            "spawn-requested",
+        )
+        for revision, phase in enumerate(phases, 3):
+            self._append(
+                phase,
+                revision,
+                payload={"launch_id": "launch", "command_digest": REQUEST_DIGEST},
+            )
+        failure = {
+            "launch_id": "launch",
+            "saved_session_id": "saved",
+            "command_digest": REQUEST_DIGEST,
+            "no_process": True,
+            "error_type": "FileNotFoundError",
+            "errno": 2,
+        }
+        with self.assertRaises(ValueError):
+            self._append("spawn-failed", 8, payload=failure | {"command_digest": OTHER_DIGEST})
+        self.assertEqual(self.store.read(self.identity.work_session_id).revision, 8)
+        self._append("spawn-failed", 8, payload=failure)
+        for phase in ("provider-spawned", "spawn-failed"):
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                self._append(phase, 9, payload=failure)
+        self._append("quiescing", 9)
+        self.assertEqual(
+            self.store.read(self.identity.work_session_id).state, WorkSessionState.QUIESCING
+        )
 
     def test_remote_required_requires_publishing_edge(self) -> None:
         identity = WorkSessionIdentity.from_dict(
@@ -479,7 +518,10 @@ class WorkSessionTests(unittest.TestCase):
 
         def fail_stage_sync(fd: int) -> None:
             nonlocal interrupted
-            if stat.S_ISREG(os.fstat(fd).st_mode) and not interrupted:
+            metadata = os.fstat(fd)
+            stages = self.state.glob("work-sessions/*/events/.stage-*.json")
+            event_stage = any(stage.stat().st_ino == metadata.st_ino for stage in stages)
+            if stat.S_ISREG(metadata.st_mode) and event_stage and not interrupted:
                 interrupted = True
                 raise OSError("crash-before-stage-fsync")
             actual_fsync(fd)
@@ -580,6 +622,23 @@ class WorkSessionTests(unittest.TestCase):
         self.assertEqual(replay, receipt)
         self.assertEqual(self.store.generation(), 2)
 
+    def test_generation_increment_crash_does_not_double_count_on_exact_retry(self) -> None:
+        self._create()
+        actual_unlink = os.unlink
+
+        def crash_before_marker_removal(name: str, **kwargs: object) -> None:
+            if name == ".generation-pending":
+                raise OSError("index committed before marker cleanup")
+            actual_unlink(name, **kwargs)
+
+        with patch.object(journal_module.os, "unlink", side_effect=crash_before_marker_removal):
+            receipt = self._append("provisioning", 1)
+        self.assertEqual(self.store.generation(), 2)
+        self.assertTrue((self.state / "work-sessions/.generation-pending").exists())
+        self.assertEqual(self._append("provisioning", 1), receipt)
+        self.assertEqual(self.store.generation(), 2)
+        self.assertFalse((self.state / "work-sessions/.generation-pending").exists())
+
     def test_corrupt_disposable_generation_is_rebuilt_after_commit(self) -> None:
         self._create()
         index = self.state / "work-sessions" / ".generation"
@@ -590,6 +649,75 @@ class WorkSessionTests(unittest.TestCase):
         self.assertEqual(
             self.store.read(self.identity.work_session_id).state, WorkSessionState.PROVISIONING
         )
+
+    def test_append_and_retry_read_only_the_selected_chain(self) -> None:
+        self._create()
+        for number in range(30):
+            self.store.create(
+                replace(self.identity, work_session_id=f"other-{number}"),
+                request_digest=REQUEST_DIGEST,
+                retry_key=f"create-other-{number}",
+            )
+        with patch.object(self.store, "_read_events", wraps=self.store._read_events) as reads:
+            receipt = self._append("provisioning", 1)
+        self.assertEqual(
+            [call.args[1] for call in reads.call_args_list], [self.identity.work_session_id]
+        )
+        with patch.object(self.store, "_read_events", wraps=self.store._read_events) as reads:
+            replay = self._append("provisioning", 1)
+        self.assertEqual(replay, receipt)
+        self.assertEqual(
+            [call.args[1] for call in reads.call_args_list], [self.identity.work_session_id]
+        )
+        self.assertEqual(self.store.generation(), 32)
+
+    def test_event_read_count_stays_bounded_across_retained_session_counts(self) -> None:
+        for retained in (1, 20, 100):
+            with self.subTest(retained=retained):
+                store = WorkSessionStore(self.root / f"retained-{retained}")
+                for number in range(retained):
+                    identifier = f"session-{number}"
+                    store.create(
+                        replace(self.identity, work_session_id=identifier),
+                        request_digest=REQUEST_DIGEST,
+                        retry_key="create",
+                    )
+                    for revision in range(1, 10):
+                        store.append(
+                            identifier,
+                            expected_revision=revision,
+                            kind="start-plan",
+                            request_digest=REQUEST_DIGEST,
+                            retry_key=f"seed-{revision}",
+                        )
+                for retry in (False, True):
+                    with patch.object(
+                        journal_module, "_read_regular", wraps=journal_module._read_regular
+                    ) as reads:
+                        store.append(
+                            "session-0",
+                            expected_revision=10,
+                            kind="start-plan",
+                            request_digest=REQUEST_DIGEST,
+                            retry_key="measured",
+                        )
+                    event_reads = [
+                        call
+                        for call in reads.call_args_list
+                        if call.args[1][0].isdigit() and call.args[1].endswith(".json")
+                    ]
+                    self.assertEqual(len(event_reads), 11, (retained, retry))
+                self.assertEqual(store.generation(), retained * 10 + 1)
+
+    def test_damaged_generation_recovery_still_validates_unrelated_chains(self) -> None:
+        self._create()
+        unrelated = replace(self.identity, work_session_id="unrelated")
+        self.store.create(unrelated, request_digest=REQUEST_DIGEST, retry_key="unrelated")
+        (self.state / "work-sessions/unrelated/events/00000001.json").write_text("broken")
+        (self.state / "work-sessions/.generation").write_text("damaged")
+        with self.assertRaises(LifecycleIntegrityError):
+            self._append("provisioning", 1)
+        self.assertEqual(self.store.read(self.identity.work_session_id).revision, 1)
 
     def test_symlink_and_regular_file_substitution_are_refused(self) -> None:
         self._create()

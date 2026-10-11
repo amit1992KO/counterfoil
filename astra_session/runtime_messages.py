@@ -459,13 +459,16 @@ class MessageService:
         lease_owner: str,
         *,
         now_at: float | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> MessageReceipt:
         """Apply a local-owner effect and its receipt in one immediate transaction."""
         message_id = _identifier(message_id, "message_id")
         lease_owner = _identifier(lease_owner, "lease_owner")
         external: tuple[MessageEnvelope, RuntimeEntity, OwnerAdapter, str] | None = None
         with self.store.transaction(write=True) as database:
-            observed = time.time() if now_at is None else now_at
+            observed = (
+                clock() if clock is not None else (time.time() if now_at is None else now_at)
+            )
             if (
                 type(observed) not in {int, float}
                 or not math.isfinite(observed)
@@ -542,6 +545,8 @@ class MessageService:
                     or not resulting_owner
                 ):
                     return self._refuse_in_transaction(database, row, "revision-conflict")
+                if clock is not None:
+                    self._claimed_row(database, message_id, lease_owner, clock())
                 self._mark_external_pending(
                     database,
                     row,
@@ -584,6 +589,8 @@ class MessageService:
                     head is not None and head["runtime_id"] != target.address.runtime_id
                 ):
                     return self._refuse_in_transaction(database, row, "revision-conflict")
+                if clock is not None:
+                    self._claimed_row(database, message_id, lease_owner, clock())
                 try:
                     saved = self.store.put_record_in_transaction(database, record)
                 except ValueError as exc:
@@ -594,6 +601,8 @@ class MessageService:
                     )
                     return self._refuse_in_transaction(database, row, reason)
                 _effect_checkpoint("after-record")
+                if clock is not None:
+                    self._claimed_row(database, message_id, lease_owner, clock())
                 return self._terminal_in_transaction(
                     database,
                     row,
@@ -650,6 +659,10 @@ class MessageService:
         lease_owner: str,
         observed: float,
     ) -> sqlite3.Row:
+        if type(observed) not in {int, float} or not math.isfinite(observed) or observed < 0:
+            raise ValueError(
+                "Trusted completion clock must return a nonnegative finite timestamp"
+            )
         row = database.execute(
             "SELECT * FROM runtime_mailbox WHERE message_id=?", (message_id,)
         ).fetchone()
@@ -827,6 +840,60 @@ class MessageService:
             if not row["awaiting_external"]:
                 raise ValueError("Message is not awaiting external reconciliation")
             return self._refuse_in_transaction(database, row, reason)
+
+    def complete_handler(
+        self,
+        receipt: MessageReceipt,
+        lease_owner: str,
+        handler_result: Mapping[str, object],
+        *,
+        requires_provider: bool,
+        clock: Callable[[], float],
+    ) -> MessageReceipt:
+        """Publish the exact handler outcome and terminal receipt atomically."""
+        message_id = receipt.envelope.message_id
+        _canonical_json(handler_result, "handler result")
+        with self.store.transaction(write=True) as database:
+            row = self._claimed_row(database, message_id, lease_owner, clock())
+            if (
+                row["digest"] != receipt.digest
+                or row["attempt_count"] != receipt.attempt_count
+                or self._receipt(row).envelope != receipt.envelope
+            ):
+                raise ValueError("Handler outcome belongs to another message claim")
+            if requires_provider:
+                self.store.save_provider_work_in_transaction(
+                    database,
+                    receipt.envelope.target,
+                    message_id,
+                    {
+                        "digest": receipt.digest,
+                        "envelope": receipt.envelope.as_dict(),
+                        "handler_result": handler_result,
+                        "requires_provider": True,
+                    },
+                )
+                result = {
+                    "status": "requires-provider",
+                    "requires_provider": True,
+                    "work_message_id": message_id,
+                    "handler_result": handler_result,
+                }
+            else:
+                result = {
+                    "status": "handled",
+                    "kind": receipt.envelope.kind.value,
+                    "handler_result": handler_result,
+                }
+            _effect_checkpoint("after-handler-outcome")
+            self._claimed_row(database, message_id, lease_owner, clock())
+            return self._terminal_in_transaction(
+                database,
+                row,
+                MessageState.RESOLVED,
+                result,
+                refusal_reason=None,
+            )
 
     def acknowledge(
         self,
