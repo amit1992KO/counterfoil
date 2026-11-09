@@ -28,7 +28,70 @@ Frontend must use textContent / safe DOM for untrusted values, no unsafe markdow
 
 `project.py` owns discovery and project-local initialization. `.astra/project.json` maps primitive owners; `primitives.py` supplies only fallback SQLite records. `project_cli.py` routes default cwd entry, explicit init, fast lifecycle commands, providers, records, graph and method apply. `providers.py` supplies native Claude/Codex/Gemini and explicit custom argv adapters.
 
-`Store.create(..., project_bound=True)` pins a session to the project identity. Internal sessions also pin the private state root and checkout replica ID; `Store.project_ref_for_session` recovers their selected reference, and `Store.for_launch` validates it before refreshing context. Legacy main `Path` sessions retain their existing reads. `Store.project_session` reuses only a matching canonical checkout and identity. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance. Main context files inside an internal content scope are refused before context assembly.
+`Store.create(..., project_bound=True)` pins a session to the project identity. Internal sessions also pin the private state root and checkout replica ID; `Store.project_ref_for_session` recovers their selected reference, and `Store.for_launch` validates it before refreshing context. Legacy main `Path` sessions retain their existing reads. `Store.project_session(project, purpose="")` is `standing_session` plus launch-time resolution of a reused session (a newly created one comes back as saved), so reuse-or-create has one lock-held loop. `Store.belongs_to(session, identity)` is the read-only identity check (path, Project ID, method source, declaration route, and for internal projects private state root and replica ID) and `Store.standing_session(project, purpose)` the lock-held reuse-or-create of a main project's Standing session; both return stored records without launch-time resolution or an Invocation write, and `session_binding.bind_session` composes them into the one entry-path binding rule. Launch snapshots preserve the exact supplied prompt and method; receipts distinguish prepared from supplied and never assert model compliance. Main context files inside an internal content scope are refused before context assembly.
+
+### Session binding
+
+`session_binding.py` is the one rule that selects the Saved session an entry path acts on.
+Everything below is public; the operator-facing rule is in `docs/ASTRA-SESSION.md` ("Session
+binding").
+
+- `BindingRequest(store, intent, environment, project=None, attached=None, explicit=None,
+  purpose="")` is a frozen request. `environment` is a mapping; only `ASTRA_SESSION_ID` is read
+  from it and an empty value is absent. `project` is an exact `ProjectRef`, an adopted main
+  `Path`, or `None` for session-addressed commands. `purpose` is capped as before. A request an
+  intent cannot serve is a caller error (plain `ValueError`, never a refusal): create fresh with
+  an explicit ID, reuse standing or create fresh with no Project, or an unadopted Project
+  (binding never adopts).
+- `Intent` (`reuse-standing`, `create-fresh`, `existing-only`, `require-explicit`) is what the
+  entry wants when nothing names a session.
+- `BindingSource` (`attached`, `explicit`, `environment`, `sole`, `standing-reused`, `created`)
+  is how the Saved session was chosen. Precedence is attached shell, then explicit ID, then the
+  environment, then the intent's fallback.
+- `bind_session(request)` returns `Bound(session, source)` (`session` is the stored record as
+  saved, never launch-resolved; `session_id` is its ID) or `Unbound()`, and raises
+  `SessionBindingRefusal`. Only `existing-only` with a Project target answers `Unbound`.
+- `require_bound(request)` returns a `Bound` for every request that cannot be unbound, so an
+  entry that never wants `Unbound` needs no narrowing of its own. It refuses with the same
+  `SessionBindingRefusal`s; asking it for `existing-only` with a Project target is a caller
+  error, and it writes nothing.
+- `names_session(request)` says whether the attached shell, an explicit ID or the environment
+  names a session (a non-empty purpose on `reuse-standing` shields the Standing session from
+  the environment). `environment_session_id(mapping)` applies the empty-is-absent rule;
+  `SESSION_ENVIRONMENT_NAME` is the variable's name.
+- `SessionBindingRefusal` is a `ValueError` whose `str()` is the operator message with its
+  next action, with `.kind` (`RefusalKind`) and `.source` (the `BindingSource` that supplied
+  the refused ID, or `None`). `RefusalKind` has nine stable kebab-case values:
+  `unknown-session`, `unreadable-session`, `foreign-project`, `project-identity-changed`,
+  `ambiguous`, `attached-conflict`, `explicit-session-required`, `no-sessions` and
+  `internal-project-needs-explicit-session`. The CLI edge prints `Astra: <message>` and exits 1;
+  an entry run with `--json` also prints `{"error": "<kind>", "schema": "astra-cli-error-v1"}`
+  on stdout (`workspace_cli.error_object`).
+
+Binding writes nothing except a Saved session it creates on purpose: no launch-time policy
+resolution, no runtime Invocation, no Managed work session. An entry that needs a
+launch-resolved record (context budget, setup proposal, provider launch) calls
+`Store.for_launch` on the bound ID itself.
+
+The process environment is read only by `cli.py`'s edge, which passes `os.environ` as the
+`environment` mapping. Below it `environment` is a required keyword-only parameter on
+`project_cli.enter`, `project_cli.dispatch`, `review_cli.dispatch`, `setup.propose_setup` and
+`cli.welcome`. `tui.run_tui` and `tui_state.startup_binding` take `environment=None` for
+positional callers, and `None` means an empty mapping (nothing is named), as everywhere else.
+
+Entry helpers built on the binding:
+
+- `cli.addressed_session(store, explicit, attached=None) -> str` is the session ID a
+  session-addressed command (`resume`, `attach`, `status`, `inspect`, `serve`,
+  `stop-inspector`, `observe`, `worker`) acts on: existing-only with no Project target and the
+  process environment, through `require_bound`.
+- `tui_state.startup_binding(store, project, environment) -> Bound | None` is the session the
+  launch environment names for TUI startup (existing-only against the entry Project, or none),
+  or `None` to show the launcher when `ASTRA_SESSION_ID` is absent. A refusal propagates so
+  startup stops instead of falling back to the launcher.
+- `tui_state.bind_chosen_session(store, session_id) -> Bound` binds a launcher pick by its exact
+  ID (existing-only, no Project, empty environment); the launch environment never overrides an
+  explicit pick.
 
 `project_creation.py` exports frozen `InternalProjectRequest`, `ProjectCreatePlan`, and
 `ProjectCreateReceipt` values. `preview_internal_project(repository, request)` reads the exact
@@ -134,7 +197,8 @@ changed reuse returns `retry-key-conflict`. An edit to declaration or source aft
 returns stale. Existing resolutions are frozen values and are not updated by a later save.
 
 `lifecycle.new_project_session(store, project, purpose="")` requires an adopted canonical
-project and calls `Store.create(..., project_bound=True)` directly, so it always allocates a
+project and creates through the Session binding's create-fresh intent, which ignores the
+launch environment and calls `Store.create(..., project_bound=True)`, so it always allocates a
 fresh session ID instead of using the purpose-reuse path. Store creation anchors directory
 operations below no-follow descriptors, creates each ID exclusively, and retries an ID collision
 without replacing existing bytes.
@@ -380,9 +444,13 @@ an explicit positive allocation gives only `within-estimate` or `exceeds-estimat
 No model window is inferred. Excluded provider surfaces and unknown capability lifecycle
 states remain explicit. TUI context and provider summaries consume this report.
 
-`setup.propose_setup(store, project, provider, session_id)` returns a validated proposal,
-receipt, exact plan and budget using captured source bytes. `preview_setup(project, proposal)`
-produces the hash-pinned plan without writes. `apply_setup(project, plan, expected_plan_digest)`
+`setup.propose_setup(store, project, provider, session_id, *, environment)` returns a
+validated proposal, receipt, exact plan and budget using captured source bytes. It binds the
+session through Session binding (current Project, explicit session required): `session_id`,
+else `ASTRA_SESSION_ID` in the `environment` mapping the caller passes (an empty mapping names
+none); it never reads the process environment, and a foreign or unknown session is a typed
+refusal.
+`preview_setup(project, proposal)` produces the hash-pinned plan without writes. `apply_setup(project, plan, expected_plan_digest)`
 owns locking, stale-pin checks, managed-byte preservation and journaled recovery. The strict
 `astra-project-setup-plan-v1` allows only three entry cards plus optional `.astra/SETUP.md`;
 owner recommendations never change the manifest.
@@ -626,11 +694,19 @@ bytes does not waive an incompatible hash declaration elsewhere in the closure.
 ## CLI, session work, exact handoffs and method 2.1.0 upgrades
 
 `review_cli.configure(commands)` and `review_cli.dispatch(args, store, project,
-session_id=None)` serve top-level CLI and the interactive shell. A resumed shell
-passes its exact session ID and canonical project; ambient cwd never chooses a
-second project/session. Read routes never adopt, create session state, or choose
-an input descriptor. CLI check passes only `selected_sources(session, work_ref)`:
-explicitly work-associated logs, never discovery or a relabeling of old logs.
+session_id=None, *, environment)` serve top-level CLI and the interactive shell.
+A resumed shell passes its exact session ID and canonical project; ambient cwd never
+chooses a second project/session. The session a command acts on is chosen by
+`session_binding.bind_session` (existing-only, Project target an exact `ProjectRef` or
+adopted `Path`): attached shell, then `--session`, then the `environment` mapping's
+`ASTRA_SESSION_ID`, which the CLI edge passes in as `os.environ`; `dispatch` itself never
+reads the process environment. A binding refusal is a typed `ValueError`. `work select`
+and `work clear` with no bound session ask again for the Project's Standing session
+(refused for an internal Project); `work list` only checks a session that was named.
+Read routes never adopt, create session state, or choose an input descriptor; in an
+unadopted project they act on no session. CLI check passes only
+`selected_sources(session, work_ref)`: explicitly work-associated logs, never discovery
+or a relabeling of old logs.
 
 `Store.select_work(session_id, work_ref, *, lane=None, worker=None)` returns
 `{session_id,project_id,work_ref,lane_ref,worker_ref}` and requires an already

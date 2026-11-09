@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from .assessment_sources import DENIED
@@ -33,6 +33,7 @@ from .project import (
     safe_path,
     validate_bridges,
 )
+from .session_binding import BindingRequest, Intent, require_bound
 from .store import RevisionConflict, Store, atomic_json, state_root
 
 SETUP_START = "<!-- ASTRA LOCAL SETUP START -->"
@@ -840,8 +841,21 @@ def run_setup_provider(
             answer.unlink()
 
 
-def propose_setup(store: Store, project: Path, provider: str, session_id: str | None) -> dict:
-    """Shared CLI/TUI orchestration with an exact session and pinned bounded input."""
+def propose_setup(
+    store: Store,
+    project: Path,
+    provider: str,
+    session_id: str | None,
+    *,
+    environment: Mapping[str, str],
+) -> dict:
+    """Shared CLI/TUI orchestration with an exact session and pinned bounded input.
+
+    The session is bound by Session binding (current Project, explicit session required):
+    ``session_id``, else the ``ASTRA_SESSION_ID`` in ``environment``. The process
+    environment is never read here: the CLI edge passes it, and an empty mapping means no
+    session is named.
+    """
     from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
     from .launch import prompt_for
     from .lifecycle import context_inventory
@@ -849,17 +863,12 @@ def propose_setup(store: Store, project: Path, provider: str, session_id: str | 
     project = _project(project)
     if provider not in {"off", "claude", "codex"}:
         raise ValueError("Setup provider must be off, claude, or codex")
-    session_id = session_id or os.environ.get("ASTRA_SESSION_ID")
-    if not session_id:
-        raise ValueError("Setup propose requires --session or ASTRA_SESSION_ID")
     with project_lock(project, write=False):
-        session = store.for_launch(session_id)
-        manifest = load_project(project)
-        if (
-            Path(session["project"]).resolve() != project
-            or session.get("project_id") != manifest["project_id"]
-        ):
-            raise ValueError("Setup session belongs to a different project")
+        request = BindingRequest(
+            store, Intent.REQUIRE_EXPLICIT, environment, project=project, explicit=session_id
+        )
+        # The budget measures the launch-resolved record, which binding does not return.
+        session = store.for_launch(require_bound(request).session_id)
         inventory = context_inventory(project)
         budget = measure_launch_context(
             session, prompt_for(session, PREFLIGHT_ATTACHMENT_ID), inventory

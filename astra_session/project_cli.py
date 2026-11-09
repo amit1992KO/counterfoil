@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from .project import (
@@ -17,6 +17,7 @@ from .project import (
     read_json,
     revise_method,
 )
+from .session_binding import BindingRequest, Intent, require_bound
 from .store import RevisionConflict, Store
 
 
@@ -27,40 +28,27 @@ def current_project() -> Path:
     return project
 
 
-def bound_session(store: Store, project: Path) -> dict | None:
-    """Honor ASTRA_SESSION_ID, the explicit launch binding select_session already honors.
-
-    Without it, provider entry reuses the project's standing session, and every
-    headless launch inherits that session's selected Work.
-    """
-    session_id = os.environ.get("ASTRA_SESSION_ID")
-    if not session_id:
-        return None
-    try:
-        session = store.for_launch(session_id)
-    except FileNotFoundError as exc:
-        raise ValueError(
-            f"ASTRA_SESSION_ID {session_id} is not saved in {store.root}; run astra sessions"
-        ) from exc
-    if (
-        session.get("project") != str(project.resolve())
-        or session.get("method_source") != "project"
-    ):
-        raise ValueError(
-            f"ASTRA_SESSION_ID {session_id} is not bound to {project}; "
-            "unset it or launch from its project"
-        )
-    return session
-
-
 def enter(
-    store: Store, project: Path, provider: str | None = None, extra: list[str] | None = None
+    store: Store,
+    project: Path,
+    provider: str | None = None,
+    extra: list[str] | None = None,
+    *,
+    environment: Mapping[str, str],
 ) -> int:
+    """Enter the Project's Saved session: the Session binding reuses its Standing session.
+
+    ``environment`` is the launch environment the binding reads ``ASTRA_SESSION_ID`` from;
+    only the CLI edge passes the process environment.
+    """
     from .cli import shell
     from .launch import launch
 
     manifest = initialize(project)
-    session = bound_session(store, project) or store.project_session(project)
+    request = BindingRequest(
+        store=store, intent=Intent.REUSE_STANDING, environment=environment, project=project
+    )
+    session = require_bound(request).session
     print(
         f"Astra project: {project}\nMethod: {manifest['method_version']} / "
         f"revision {session['method_revision']}\n"
@@ -273,7 +261,14 @@ COMMANDS = {
 }
 
 
-def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
+def dispatch(
+    args: argparse.Namespace,
+    store: Store,
+    *,
+    project: Path | None = None,
+    environment: Mapping[str, str],
+) -> int:
+    """Run one project command; ``environment`` is what the CLI edge hands the binding."""
     from .primitives import FIELDS, validate_record
 
     finish_recovery = False
@@ -532,7 +527,9 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
 
         selected = Path(args.project).expanduser().resolve(strict=True)
         if args.setup_action == "propose":
-            result = propose_setup(store, selected, args.provider, args.session)
+            result = propose_setup(
+                store, selected, args.provider, args.session, environment=environment
+            )
         else:
             file = args.proposal if args.setup_action == "preview" else args.plan
             if file.stat().st_size > MAX_PLAN_BYTES:
@@ -563,7 +560,9 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         return 0
     if args.command in {"claude", "codex", "gemini", "run"}:
         provider = args.provider if args.command == "run" else args.command
-        return enter(store, current_project(), provider, args.provider_args)
+        return enter(
+            store, current_project(), provider, args.provider_args, environment=environment
+        )
     if args.command == "records" and args.record_action == "schema":
         print(
             json.dumps(
@@ -662,17 +661,15 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
             from .launch import prompt_for
             from .lifecycle import context_inventory
 
-            session_id = args.session or os.environ.get("ASTRA_SESSION_ID")
-            if not session_id:
-                raise ValueError(
-                    "Context budget requires an explicit --session or ASTRA_SESSION_ID"
-                )
-            session = store.for_launch(session_id)
-            if (
-                Path(session["project"]).expanduser().resolve(strict=True) != project
-                or session.get("project_id") != manifest["project_id"]
-            ):
-                raise ValueError("Session belongs to a different project")
+            request = BindingRequest(
+                store,
+                Intent.REQUIRE_EXPLICIT,
+                environment,
+                project=project,
+                explicit=args.session,
+            )
+            # The budget measures the launch-resolved record, which binding does not return.
+            session = store.for_launch(require_bound(request).session_id)
             report = measure_launch_context(
                 session,
                 prompt_for(session, PREFLIGHT_ATTACHMENT_ID),
