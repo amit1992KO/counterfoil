@@ -22,6 +22,7 @@ from pathlib import Path
 from . import __version__
 from .launch import EXTERNAL_VEHICLES, launch
 from .providers import provider_names
+from .session_binding import BindingRequest, Bound, Intent, bind_session
 from .store import Store, state_root
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -146,28 +147,25 @@ def _stop_server(store: Store, session_id: str, info: dict) -> None:
     raise RuntimeError("Inspector acknowledged stop but shutdown is not yet confirmed")
 
 
-def select_session(store: Store, session_id: str | None) -> str:
-    # ASTRA_SESSION_ID is exported into every Astra-launched worker: an explicit
-    # binding made at launch, not an ambient choice made now.
-    session_id = session_id or os.environ.get("ASTRA_SESSION_ID") or None
-    if session_id:
-        try:
-            store.read(session_id)
-        except FileNotFoundError as exc:
-            raise ValueError(
-                f"Session {session_id} is not saved in {store.root}; run astra sessions"
-            ) from exc
-        return session_id
-    sessions = store.sessions()
-    if not sessions:
-        raise ValueError("No sessions yet. Run astra open /path/to/project")
-    if len(sessions) > 1:
-        listing = "\n".join(f"  {item['id']}  {item['project']}" for item in sessions)
-        raise ValueError(
-            f"{len(sessions)} saved sessions; name one (SESSION or ASTRA_SESSION_ID). "
-            "Astra does not choose for you:\n" + listing
+def addressed_session(store: Store, explicit: str | None, attached: str | None = None) -> str:
+    """The Saved session a session-addressed command acts on (Session binding, no Project).
+
+    Attached shell, then the explicit ID, then ASTRA_SESSION_ID (exported into every
+    Astra-launched worker: a binding made at launch, not an ambient choice made now), then
+    the only saved session. A refusal is a ``ValueError`` the CLI edge prints as usual.
+    """
+    bound = bind_session(
+        BindingRequest(
+            store=store,
+            intent=Intent.EXISTING_ONLY,
+            environment=os.environ,
+            attached=attached,
+            explicit=explicit,
         )
-    return sessions[0]["id"]
+    )
+    if not isinstance(bound, Bound):  # Unbound needs a Project target; none is given here.
+        raise RuntimeError("Session binding returned no session for a command with no Project")
+    return bound.session_id
 
 
 def print_status(store: Store, session_id: str, view: str = "status") -> None:
@@ -210,12 +208,7 @@ def worker_dispatch(args: argparse.Namespace, store: Store, session_id: str) -> 
     """Bind or list the workers of one named session; never of a guessed one."""
     from .launch import register_external_worker, worker_rows
 
-    requested = getattr(args, "session", None)
-    if requested and requested != session_id:
-        raise ValueError(
-            f"This shell is attached to session {session_id}; "
-            f"--session {requested} would act on a different session"
-        )
+    session_id = addressed_session(store, getattr(args, "session", None), attached=session_id)
     if args.worker_action == "register":
         identity = None
         if args.self_identity:
@@ -778,7 +771,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.terminal != "current":
                 return subprocess.call(terminal_command(store, session_id, args.terminal))
             return shell(store, session_id)
-        session_id = select_session(store, getattr(args, "session", None))
+        session_id = addressed_session(store, getattr(args, "session", None))
         if args.command == "resume":
             if args.terminal != "current":
                 return subprocess.call(terminal_command(store, session_id, args.terminal))
