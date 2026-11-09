@@ -65,7 +65,8 @@ The inventory rechecks the project manifest and context digest after collection.
 it reports an error requiring refresh instead of returning sources with mismatched metadata.
 
 `astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json` requires
-that exact saved session (or `ASTRA_SESSION_ID`) and refuses a project path or project-ID mismatch.
+that exact saved session (or `ASTRA_SESSION_ID`) and refuses one that does not belong to the
+project (path, project ID, method source or declaration route).
 It renders the same `prompt_for()` text as launch with a fixed UUID-width attachment marker. That
 marker represents the byte width of a future native launch ID; it is not a reserved launch ID and
 does not create a provider session. The report's `utf8_bytes` is exact for that Astra prompt and
@@ -1215,7 +1216,8 @@ and syncs the private copy and its directories before project writes.
 
 `astra setup propose PROJECT --provider off|claude|codex --session SESSION --json`
 returns a proposal, exact plan, budget report and receipt without writing project files.
-The selected session must belong to that exact adopted project. The bounded source
+The selected session (`--session` or `ASTRA_SESSION_ID`) must belong to that exact adopted
+project, or the command refuses. The bounded source
 inventory is pinned before generation and checked again afterwards; every admitted input
 remains pinned even when the model omits its citation. Provider `off` is deterministic.
 Each source's supplied content, hash and byte count come from the same captured bytes.

@@ -380,9 +380,12 @@ an explicit positive allocation gives only `within-estimate` or `exceeds-estimat
 No model window is inferred. Excluded provider surfaces and unknown capability lifecycle
 states remain explicit. TUI context and provider summaries consume this report.
 
-`setup.propose_setup(store, project, provider, session_id)` returns a validated proposal,
-receipt, exact plan and budget using captured source bytes. `preview_setup(project, proposal)`
-produces the hash-pinned plan without writes. `apply_setup(project, plan, expected_plan_digest)`
+`setup.propose_setup(store, project, provider, session_id, *, environment=None)` returns a
+validated proposal, receipt, exact plan and budget using captured source bytes. It binds the
+session through Session binding (current Project, explicit session required): `session_id`,
+else `ASTRA_SESSION_ID` in the `environment` mapping the caller passes; it never reads the
+process environment, and a foreign or unknown session is a typed refusal.
+`preview_setup(project, proposal)` produces the hash-pinned plan without writes. `apply_setup(project, plan, expected_plan_digest)`
 owns locking, stale-pin checks, managed-byte preservation and journaled recovery. The strict
 `astra-project-setup-plan-v1` allows only three entry cards plus optional `.astra/SETUP.md`;
 owner recommendations never change the manifest.

@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -48,6 +49,28 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(created["project"], str(self.project))
         self.assertEqual(created["method_source"], "project")
         self.assertEqual(len(Store(self.state).sessions()), 2)
+
+    def test_context_budget_binds_the_launch_environment_and_refuses_a_foreign_one(
+        self,
+    ) -> None:
+        store = Store(self.state)
+        matching = store.create(self.project, project_bound=True)
+        other = self.root / "other"
+        other.mkdir()
+        initialize(other)
+        mismatched = store.create(other, project_bound=True)
+        budget = ("context", str(self.project), "--budget", "--json")
+
+        with patch.dict(os.environ, {"ASTRA_SESSION_ID": matching["id"]}):
+            code, output, errors = self.invoke(*budget)
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(output)["session"]["id"], matching["id"])
+
+        with patch.dict(os.environ, {"ASTRA_SESSION_ID": mismatched["id"]}):
+            code, output, errors = self.invoke(*budget)
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn("Session belongs to a different project", errors)
+        self.assertIn("env -u ASTRA_SESSION_ID", errors)
 
     def test_session_start_cli_prints_retry_key_and_requires_exact_apply_digest(self) -> None:
         project = self.root / "managed"
@@ -365,14 +388,21 @@ class LifecycleCliTests(unittest.TestCase):
         code, output, errors = self.invoke("context", str(self.project), "--budget", "--json")
         self.assertEqual(code, 1)
         self.assertEqual(output, "")
-        self.assertIn("session", errors.lower())
+        self.assertIn("requires an explicit session", errors)
 
         code, output, errors = self.invoke(
             "context", str(self.project), "--budget", "--session", mismatched["id"], "--json"
         )
         self.assertEqual(code, 1)
         self.assertEqual(output, "")
-        self.assertIn("different project", errors)
+        self.assertIn("Session belongs to a different project", errors)
+
+        code, output, errors = self.invoke(
+            "context", str(self.project), "--budget", "--session", "no-such-session", "--json"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("is not saved in", errors)
 
         code, output, errors = self.invoke(
             "context",

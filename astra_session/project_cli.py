@@ -528,7 +528,9 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
 
         selected = Path(args.project).expanduser().resolve(strict=True)
         if args.setup_action == "propose":
-            result = propose_setup(store, selected, args.provider, args.session)
+            result = propose_setup(
+                store, selected, args.provider, args.session, environment=os.environ
+            )
         else:
             file = args.proposal if args.setup_action == "preview" else args.plan
             if file.stat().st_size > MAX_PLAN_BYTES:
@@ -659,18 +661,20 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
             from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
             from .launch import prompt_for
             from .lifecycle import context_inventory
+            from .session_binding import BindingRequest, Bound, Intent, bind_session
 
-            session_id = args.session or os.environ.get("ASTRA_SESSION_ID")
-            if not session_id:
-                raise ValueError(
-                    "Context budget requires an explicit --session or ASTRA_SESSION_ID"
+            bound = bind_session(
+                BindingRequest(
+                    store,
+                    Intent.REQUIRE_EXPLICIT,
+                    os.environ,
+                    project=project,
+                    explicit=args.session,
                 )
-            session = store.for_launch(session_id)
-            if (
-                Path(session["project"]).expanduser().resolve(strict=True) != project
-                or session.get("project_id") != manifest["project_id"]
-            ):
-                raise ValueError("Session belongs to a different project")
+            )
+            assert isinstance(bound, Bound)  # require-explicit never answers unbound
+            # The budget measures the launch-resolved record, which binding does not return.
+            session = store.for_launch(bound.session_id)
             report = measure_launch_context(
                 session,
                 prompt_for(session, PREFLIGHT_ATTACHMENT_ID),
