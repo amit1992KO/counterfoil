@@ -1058,6 +1058,21 @@ class SessionBindingTests(unittest.TestCase):
                 for phrase in phrases:
                     self.assertIn(phrase, str(refusal))
 
+    def test_an_ambiguity_refusal_lists_every_candidate_session(self) -> None:
+        first = self.make_session(self.store, "plain")
+        second = self.make_session(self.store, "plain-b")
+        with self.assertRaises(SessionBindingRefusal) as refusal:
+            bind_session(
+                BindingRequest(
+                    store=self.store,
+                    intent=I.EXISTING_ONLY,
+                    environment={},
+                    project=self.plain,
+                )
+            )
+        for session_id in (first, second):
+            self.assertIn(session_id, str(refusal.exception))
+
     def test_every_refusal_names_the_source_and_its_recovery_step(self) -> None:
         for field, source, recovery in (
             ("explicit", BindingSource.EXPLICIT, "astra sessions"),

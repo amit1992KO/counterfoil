@@ -395,6 +395,7 @@ def shell(store: Store, session_id: str) -> int:
                         store,
                         selected_ref or Path(current["project"]),
                         session_id,
+                        environment=os.environ,
                     )
             elif command in ("help", "?"):
                 print(HELP)
@@ -711,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in REVIEW_COMMANDS:
             from .project_cli import current_project
 
-            return dispatch_review(args, store, current_project())
+            return dispatch_review(args, store, current_project(), environment=os.environ)
         from .project_cli import COMMANDS, dispatch
 
         if args.command in COMMANDS:

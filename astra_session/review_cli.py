@@ -4,14 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from . import assessment
 from .assessment_sources import ProjectTarget, project_root
 from .handoff import pack_handoff, preview_handoff, verify_handoff
 from .project_scope import ProjectRef
+from .session_binding import (
+    BindingRequest,
+    Bound,
+    Intent,
+    RefusalKind,
+    SessionBindingRefusal,
+    bind_session,
+    environment_session_id,
+)
 from .store import Store, launch_source_binding
 
 COMMANDS = {"work", "check", "review", "handoff"}
@@ -66,81 +76,45 @@ def configure(commands: argparse._SubParsersAction) -> None:
             action.add_argument("--output", required=True)
 
 
-def project_sessions(store: Store, project: ProjectTarget) -> list[dict]:
-    """Every durable session bound to this exact project identity, newest first."""
-    from .project import load_project
-
-    root = project_root(project)
-    if not (root / ".astra/project.json").exists():
-        return []
-    identity = (
-        project.project_id
-        if isinstance(project, ProjectRef)
-        else load_project(root)["project_id"]
+def _request(
+    args: argparse.Namespace,
+    store: Store,
+    target: ProjectTarget,
+    attached: str | None,
+    environment: Mapping[str, str],
+) -> BindingRequest:
+    """Bind to the Project's existing session: attached shell, --session, then environment."""
+    return BindingRequest(
+        store=store,
+        intent=Intent.EXISTING_ONLY,
+        environment=environment,
+        project=target,
+        attached=attached,
+        explicit=getattr(args, "session", None),
     )
-    result = []
-    for entry in store.sessions():
-        if entry["project"] != str(root):
-            continue
-        current = store.read(entry["id"])
-        if current.get("project_id") == identity and current.get("method_source") == "project":
-            result.append(entry)
-    return result
 
 
-def explicit_session(args: argparse.Namespace, session_id: str | None) -> str | None:
-    """Explicit selection only: an attached shell, then --session, then the launch env.
-
-    ASTRA_SESSION_ID is exported into every Astra-launched worker, so a worker's
-    own commands act on its own session without naming it. It is an explicit
-    binding made at launch, not an ambient guess made at read time.
-    """
-    requested = getattr(args, "session", None)
-    if session_id and requested and requested != session_id:
-        raise ValueError(
-            f"This shell is attached to session {session_id}; "
-            f"--session {requested} would act on a different session"
-        )
-    return session_id or requested or os.environ.get("ASTRA_SESSION_ID") or None
-
-
-def _session(store: Store, project: ProjectTarget, session_id: str | None) -> dict | None:
-    root = project_root(project)
-    if session_id:
-        try:
-            current = store.for_launch(
-                session_id,
-                project_ref=project if isinstance(project, ProjectRef) else None,
-            )
-        except FileNotFoundError as exc:
-            raise ValueError(
-                f"Session {session_id} is not saved in {store.root}; "
-                "list the sessions this state directory holds"
-            ) from exc
-        if Path(current["project"]) != root or (
-            isinstance(project, ProjectRef) and current.get("project_id") != project.project_id
+def _bound(request: BindingRequest) -> dict | None:
+    """The bound session's record, or None when the command names none and none is sole."""
+    target = request.project
+    if (
+        target is not None
+        and not isinstance(target, ProjectRef)
+        and not (project_root(target) / ".astra/project.json").exists()
+        and not (request.attached or request.explicit)
+        and environment_session_id(request.environment) is None
+    ):
+        return None  # Reads in an unadopted project act on no session and never adopt it.
+    try:
+        result = bind_session(request)
+    except SessionBindingRefusal as refusal:
+        if (
+            request.intent is Intent.REQUIRE_EXPLICIT
+            and refusal.kind is RefusalKind.EXPLICIT_SESSION_REQUIRED
         ):
-            raise ValueError("Session belongs to a different project")
-        return current
-    # Reads never create a session or select one from another project — and never
-    # pick one of several: an unnamed choice among many is refused with the list.
-    bound = project_sessions(store, project)
-    if not bound:
-        return None
-    if len(bound) > 1:
-        listing = "\n".join(
-            f"  {entry['id']}  {entry['created_at']}  "
-            f"{entry['purpose'] or 'no purpose recorded'}"
-            for entry in bound
-        )
-        raise ValueError(
-            f"{len(bound)} Astra sessions are bound to this project. Name one with "
-            "--session ID or ASTRA_SESSION_ID; Astra does not choose for you:\n" + listing
-        )
-    return store.for_launch(
-        bound[0]["id"],
-        project_ref=project if isinstance(project, ProjectRef) else None,
-    )
+            return None
+        raise
+    return result.session if isinstance(result, Bound) else None
 
 
 def selected_sources(
@@ -225,15 +199,23 @@ def dispatch(
     store: Store,
     project: ProjectTarget,
     session_id: str | None = None,
+    *,
+    environment: Mapping[str, str] | None = None,
 ) -> int:
+    """Run a work, check, review or handoff command.
+
+    ``session_id`` is the attached shell's session; ``environment`` is the launch
+    environment the CLI edge hands in (``None`` means none: this never reads the process).
+    """
     target = project
     project = project_root(target)
-    chosen = explicit_session(args, session_id)
+    request = _request(
+        args, store, target, session_id, {} if environment is None else environment
+    )
     if args.command == "work" and args.work_action == "list":
-        # A project-wide listing needs no session selected, but a session that was
-        # named explicitly is still checked against this project before reading.
-        if chosen:
-            _session(store, target, chosen)
+        # A project-wide listing needs no session selected, so several bound sessions do
+        # not block it, but a session that was named is still checked before reading.
+        _bound(replace(request, intent=Intent.REQUIRE_EXPLICIT))
         listing = assessment.work_listing(target)
         result = listing["works"]
         for item in listing["coverage"]["omitted"]:
@@ -247,15 +229,14 @@ def dispatch(
             return 0
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    session = _session(store, target, chosen)
+    session = _bound(request)
     if args.command == "work":
         if session is None:
-            if isinstance(target, ProjectRef) and target.kind == "internal":
-                raise ValueError("Internal work selection requires a saved project session")
-            from .project import load_project
-
-            load_project(project)  # Adoption must already be explicit.
-            session = store.project_session(project)
+            # Nothing is bound yet: ask again for the Project's Standing session.
+            standing = bind_session(replace(request, intent=Intent.REUSE_STANDING))
+            if not isinstance(standing, Bound):
+                raise RuntimeError("Reuse standing always binds or refuses")
+            session = standing.session
         result = store.select_work(
             session["id"],
             args.ref if args.work_action == "select" else None,

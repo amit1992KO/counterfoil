@@ -630,11 +630,19 @@ bytes does not waive an incompatible hash declaration elsewhere in the closure.
 ## CLI, session work, exact handoffs and method 2.1.0 upgrades
 
 `review_cli.configure(commands)` and `review_cli.dispatch(args, store, project,
-session_id=None)` serve top-level CLI and the interactive shell. A resumed shell
-passes its exact session ID and canonical project; ambient cwd never chooses a
-second project/session. Read routes never adopt, create session state, or choose
-an input descriptor. CLI check passes only `selected_sources(session, work_ref)`:
-explicitly work-associated logs, never discovery or a relabeling of old logs.
+session_id=None, *, environment=None)` serve top-level CLI and the interactive shell.
+A resumed shell passes its exact session ID and canonical project; ambient cwd never
+chooses a second project/session. The session a command acts on is chosen by
+`session_binding.bind_session` (existing-only, Project target an exact `ProjectRef` or
+adopted `Path`): attached shell, then `--session`, then the `environment` mapping's
+`ASTRA_SESSION_ID`, which the CLI edge passes in as `os.environ`; `dispatch` itself never
+reads the process environment. A binding refusal is a typed `ValueError`. `work select`
+and `work clear` with no bound session ask again for the Project's Standing session
+(refused for an internal Project); `work list` only checks a session that was named.
+Read routes never adopt, create session state, or choose an input descriptor; in an
+unadopted project they act on no session. CLI check passes only
+`selected_sources(session, work_ref)`: explicitly work-associated logs, never discovery
+or a relabeling of old logs.
 
 `Store.select_work(session_id, work_ref, *, lane=None, worker=None)` returns
 `{session_id,project_id,work_ref,lane_ref,worker_ref}` and requires an already
