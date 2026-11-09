@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from .project import (
@@ -17,6 +18,7 @@ from .project import (
     read_json,
     revise_method,
 )
+from .session_binding import BindingRequest, Bound, Intent, bind_session
 from .store import RevisionConflict, Store
 
 
@@ -27,40 +29,34 @@ def current_project() -> Path:
     return project
 
 
-def bound_session(store: Store, project: Path) -> dict | None:
-    """Honor ASTRA_SESSION_ID, the explicit launch binding select_session already honors.
-
-    Without it, provider entry reuses the project's standing session, and every
-    headless launch inherits that session's selected Work.
-    """
-    session_id = os.environ.get("ASTRA_SESSION_ID")
-    if not session_id:
-        return None
-    try:
-        session = store.for_launch(session_id)
-    except FileNotFoundError as exc:
-        raise ValueError(
-            f"ASTRA_SESSION_ID {session_id} is not saved in {store.root}; run astra sessions"
-        ) from exc
-    if (
-        session.get("project") != str(project.resolve())
-        or session.get("method_source") != "project"
-    ):
-        raise ValueError(
-            f"ASTRA_SESSION_ID {session_id} is not bound to {project}; "
-            "unset it or launch from its project"
-        )
-    return session
-
-
 def enter(
-    store: Store, project: Path, provider: str | None = None, extra: list[str] | None = None
+    store: Store,
+    project: Path,
+    provider: str | None = None,
+    extra: list[str] | None = None,
+    *,
+    environment: Mapping[str, str] | None = None,
 ) -> int:
+    """Enter the Project's Saved session: the Session binding reuses its Standing session.
+
+    ``environment`` is the launch environment the binding reads ``ASTRA_SESSION_ID`` from.
+    Callers that pass none (the plain and welcome entries in ``cli.py``) get the process
+    environment; tests and embedded callers pass their own mapping.
+    """
     from .cli import shell
     from .launch import launch
 
     manifest = initialize(project)
-    session = bound_session(store, project) or store.project_session(project)
+    bound = bind_session(
+        BindingRequest(
+            store=store,
+            intent=Intent.REUSE_STANDING,
+            environment=os.environ if environment is None else environment,
+            project=project,
+        )
+    )
+    assert isinstance(bound, Bound), "reuse-standing always binds or refuses"
+    session = bound.session
     print(
         f"Astra project: {project}\nMethod: {manifest['method_version']} / "
         f"revision {session['method_revision']}\n"
@@ -563,7 +559,9 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         return 0
     if args.command in {"claude", "codex", "gemini", "run"}:
         provider = args.provider if args.command == "run" else args.command
-        return enter(store, current_project(), provider, args.provider_args)
+        return enter(
+            store, current_project(), provider, args.provider_args, environment=os.environ
+        )
     if args.command == "records" and args.record_action == "schema":
         print(
             json.dumps(

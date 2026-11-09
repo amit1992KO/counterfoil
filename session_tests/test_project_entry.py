@@ -15,12 +15,13 @@ from unittest.mock import patch
 from astra_session.cli import main
 from astra_session.observer import snapshot
 from astra_session.project import initialize, primitive_store, project_context, revise_method
+from astra_session.project_cli import enter
 from astra_session.project_creation import (
     InternalProjectRequest,
     apply_internal_project,
     preview_internal_project,
 )
-from astra_session.project_scope import resolve_project
+from astra_session.project_scope import ProjectRef, resolve_project
 from astra_session.replica import initialize_project_replica
 from astra_session.store import RevisionConflict, Store
 
@@ -82,24 +83,57 @@ class EntryTests(unittest.TestCase):
             self.assertEqual(self.cli("claude")[0], 0)
         self.assertEqual(launch.call_args.args[1], bound)
 
-    def test_provider_shortcut_refuses_an_unknown_bound_session(self) -> None:
+    def test_a_binding_refusal_prints_its_message_and_launches_nothing(self) -> None:
+        for label, argv, target in (
+            ("provider shortcut", ("claude",), "astra_session.launch.launch"),
+            ("bare entry", (), "astra_session.cli.shell"),
+        ):
+            with self.subTest(entry=label):
+                stderr = io.StringIO()
+                with (
+                    patch.dict(os.environ, {"ASTRA_SESSION_ID": "20990101-0000000000"}),
+                    patch(target, return_value=0) as launched,
+                    redirect_stderr(stderr),
+                ):
+                    code, _ = self.cli(*argv)
+                self.assertEqual(code, 1)
+                launched.assert_not_called()
+                message = stderr.getvalue()
+                self.assertIn("ASTRA_SESSION_ID 20990101-0000000000 is not saved in", message)
+                self.assertIn("env -u ASTRA_SESSION_ID", message)
+        self.assertEqual(self.store.sessions(), [])
+
+    def test_provider_shortcut_at_the_repository_root_refuses_an_internal_projects_session(
+        self,
+    ) -> None:
+        internal = self.store.create(self.adopt_internal_alpha(), "Alpha", project_bound=True)
+        stderr = io.StringIO()
+        with (
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": internal["id"]}),
+            patch("astra_session.launch.launch", return_value=0) as launch,
+            redirect_stderr(stderr),
+        ):
+            code, _ = self.cli("claude")
+        self.assertEqual(code, 1)
+        launch.assert_not_called()
+        self.assertIn("Session belongs to a different project", stderr.getvalue())
+        self.assertEqual([entry["id"] for entry in self.store.sessions()], [internal["id"]])
+
+    def test_entry_binds_by_the_environment_it_is_given_not_the_process_environment(
+        self,
+    ) -> None:
+        initialize(self.project)
+        bound = self.store.create(self.project, "Court seat", project_bound=True)["id"]
         with (
             patch.dict(os.environ, {"ASTRA_SESSION_ID": "20990101-0000000000"}),
             patch("astra_session.launch.launch", return_value=0) as launch,
+            redirect_stderr(io.StringIO()),
         ):
-            self.assertEqual(self.cli("claude")[0], 1)
-        launch.assert_not_called()
-
-    def test_provider_shortcut_refuses_a_session_bound_to_another_project(self) -> None:
-        other = self.root / "other"
-        other.mkdir()
-        foreign = self.store.project_session(initialize(other) and other)["id"]
-        with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign}),
-            patch("astra_session.launch.launch", return_value=0) as launch,
-        ):
-            self.assertEqual(self.cli("claude")[0], 1)
-        launch.assert_not_called()
+            code = enter(
+                self.store, self.project, "claude", environment={"ASTRA_SESSION_ID": bound}
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(launch.call_args.args[1], bound)
 
     def test_provider_entry_preserves_json_and_streaming_stdout(self) -> None:
         for native_output in ('{"result":"ok"}\n', "data: first\n\ndata: second\n\n"):
@@ -119,7 +153,7 @@ class EntryTests(unittest.TestCase):
                 self.assertEqual(output, native_output)
                 self.assertIn("Astra project:", stderr.getvalue())
 
-    def test_internal_project_entry_uses_selected_method_and_declaration(self) -> None:
+    def adopt_internal_alpha(self) -> ProjectRef:
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         initialize(self.project)
         (self.project / "content/alpha").mkdir(parents=True)
@@ -129,10 +163,13 @@ class EntryTests(unittest.TestCase):
         plan = preview_internal_project(self.project, request)
         apply_internal_project(self.project, request, plan.digest, request.retry_key)
         (self.project / ".astra/projects/alpha/METHOD.md").write_text("ALPHA_ENTRY_SENTINEL\n")
-        selected = initialize_project_replica(
+        return initialize_project_replica(
             resolve_project(self.project, "project-alpha"),
             "00000000-0000-4000-8000-000000000001",
         )
+
+    def test_internal_project_entry_uses_selected_method_and_declaration(self) -> None:
+        selected = self.adopt_internal_alpha()
         session = self.store.create(selected, "Alpha", project_bound=True)
         launch = self.store.for_launch(session["id"], project_ref=selected)
         self.assertEqual(launch["project_manifest"], ".astra/projects/alpha/project.json")

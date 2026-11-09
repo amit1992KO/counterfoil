@@ -154,7 +154,8 @@ astra gemini
 These shortcuts reuse the project's standing session unless `ASTRA_SESSION_ID` names one.
 Headless runs that need their own Work attribution create a session (`astra new --purpose ...`),
 select Work on it, and launch with `ASTRA_SESSION_ID=<id> astra claude -- -p ...`. The named
-session must be bound to the current project; an unknown or foreign session is refused.
+session must be bound to the current project; an unknown or foreign session is refused,
+including an internal Project's session when the shortcut runs from the repository root.
 
 Native options follow `--`, for example `astra codex -- -m MODEL_NAME`. Account setup
 stays native. A missing executable is reported; Astra does not install a provider, copy
