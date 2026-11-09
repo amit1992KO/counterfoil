@@ -33,6 +33,11 @@ choose one, or `ASTRA_TUI_GUIDE=off` to keep the deterministic TUI without AI an
 Session creation in the TUI requires an adopted project; use
 `astra init /exact/project/path` first if needed.
 
+When `ASTRA_SESSION_ID` is set, the chooser is skipped: `astra` on a terminal and `astra tui`
+open that Saved session's home with a one-line notice that the launch environment bound it, and
+refuse to start when it names a session that is unknown, belongs to another project, or whose
+project identity changed. See [Session binding](#session-binding).
+
 ## Fast local entry and prepared context
 
 The 0.7.0 lifecycle commands separate new local state from provider activity:
@@ -66,7 +71,8 @@ it reports an error requiring refresh instead of returning sources with mismatch
 
 `astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --json` requires
 that exact saved session (or `ASTRA_SESSION_ID`) and refuses one that does not belong to the
-project (path, project ID, method source or declaration route).
+project (path, project ID, method source or declaration route) with the shared
+[Session binding](#session-binding) refusal.
 It renders the same `prompt_for()` text as launch with a fixed UUID-width attachment marker. That
 marker represents the byte width of a future native launch ID; it is not a reserved launch ID and
 does not create a provider session. The report's `utf8_bytes` is exact for that Astra prompt and
@@ -152,11 +158,15 @@ astra codex
 astra gemini
 ```
 
-These shortcuts reuse the project's standing session unless `ASTRA_SESSION_ID` names one.
+These shortcuts, like `astra --plain`, ask the [Session binding](#session-binding) for the
+project's Saved session: the one `ASTRA_SESSION_ID` names, otherwise the project's Standing
+session, created when missing.
 Headless runs that need their own Work attribution create a session (`astra new --purpose ...`),
 select Work on it, and launch with `ASTRA_SESSION_ID=<id> astra claude -- -p ...`. The named
-session must be bound to the current project; an unknown or foreign session is refused,
-including an internal Project's session when the shortcut runs from the repository root.
+session must belong to the current project; an unknown or foreign session is refused, never
+replaced by the Standing session, including an internal Project's session when the shortcut
+runs from the repository root. Unset a stale variable with
+`env -u ASTRA_SESSION_ID astra claude`.
 
 Native options follow `--`, for example `astra codex -- -m MODEL_NAME`. Account setup
 stays native. A missing executable is reported; Astra does not install a provider, copy
@@ -183,12 +193,13 @@ records remain owned by the checkout and must be corrected at their owner if the
 recorded under the wrong project.
 
 The existing `astra open`, `astra resume`, `astra --plain`, direct provider, and provider-attach
-paths retain their behavior, except that `open` now follows the Session binding. Without
-`--purpose`, `open` honours `ASTRA_SESSION_ID` (an unknown or foreign session is refused, never
-replaced by the standing session; unset it with `env -u ASTRA_SESSION_ID astra open ...`) and
-otherwise reuses or creates the standing session. A non-empty `--purpose` selects that purpose's
-standing session explicitly, so the environment cannot override it. `open --source` always creates
-a fresh unbound session and ignores the environment. Use `new` when a distinct ID is required.
+paths retain their behavior, except that `open` now follows the [Session binding](#session-binding).
+Without `--purpose`, `open` honours `ASTRA_SESSION_ID` (an unknown or foreign session is refused,
+never replaced by the Standing session; unset it with `env -u ASTRA_SESSION_ID astra open ...`)
+and otherwise reuses or creates the Standing session. A non-empty `--purpose` selects that
+purpose's Standing session explicitly, so the environment cannot override it. `open --source`
+always creates a fresh unbound session and ignores the environment. Use `new` when a distinct ID
+is required.
 `resume SESSION_ID` returns to that exact saved session, while `--plain` retains the
 line-oriented shell and its explicit provider prompts.
 
@@ -196,6 +207,161 @@ To create or attach a tmux terminal, use `astra open . --terminal tmux --web`. I
 existing tmux or ordinary terminal, `astra` is sufficient. Ctrl-B then D detaches tmux
 without stopping its worker. `astra resume SESSION_ID --terminal tmux` returns to a saved
 session. `--terminal cmux` creates a cmux workspace. Typing `tmux` alone does not invoke Astra.
+
+## Session binding
+
+Every command that acts on a Saved session asks one rule which one, the **Session binding**.
+It replaced per-command variants that disagreed about precedence, about what "belongs to this
+project" means, and about wording. It selects an existing Saved session, and creates one only
+when the entry's intent says so. It never creates a Managed work session, writes lifecycle
+receipts, resolves launch policy or records a runtime Invocation. A **Standing session** is the
+one reusable Saved session per project and purpose that a project-addressed entry reuses, or
+creates when none exists; a Work checkout's managed Saved session is its Standing session.
+
+### Precedence and belonging
+
+The first source that names a session wins:
+
+1. **Attached shell.** Inside an Astra shell, that shell's own session.
+2. **Explicit ID.** `--session SESSION_ID`, or the command's `SESSION` argument.
+3. **`ASTRA_SESSION_ID`.** Every Astra launch exports it into its worker's environment, so a
+   worker's own commands act on its own session: a binding made at launch, not an ambient guess
+   made at read time. An empty value counts as unset.
+4. **The entry's intent**, when none of the above names a session.
+
+An attached ID and a different explicit ID are refused as an attached conflict; an explicit ID
+beats the environment without conflict. A named ID is never replaced by a fallback: when it is
+refused the command stops. In particular a mismatched `ASTRA_SESSION_ID` never falls back to the
+Standing session ([ADR 0003](adr/0003-launch-environment-binds-never-falls-back.md)).
+
+When an entry targets a Project, a session belongs to it only if its repository path, Project ID,
+method source (`project`) and declaration route all match the current Project. An internal
+Project's session must also match its private state root and Replica ID. A legacy session saved
+without a Project belongs to none, so Project-addressed entries refuse it when it is named and
+skip it when nothing names one. Session-addressed commands have no Project target and check only
+that the session exists and can be read, so old sessions stay usable there. A session saved for
+an earlier Project ID of the same place (after a re-adoption, for example) is refused as
+`project-identity-changed` when named and skipped when nothing names one. Reuse of the Standing
+session then creates a new one, and the stale session stays listed in `astra sessions` without
+a mark.
+
+### Intents and the entries that use them
+
+An entry's intent says what to do when nothing names a session:
+
+| Intent | Fallback | Used by |
+|---|---|---|
+| Reuse standing | The Project's Standing session for the purpose, created under a store-wide lock so concurrent entries share one. An internal Project is refused: Astra does not invent its session. | `astra claude`, `codex`, `gemini` and `run`; `astra --plain` and the plain fallback of bare `astra`; a project typed at the welcome prompt; `astra open PATH`; `work select` and `work clear` when no session is bound |
+| Create fresh | None. Always creates one project-bound session; attached, explicit and environment IDs are ignored. | `astra new`; new, bootstrap and multi-project creation in the TUI |
+| Existing only | The sole matching session. Several are refused as ambiguous and listed. With none: no session for a Project target, and `no-sessions` without one. | `resume`, `attach`, `status`, `inspect`, `serve`, `stop-inspector`, `observe` and `worker` (no Project target); `work`, `check`, `review` and `handoff` (current Project); TUI startup and the welcome prompt, only when `ASTRA_SESSION_ID` is set |
+| Require explicit | None. | `astra context --budget` and `astra setup propose`; `work list`, which needs no session but checks one that was named |
+
+- `open` with a non-empty `--purpose` selects that purpose's Standing session explicitly, so the
+  environment is not consulted. `open --source` is not a binding decision: it always creates a
+  fresh unbound session and ignores the environment.
+- With a Project target and no session, `check`, `review` and `handoff` act on none, and
+  `work select` and `work clear` ask again with reuse standing.
+- Concurrent reuse of one Standing session is safe: a second entry finds the first one's session
+  instead of creating a duplicate.
+
+### TUI and the welcome prompt
+
+`astra` on a terminal and `astra tui` honour `ASTRA_SESSION_ID`, so they agree with
+`astra --plain` whenever it is set.
+
+- A session of the entry Project opens that session's home directly, with a one-line notice that
+  the launch environment bound it. With no entry Project (for example from the home directory)
+  any readable saved session binds, as with `astra resume`.
+- An unknown, foreign or identity-changed session refuses startup with the same refusal and
+  wording as provider entry (`Astra: ...`, exit 1) before the screen renders. The TUI never falls
+  back to the chooser.
+- Explicit actions inside the TUI (choosing a listed session, creating a fresh session,
+  bootstrapping, opening a multi-project coordination) are explicit selections that the
+  environment does not override. A listed session that has vanished is refused with the same
+  wording.
+- `astra tui --project PATH --invocation ID` ignores the environment.
+- The welcome prompt (bare `astra` outside any project) opens the named session's shell, or
+  refuses, instead of prompting. Without the variable it is unchanged.
+
+Without `ASTRA_SESSION_ID`, plain entry and the TUI still differ by design: plain entry reuses or
+creates the Standing session, while the TUI shows its chooser and never picks one for you.
+
+### Refusals
+
+A refusal prints `Astra: <message>` on stderr and exits 1. It carries one of nine stable kinds
+(the refusal is a `ValueError` subclass with `.kind`), so embedded callers and tests branch on
+the reason instead of matching English; no CLI JSON error object carries the kind yet. The
+message names the source that supplied the ID (the attached shell, `--session`, or
+`ASTRA_SESSION_ID`) and gives that source's recovery step. For an ID from `ASTRA_SESSION_ID` it
+always spells out `env -u ASTRA_SESSION_ID astra ...`.
+
+| Kind | When | Recovery |
+|---|---|---|
+| `unknown-session` | The named ID is malformed (wrong format, path separators) or not saved in this state directory. | `astra sessions` lists them; name one. |
+| `unreadable-session` | The session file exists but cannot be parsed. Astra leaves it untouched. | `astra sessions`, then pick another. |
+| `foreign-project` | The named session belongs to another Project, is a legacy session bound to none (the message says so), or is an internal Project's session named from the repository root. | Name a session of this Project (`--session`, or resume one), or launch from the Project that owns it; the message names its path. |
+| `project-identity-changed` | The session was saved for an earlier Project ID (internal Project: Replica ID) of the same place. Named IDs only. | Name a session saved after the change. |
+| `ambiguous` | Nothing names a session and several match (several saved sessions without a Project target). The message lists the candidates; Astra does not choose for you. | Name one with `--session ID` or `ASTRA_SESSION_ID`. |
+| `attached-conflict` | `--session` differs from the attached shell's session. | Drop `--session`, or run the command outside that shell. |
+| `explicit-session-required` | `context --budget` or `setup propose` got neither `--session` nor `ASTRA_SESSION_ID`. | `astra sessions`, then pass `--session ID`. |
+| `no-sessions` | No Project target and the state directory holds no saved sessions. | `astra open /path/to/project`. |
+| `internal-project-needs-explicit-session` | An entry that would reuse the Standing session targets an internal Project (`work select` or `work clear` with nothing bound). | Name a session with `--session ID` or `ASTRA_SESSION_ID`; `astra sessions` lists them. |
+
+Tests and docs rely on these message phrases, so they stay stable: "is not saved in ... run
+astra sessions", "Session belongs to a different project", "Project identity changed", "Astra
+does not choose for you" and "This shell is attached to session ...".
+
+### Escaping a stale `ASTRA_SESSION_ID`
+
+There is no flag that ignores the environment. To run one command without it, use
+`env -u ASTRA_SESSION_ID astra ...`; to clear it for the rest of a shell, run
+`unset ASTRA_SESSION_ID`. Where a command accepts `--session`, that ID outranks the environment
+without conflict. Otherwise launch from the Project that owns the session.
+
+### Behaviour changes
+
+Moving every entry onto the binding changed these operator-visible behaviours.
+
+- **An internal Project's session used from the repository root is refused as a foreign
+  Project (provider and plain entry).** A Provider worker bound to an internal Project's Saved
+  session that ran `astra claude`, `codex`, `gemini`, `run` or `astra --plain` from the
+  repository root used to launch the main entry into that session, because the session's stored
+  path is the repository root. The binding now refuses it as `foreign-project` and the message
+  names the Project that owns the session. Launch from that Project or unset the variable.
+- **Main-path `work`, `check`, `review` and `handoff` compare the Project ID.** They used to
+  compare it only for an exact project reference, so a command run at the repository root
+  accepted an internal Project's session. It is now refused as `foreign-project` whether the ID
+  came from an attached shell, `--session` or `ASTRA_SESSION_ID`. A legacy session saved without a
+  Project is refused as well: a shell attached to one now fails `check`, `review`, `handoff` and
+  `work list` with "not bound to any Project" where they used to act on it. `work select` and
+  `work clear` already refused it.
+- **The TUI and the welcome prompt honour `ASTRA_SESSION_ID`.** `astra` on a terminal,
+  `astra tui` and the welcome prompt used to ignore it. They now bind it, and refuse to start on
+  an unknown, foreign or identity-changed session instead of showing the chooser (see
+  [TUI and the welcome prompt](#tui-and-the-welcome-prompt)).
+- **`astra open PATH` honours it unless `--purpose` is given.** It used to ignore it, so an
+  unknown or foreign session is now refused instead of being skipped. `open --source` and
+  `astra new` still ignore the environment.
+- **Refusals name their source and recovery.** A malformed ID reads
+  `Invalid session ID 'a/b' from ASTRA_SESSION_ID; run astra sessions, or unset it with
+  env -u ASTRA_SESSION_ID astra ...`. A session file that cannot be parsed is an
+  `unreadable-session` refusal instead of a raw parse error. An unknown session given to
+  `context --budget` or `setup propose` reads "is not saved in ..." instead of raw OS error text.
+  `work select` on an internal Project with no session now says it is an internal Project and
+  names `--session` and `ASTRA_SESSION_ID`.
+- **Deciding which session to use records no runtime Invocation.** Provider and plain entry and
+  the review, check, handoff and `work list` commands used to resolve launch policy to make that
+  decision, which wrote a runtime Invocation in a runtime-v2 project even for a read. The binding
+  no longer does, so the review, check, handoff and `work list` reads record none. Opening the
+  shell, launching a provider, `context --budget` and `setup propose` still resolve launch policy
+  themselves after binding and can record one.
+
+### Embedded callers
+
+The binding takes the launch environment as an explicit mapping and never reads the process
+environment; the CLI edge passes `os.environ`. `review_cli.dispatch`, `setup.propose_setup`,
+`cli.welcome` and `tui.run_tui` take it as an `environment` argument, and a caller that passes
+none gets no `ASTRA_SESSION_ID`. `project_cli.enter` uses the process environment when given none.
 
 ## Managed work-session journal boundary
 
@@ -1015,15 +1181,20 @@ astra work clear
 
 ### Which session these commands act on
 
-`work select`, `work clear`, `check`, `review` and all three `handoff` actions take
-`--session SESSION_ID`, and fall back to `ASTRA_SESSION_ID`, which every Astra launch
-exports into its worker's environment. That is an explicit binding made at launch, not an
-ambient guess made at read time. When neither is supplied and more than one session is
-bound to this project, the command refuses and prints the candidates with their creation
-times — it does not pick the first. Inside a resumed shell the attached session wins, and a
-`--session` naming a different one is refused rather than silently redirected. A
-project-wide `astra work list` needs no session at all, but a session named explicitly is
-still checked against the project before the listing is read.
+`work select`, `work clear`, `check`, `review` and all three `handoff` actions use the
+[Session binding](#session-binding) for the current Project: the attached shell's session, then
+`--session SESSION_ID`, then `ASTRA_SESSION_ID`, which every Astra launch exports into its
+worker's environment. That is an explicit binding made at launch, not an ambient guess made at
+read time. When none is named and more than one session is bound to this project, the command
+refuses and prints the candidates with their creation times; it does not pick the first. With
+none named and none bound, `check`, `review` and `handoff` act on no session, while
+`work select` and `work clear` reuse or create the project's Standing session (an internal
+Project is refused). Inside a resumed shell the attached session wins, and a `--session` naming a
+different one is refused as an attached conflict rather than silently redirected. A project-wide
+`astra work list` needs no session at all, but a session named explicitly is still checked
+against the project before the listing is read. A named session must belong to this exact
+Project, Project ID included even for a main-path target, so an internal Project's session or a
+legacy session saved without a Project is refused as a foreign Project.
 
 Replace the example reference/IDs with listed owner work and the saved assessment's
 actual digest; `handoffs/` must already exist and the output filename must be new.
@@ -1221,8 +1392,9 @@ and syncs the private copy and its directories before project writes.
 
 `astra setup propose PROJECT --provider off|claude|codex --session SESSION --json`
 returns a proposal, exact plan, budget report and receipt without writing project files.
-The selected session (`--session` or `ASTRA_SESSION_ID`) must belong to that exact adopted
-project, or the command refuses. The bounded source
+The selected session (`--session` or `ASTRA_SESSION_ID`; one is required) must belong to that
+exact adopted project, or the command refuses with the shared
+[Session binding](#session-binding) refusal. The bounded source
 inventory is pinned before generation and checked again afterwards; every admitted input
 remains pinned even when the model omits its citation. Provider `off` is deterministic.
 Each source's supplied content, hash and byte count come from the same captured bytes.

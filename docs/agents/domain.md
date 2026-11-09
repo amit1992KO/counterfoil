@@ -5,7 +5,7 @@ How the engineering skills should consume this repo's domain documentation when 
 ## Before exploring, read these
 
 - **`CONTEXT.md`** at the repo root: the canonical glossary (project, Evergreen entity, independent runtime, messaging, record scope, launch-projection terms). This repo uses `CONTEXT.md` in the role the skills call `GLOSSARY.md`; do not create a separate `GLOSSARY.md`.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in (0001 independent runtime per Evergreen entity, 0002 managed work sessions).
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in (0001 independent runtime per Evergreen entity, 0002 managed work sessions, 0003 the launch environment binds a session and mismatches refuse rather than fall back).
 
 If either is missing, **proceed silently**. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) adds terms to `CONTEXT.md` and new ADRs to `docs/adr/` when they actually get resolved.
 
@@ -20,7 +20,8 @@ Single-context repo:
 ├── CONTEXT.md
 ├── docs/adr/
 │   ├── 0001-independent-runtime-per-evergreen-entity.md
-│   └── 0002-managed-work-sessions.md
+│   ├── 0002-managed-work-sessions.md
+│   └── 0003-launch-environment-binds-never-falls-back.md
 ├── astra_harness/
 └── astra_session/
 ```
