@@ -15,8 +15,20 @@ from pathlib import Path
 from unittest.mock import patch
 
 from astra_session.cli import main
-from astra_session.project import initialize, project_context, revise_method
+from astra_session.project import (
+    RUNTIME_MIGRATION_PENDING,
+    SETUP_PENDING,
+    UPGRADE_PENDING,
+    initialize,
+    project_context,
+    revise_method,
+)
 from astra_session.store import Store
+
+
+def refusal_object(kind: str) -> dict[str, str]:
+    """The JSON error object a --json entry prints for a Session binding refusal."""
+    return {"schema": "astra-cli-error-v1", "error": kind}
 
 
 class LifecycleCliTests(unittest.TestCase):
@@ -153,6 +165,24 @@ class LifecycleCliTests(unittest.TestCase):
 
         self.assertEqual(len(store.sessions()), 5)
 
+    def test_new_refuses_a_project_with_an_interrupted_setup_migration_or_upgrade(self) -> None:
+        for journal, expected in (
+            (SETUP_PENDING, "Interrupted setup apply"),
+            (RUNTIME_MIGRATION_PENDING, "Interrupted runtime migration"),
+            (UPGRADE_PENDING, "Interrupted method upgrade"),
+        ):
+            with self.subTest(journal=journal):
+                pending = self.project / journal
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                pending.write_text("{}")
+                try:
+                    code, output, errors = self.invoke("new", str(self.project))
+                finally:
+                    pending.unlink()
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn(expected, errors)
+        self.assertEqual(Store(self.state).sessions(), [])
+
     def test_new_refuses_an_over_long_purpose_without_creating_a_session(self) -> None:
         code, output, errors = self.invoke("new", str(self.project), "--purpose", "x" * 4001)
 
@@ -179,7 +209,8 @@ class LifecycleCliTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"ASTRA_SESSION_ID": mismatched["id"]}):
             code, output, errors = self.invoke(*budget)
-        self.assertEqual((code, output), (1, ""))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(output), refusal_object("foreign-project"))
         self.assertIn("Session belongs to a different project", errors)
         self.assertIn("env -u ASTRA_SESSION_ID", errors)
 
@@ -498,21 +529,21 @@ class LifecycleCliTests(unittest.TestCase):
 
         code, output, errors = self.invoke("context", str(self.project), "--budget", "--json")
         self.assertEqual(code, 1)
-        self.assertEqual(output, "")
+        self.assertEqual(json.loads(output), refusal_object("explicit-session-required"))
         self.assertIn("requires an explicit session", errors)
 
         code, output, errors = self.invoke(
             "context", str(self.project), "--budget", "--session", mismatched["id"], "--json"
         )
         self.assertEqual(code, 1)
-        self.assertEqual(output, "")
+        self.assertEqual(json.loads(output), refusal_object("foreign-project"))
         self.assertIn("Session belongs to a different project", errors)
 
         code, output, errors = self.invoke(
             "context", str(self.project), "--budget", "--session", "no-such-session", "--json"
         )
         self.assertEqual(code, 1)
-        self.assertEqual(output, "")
+        self.assertEqual(json.loads(output), refusal_object("unknown-session"))
         self.assertIn("is not saved in", errors)
 
         code, output, errors = self.invoke(

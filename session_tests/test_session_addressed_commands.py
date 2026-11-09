@@ -149,6 +149,20 @@ class RefusalTests(SessionAddressedCommandCase):
         self.assertIn(f"Session {self.first} cannot be read", errors)
         self.assertIn("run astra sessions", errors)
 
+    def test_a_json_entry_prints_the_refusal_kind_and_keeps_the_message_on_stderr(self) -> None:
+        for environment, kind in ((GHOST, "unknown-session"), (None, "ambiguous")):
+            with self.subTest(kind=kind):
+                if kind == "ambiguous":
+                    self.second()
+                code, output, errors = self.run_cli(
+                    "worker", "list", "--json", environment=environment
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    json.loads(output), {"schema": "astra-cli-error-v1", "error": kind}
+                )
+                self.assertTrue(errors.startswith("Astra: "))
+
     def test_every_session_addressed_command_stops_before_acting(self) -> None:
         log = self.root / "worker.jsonl"
         log.write_text("")

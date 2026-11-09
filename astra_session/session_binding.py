@@ -7,14 +7,18 @@ Saved session (its stored record as saved, never launch-resolved) or an ``Unboun
 where the intent allows none, and raises a ``SessionBindingRefusal`` otherwise. The refusal
 is a ``ValueError`` carrying a stable ``.kind`` and, when a named ID was refused, the
 ``.source`` that supplied it, so the CLI edge keeps printing ``Astra: <message>`` and
-exiting 1 while JSON entries and the TUI can branch on the kind.
+exiting 1 while JSON entries and the TUI can branch on the kind. Only existing-only with a
+Project target can answer ``Unbound``; every other request binds or refuses, and an entry
+that never wants ``Unbound`` calls ``require_bound`` to get a ``Bound`` without narrowing
+the union by hand. ``names_session`` says whether a request names a session at all.
 
 Project target: an exact ``ProjectRef`` (main or internal), an adopted main-project ``Path``
 where no ``ProjectRef`` can be resolved, or ``None`` for session-addressed commands. With no
 target only existence and readability are checked. With a target a session is bound only
 when the Store says it belongs to that Project (path, Project ID, method source, declaration
 route; for an internal Project also private state root and Replica ID). An unadopted target
-is a caller error (plain ``ValueError``): binding never adopts.
+is a caller error (plain ``ValueError``): binding never adopts. So is an intent that needs
+a Project (reuse standing, create fresh) given none, or create fresh given an explicit ID.
 
 Precedence: attached shell, then explicit ID, then the environment's ``ASTRA_SESSION_ID``
 (empty counts as absent), then the intent's fallback. Attached and explicit IDs that differ
@@ -114,9 +118,7 @@ class BindingRequest:
     purpose: str = ""
 
     def __post_init__(self) -> None:
-        # Caller errors, not refusals: no operator input can make these requests valid.
-        if self.intent in (Intent.REUSE_STANDING, Intent.CREATE_FRESH) and self.project is None:
-            raise ValueError(f"Intent {self.intent.value} needs a Project target")
+        # A caller error, not a refusal: no operator input can make this request valid.
         if self.intent is Intent.CREATE_FRESH and self.explicit:
             raise ValueError("Intent create-fresh takes no explicit session ID")
 
@@ -139,28 +141,68 @@ class Unbound:
 
 
 def bind_session(request: BindingRequest) -> Bound | Unbound:
-    """Select the one Saved session this entry acts on, or refuse with a typed reason."""
-    store = request.store
-    identity = None if request.project is None else current_project_identity(request.project)
-    if request.intent is Intent.CREATE_FRESH:
-        # Fresh means fresh: attached, explicit and environment sources are all ignored.
-        value = store.create(request.project, request.purpose, project_bound=True)
-        return Bound(value, BindingSource.CREATED)
-    named = _named_source(request)
-    if named is not None:
-        return _bind_named(store, identity, *named)
-    if request.intent is Intent.REQUIRE_EXPLICIT:
-        raise SessionBindingRefusal(
-            RefusalKind.EXPLICIT_SESSION_REQUIRED,
-            "This command requires an explicit session: name one with --session ID or "
-            f"{SESSION_ENVIRONMENT_NAME} (astra sessions lists them)",
-        )
-    if request.intent is Intent.REUSE_STANDING:
-        return _bind_standing(request, identity)
-    return _bind_sole(store, identity)
+    """Select the one Saved session this entry acts on, or refuse with a typed reason.
+
+    Only existing-only with a Project target can answer ``Unbound``. An entry whose intent
+    never does should call ``require_bound``, which returns a ``Bound`` the type checker
+    can see.
+    """
+    if request.intent is Intent.EXISTING_ONLY and request.project is not None:
+        return _existing_only_in_project(request, request.project)
+    return require_bound(request)
 
 
-def _bind_standing(request: BindingRequest, identity: ProjectIdentity) -> Bound:
+def require_bound(request: BindingRequest) -> Bound:
+    """Bind a request that cannot answer ``Unbound``, or refuse.
+
+    Every intent but existing-only with a Project target binds or raises, so callers of
+    those intents get a ``Bound`` without narrowing the union themselves. Asking for the
+    one case that can be unbound is a caller error: use ``bind_session`` and handle it.
+    """
+    match request.intent:
+        case Intent.CREATE_FRESH:
+            return _create_fresh(request)
+        case Intent.REUSE_STANDING:
+            return _reuse_standing(request)
+        case Intent.REQUIRE_EXPLICIT:
+            return _require_explicit(request)
+        case Intent.EXISTING_ONLY:
+            if request.project is not None:
+                raise ValueError(
+                    "Existing-only with a Project target can be unbound; use bind_session"
+                )
+            return _existing_only_anywhere(request)
+
+
+def names_session(request: BindingRequest) -> bool:
+    """Whether the attached shell, an explicit ID or the environment names a session."""
+    return bool(request.attached or request.explicit or _environment_named(request))
+
+
+def _project_for(request: BindingRequest) -> Path | ProjectRef:
+    """The Project target an intent needs; a missing one is a caller error."""
+    if request.project is None:
+        raise ValueError(f"Intent {request.intent.value} needs a Project target")
+    return request.project
+
+
+def _create_fresh(request: BindingRequest) -> Bound:
+    # Fresh means fresh: attached, explicit and environment sources are all ignored.
+    project = _project_for(request)
+    # Reading the identity refuses an unadopted target (or one with an interrupted setup,
+    # migration or upgrade) before anything is written.
+    current_project_identity(project)
+    return Bound(
+        request.store.create(project, request.purpose, project_bound=True),
+        BindingSource.CREATED,
+    )
+
+
+def _reuse_standing(request: BindingRequest) -> Bound:
+    project = _project_for(request)
+    identity = current_project_identity(project)
+    if named := _named_source(request):
+        return _bind_named(request.store, identity, *named)
     if identity.internal:
         raise SessionBindingRefusal(
             RefusalKind.INTERNAL_PROJECT_NEEDS_EXPLICIT_SESSION,
@@ -168,29 +210,30 @@ def _bind_standing(request: BindingRequest, identity: ProjectIdentity) -> Bound:
             f"its session. Name one with --session ID or {SESSION_ENVIRONMENT_NAME} "
             "(astra sessions lists them)",
         )
-    standing = request.store.standing_session(request.project, request.purpose)
+    standing = request.store.standing_session(project, request.purpose)
     source = BindingSource.CREATED if standing.created else BindingSource.STANDING_REUSED
     return Bound(standing.session, source)
 
 
-def _bind_sole(store: Store, identity: ProjectIdentity | None) -> Bound | Unbound:
-    """Existing-only fallback: the one matching session, never a choice among several."""
-    if identity is None:
-        entries = store.sessions()
-        if not entries:
-            raise SessionBindingRefusal(
-                RefusalKind.NO_SESSIONS, "No sessions yet. Run astra open /path/to/project"
-            )
-        if len(entries) == 1:
-            return Bound(
-                _read_named(store, entries[0]["id"], BindingSource.SOLE), BindingSource.SOLE
-            )
-        listing = "\n".join(f"  {entry['id']}  {entry['project']}" for entry in entries)
-        raise SessionBindingRefusal(
-            RefusalKind.AMBIGUOUS,
-            f"{len(entries)} saved sessions; name one (SESSION or {SESSION_ENVIRONMENT_NAME}). "
-            f"Astra does not choose for you:\n{listing}",
-        )
+def _require_explicit(request: BindingRequest) -> Bound:
+    identity = None if request.project is None else current_project_identity(request.project)
+    if named := _named_source(request):
+        return _bind_named(request.store, identity, *named)
+    raise SessionBindingRefusal(
+        RefusalKind.EXPLICIT_SESSION_REQUIRED,
+        "This command requires an explicit session: name one with --session ID or "
+        f"{SESSION_ENVIRONMENT_NAME} (astra sessions lists them)",
+    )
+
+
+def _existing_only_in_project(
+    request: BindingRequest, project: Path | ProjectRef
+) -> Bound | Unbound:
+    """Named session, else the Project's sole matching one, else unbound, never a choice."""
+    store = request.store
+    identity = current_project_identity(project)
+    if named := _named_source(request):
+        return _bind_named(store, identity, *named)
     matches = _matching(store, identity)
     if not matches:
         return Unbound()
@@ -209,6 +252,35 @@ def _bind_sole(store: Store, identity: ProjectIdentity | None) -> Bound | Unboun
     )
 
 
+def _existing_only_anywhere(request: BindingRequest) -> Bound:
+    """Session-addressed: named session, else the only saved one, else refuse."""
+    store = request.store
+    if named := _named_source(request):
+        return _bind_named(store, None, *named)
+    entries = store.sessions()
+    if not entries:
+        raise SessionBindingRefusal(
+            RefusalKind.NO_SESSIONS, "No sessions yet. Run astra open /path/to/project"
+        )
+    if len(entries) == 1:
+        return Bound(
+            _read_named(store, entries[0]["id"], BindingSource.SOLE), BindingSource.SOLE
+        )
+    listing = "\n".join(f"  {entry['id']}  {entry['project']}" for entry in entries)
+    raise SessionBindingRefusal(
+        RefusalKind.AMBIGUOUS,
+        f"{len(entries)} saved sessions; name one (SESSION or {SESSION_ENVIRONMENT_NAME}). "
+        f"Astra does not choose for you:\n{listing}",
+    )
+
+
+def _environment_named(request: BindingRequest) -> str | None:
+    """The environment's session, unless a purpose already names the Standing session."""
+    if request.intent is Intent.REUSE_STANDING and request.purpose:
+        return None  # A purpose names the Standing session explicitly.
+    return environment_session_id(request.environment)
+
+
 def _named_source(request: BindingRequest) -> tuple[str, BindingSource] | None:
     """Precedence: attached shell, then explicit ID, then the environment."""
     attached = request.attached or None
@@ -224,10 +296,7 @@ def _named_source(request: BindingRequest) -> tuple[str, BindingSource] | None:
         return attached, BindingSource.ATTACHED
     if explicit is not None:
         return explicit, BindingSource.EXPLICIT
-    environment = environment_session_id(request.environment)
-    # A purpose names the Standing session explicitly, so the environment cannot override it.
-    if request.intent is Intent.REUSE_STANDING and request.purpose:
-        environment = None
+    environment = _environment_named(request)
     if environment is not None:
         return environment, BindingSource.ENVIRONMENT
     return None
@@ -245,14 +314,15 @@ def _bind_named(
 
 
 def _read_named(store: Store, session_id: str, source: BindingSource) -> dict:
-    subject = _subject(source, session_id)
+    words = _WORDS[source]
+    subject = words.subject.format(id=session_id)
     try:
         store.directory(session_id)
     except ValueError:
         raise SessionBindingRefusal(
             RefusalKind.UNKNOWN_SESSION,
-            f"Invalid session ID {session_id!r} from {_origin(source)}; "
-            f"run astra sessions{_unset_hint(source)}",
+            f"Invalid session ID {session_id!r} from {words.origin}; "
+            f"run astra sessions{words.unset_hint}",
             source=source,
         ) from None
     try:
@@ -260,7 +330,7 @@ def _read_named(store: Store, session_id: str, source: BindingSource) -> dict:
     except (FileNotFoundError, NotADirectoryError):
         raise SessionBindingRefusal(
             RefusalKind.UNKNOWN_SESSION,
-            f"{subject} is not saved in {store.root}; run astra sessions{_unset_hint(source)}",
+            f"{subject} is not saved in {store.root}; run astra sessions{words.unset_hint}",
             source=source,
         ) from None
     except (OSError, ValueError) as exc:
@@ -274,7 +344,7 @@ def _unreadable(subject: str, source: BindingSource, reason: str) -> SessionBind
     return SessionBindingRefusal(
         RefusalKind.UNREADABLE_SESSION,
         f"{subject} cannot be read ({reason}); run astra sessions to pick another"
-        f"{_unset_hint(source)}",
+        f"{_WORDS[source].unset_hint}",
         source=source,
     )
 
@@ -282,7 +352,7 @@ def _unreadable(subject: str, source: BindingSource, reason: str) -> SessionBind
 def _mismatch_refusal(
     mismatch: ProjectMismatch, value: dict, identity: ProjectIdentity, source: BindingSource
 ) -> SessionBindingRefusal:
-    subject = _subject(source, value["id"])
+    subject = _WORDS[source].subject.format(id=value["id"])
     mine = f"{identity.path} ({identity.project_id})"
     if mismatch is ProjectMismatch.IDENTITY_CHANGED:
         if value["project_id"] != identity.project_id:
@@ -322,35 +392,47 @@ def _matching(store: Store, identity: ProjectIdentity) -> list[dict]:
     return result
 
 
-def _origin(source: BindingSource) -> str:
-    return {
-        BindingSource.ATTACHED: "the attached shell",
-        BindingSource.EXPLICIT: "--session",
-        BindingSource.ENVIRONMENT: SESSION_ENVIRONMENT_NAME,
-    }[source]
+@dataclass(frozen=True)
+class _Words:
+    """How refusals name one binding source and the way out of it (templates, no logic)."""
+
+    origin: str  # where an invalid ID came from
+    subject: str  # the session, {id}; leads a refusal sentence
+    unset_hint: str  # appended to "run astra sessions" when the source can be unset
+    recovery: str  # the next action; {wanted} is the session to name, {launch} the way out
 
 
-def _subject(source: BindingSource, session_id: str) -> str:
-    if source is BindingSource.ENVIRONMENT:
-        return f"{SESSION_ENVIRONMENT_NAME} {session_id}"
-    if source is BindingSource.ATTACHED:
-        return f"Attached shell session {session_id}"
-    return f"Session {session_id}"
-
-
-def _unset_hint(source: BindingSource) -> str:
-    if source is BindingSource.ENVIRONMENT:
-        return f", or unset it with env -u {SESSION_ENVIRONMENT_NAME} astra ..."
-    return ""
+_NAME = SESSION_ENVIRONMENT_NAME
+_WORDS = {
+    BindingSource.ATTACHED: _Words(
+        origin="the attached shell",
+        subject="Attached shell session {id}",
+        unset_hint="",
+        recovery="Resume {wanted} (astra sessions lists them).",
+    ),
+    BindingSource.EXPLICIT: _Words(
+        origin="--session",
+        subject="Session {id}",
+        unset_hint="",
+        recovery="Run astra sessions and name {wanted} with --session.",
+    ),
+    BindingSource.ENVIRONMENT: _Words(
+        origin=_NAME,
+        subject=_NAME + " {id}",
+        unset_hint=f", or unset it with env -u {_NAME} astra ...",
+        recovery=f"Unset it with env -u {_NAME} astra ... or {{launch}}.",
+    ),
+    # The only saved session is read by ID, so an unreadable one still needs wording.
+    BindingSource.SOLE: _Words(
+        origin="the saved sessions",
+        subject="Session {id}",
+        unset_hint="",
+        recovery="Run astra sessions and name {wanted} with --session.",
+    ),
+}
 
 
 def _recovery(source: BindingSource, wanted: str, *, owner: str | None = None) -> str:
     """The next action, named for the source that supplied the refused ID."""
-    if source is BindingSource.ENVIRONMENT:
-        launch = (
-            f"launch from {owner}" if owner else f"set {SESSION_ENVIRONMENT_NAME} to {wanted}"
-        )
-        return f"Unset it with env -u {SESSION_ENVIRONMENT_NAME} astra ... or {launch}."
-    if source is BindingSource.ATTACHED:
-        return f"Resume {wanted} (astra sessions lists them)."
-    return f"Run astra sessions and name {wanted} with --session."
+    launch = f"launch from {owner}" if owner else f"set {_NAME} to {wanted}"
+    return _WORDS[source].recovery.format(wanted=wanted, launch=launch)

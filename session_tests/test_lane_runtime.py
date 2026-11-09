@@ -51,7 +51,9 @@ class LaneRuntimeCase(unittest.TestCase):
 
     def command(self, *argv: str, session_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(StringIO()) as output:
-            code = dispatch(parser().parse_args(argv), self.store, self.project, session_id)
+            code = dispatch(
+                parser().parse_args(argv), self.store, self.project, session_id, environment={}
+            )
         return code, output.getvalue()
 
 
@@ -112,6 +114,7 @@ class ExplicitSelectionTests(LaneRuntimeCase):
                 self.store,
                 elsewhere,
                 self.session["id"],
+                environment={},
             )
 
 

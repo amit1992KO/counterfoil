@@ -290,8 +290,11 @@ creates the Standing session, while the TUI shows its chooser and never picks on
 
 A refusal prints `Astra: <message>` on stderr and exits 1. It carries one of nine stable kinds
 (the refusal is a `ValueError` subclass with `.kind`), so embedded callers and tests branch on
-the reason instead of matching English; no CLI JSON error object carries the kind yet. The
-message names the source that supplied the ID (the attached shell, `--session`, or
+the reason instead of matching English. An entry run with `--json` (`setup propose`,
+`context --budget`, `check`, `review`, `handoff`, `work list`, `worker list`) also prints the
+kind on stdout as the one-line error object `{"error": "<kind>", "schema":
+"astra-cli-error-v1"}`, so a script branches on `error` and still gets the message on stderr.
+The message names the source that supplied the ID (the attached shell, `--session`, or
 `ASTRA_SESSION_ID`) and gives that source's recovery step. For an ID from `ASTRA_SESSION_ID` it
 always spells out `env -u ASTRA_SESSION_ID astra ...`.
 
@@ -359,9 +362,10 @@ Moving every entry onto the binding changed these operator-visible behaviours.
 ### Embedded callers
 
 The binding takes the launch environment as an explicit mapping and never reads the process
-environment; the CLI edge passes `os.environ`. `review_cli.dispatch`, `setup.propose_setup`,
-`cli.welcome` and `tui.run_tui` take it as an `environment` argument, and a caller that passes
-none gets no `ASTRA_SESSION_ID`. `project_cli.enter` uses the process environment when given none.
+environment; only the CLI edge passes `os.environ`. `project_cli.enter`,
+`project_cli.dispatch`, `review_cli.dispatch`, `setup.propose_setup` and `cli.welcome` require
+it as a keyword-only `environment` argument. `tui.run_tui` takes it optionally, and a caller
+that passes none (`None`) gets an empty mapping, so no `ASTRA_SESSION_ID`.
 
 ## Managed work-session journal boundary
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -18,7 +17,7 @@ from .project import (
     read_json,
     revise_method,
 )
-from .session_binding import BindingRequest, Bound, Intent, bind_session
+from .session_binding import BindingRequest, Intent, require_bound
 from .store import RevisionConflict, Store
 
 
@@ -35,28 +34,21 @@ def enter(
     provider: str | None = None,
     extra: list[str] | None = None,
     *,
-    environment: Mapping[str, str] | None = None,
+    environment: Mapping[str, str],
 ) -> int:
     """Enter the Project's Saved session: the Session binding reuses its Standing session.
 
-    ``environment`` is the launch environment the binding reads ``ASTRA_SESSION_ID`` from.
-    Callers that pass none (the plain and welcome entries in ``cli.py``) get the process
-    environment; tests and embedded callers pass their own mapping.
+    ``environment`` is the launch environment the binding reads ``ASTRA_SESSION_ID`` from;
+    only the CLI edge passes the process environment.
     """
     from .cli import shell
     from .launch import launch
 
     manifest = initialize(project)
-    bound = bind_session(
-        BindingRequest(
-            store=store,
-            intent=Intent.REUSE_STANDING,
-            environment=os.environ if environment is None else environment,
-            project=project,
-        )
+    request = BindingRequest(
+        store=store, intent=Intent.REUSE_STANDING, environment=environment, project=project
     )
-    assert isinstance(bound, Bound), "reuse-standing always binds or refuses"
-    session = bound.session
+    session = require_bound(request).session
     print(
         f"Astra project: {project}\nMethod: {manifest['method_version']} / "
         f"revision {session['method_revision']}\n"
@@ -269,7 +261,14 @@ COMMANDS = {
 }
 
 
-def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = None) -> int:
+def dispatch(
+    args: argparse.Namespace,
+    store: Store,
+    *,
+    project: Path | None = None,
+    environment: Mapping[str, str],
+) -> int:
+    """Run one project command; ``environment`` is what the CLI edge hands the binding."""
     from .primitives import FIELDS, validate_record
 
     finish_recovery = False
@@ -529,7 +528,7 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
         selected = Path(args.project).expanduser().resolve(strict=True)
         if args.setup_action == "propose":
             result = propose_setup(
-                store, selected, args.provider, args.session, environment=os.environ
+                store, selected, args.provider, args.session, environment=environment
             )
         else:
             file = args.proposal if args.setup_action == "preview" else args.plan
@@ -562,7 +561,7 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
     if args.command in {"claude", "codex", "gemini", "run"}:
         provider = args.provider if args.command == "run" else args.command
         return enter(
-            store, current_project(), provider, args.provider_args, environment=os.environ
+            store, current_project(), provider, args.provider_args, environment=environment
         )
     if args.command == "records" and args.record_action == "schema":
         print(
@@ -661,20 +660,16 @@ def dispatch(args: argparse.Namespace, store: Store, *, project: Path | None = N
             from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
             from .launch import prompt_for
             from .lifecycle import context_inventory
-            from .session_binding import BindingRequest, Bound, Intent, bind_session
 
-            bound = bind_session(
-                BindingRequest(
-                    store,
-                    Intent.REQUIRE_EXPLICIT,
-                    os.environ,
-                    project=project,
-                    explicit=args.session,
-                )
+            request = BindingRequest(
+                store,
+                Intent.REQUIRE_EXPLICIT,
+                environment,
+                project=project,
+                explicit=args.session,
             )
-            assert isinstance(bound, Bound)  # require-explicit never answers unbound
             # The budget measures the launch-resolved record, which binding does not return.
-            session = store.for_launch(bound.session_id)
+            session = store.for_launch(require_bound(request).session_id)
             report = measure_launch_context(
                 session,
                 prompt_for(session, PREFLIGHT_ATTACHMENT_ID),

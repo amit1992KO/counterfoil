@@ -96,6 +96,11 @@ def _write(schema: str, result: object, *, as_json: bool) -> None:
         print(f"Astra {schema}\n{json.dumps(body['result'], ensure_ascii=False, indent=2)}")
 
 
+def error_object(code: str) -> str:
+    """The one-line ``astra-cli-error-v1`` JSON object every JSON entry prints on failure."""
+    return json.dumps({"schema": _ERROR_SCHEMA, "error": code}, sort_keys=True)
+
+
 def _error_code(error: Exception) -> str:
     if isinstance(error, CliFailure):
         return str(error)
@@ -623,7 +628,7 @@ def dispatch(args: argparse.Namespace, store: Store) -> int:
     except (ValueError, OSError, RuntimeError) as exc:
         code = _error_code(exc)
         if args.json:
-            print(json.dumps({"schema": _ERROR_SCHEMA, "error": code}, sort_keys=True))
+            print(error_object(code))
         else:
             print(f"Astra: {code}", file=sys.stderr)
         return 1

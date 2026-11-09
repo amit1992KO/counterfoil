@@ -37,6 +37,8 @@ from astra_session.session_binding import (
     Unbound,
     bind_session,
     environment_session_id,
+    names_session,
+    require_bound,
 )
 from astra_session.store import Store, current_project_identity
 from astra_session.work_session import WorkSessionIdentity
@@ -84,7 +86,7 @@ class Row:
 
 
 class SessionBindingTests(unittest.TestCase):
-    """Fixtures: a runtime-v2 plain project, one Git repository with internal projects."""
+    """Fixtures: runtime-v2 plain, other and repository Projects; internal Projects inside."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -94,14 +96,11 @@ class SessionBindingTests(unittest.TestCase):
         cls.plain = cls.root / "plain"
         cls.plain.mkdir()
         initialize(cls.plain)
-        load_or_create_replica(cls.plain)
-        preview = preview_runtime_migration(cls.plain, session_root=cls.root / "migration")
-        apply_runtime_migration(
-            cls.plain, preview["expected_digest"], session_root=cls.root / "migration"
-        )
+        cls._migrate_to_runtime_v2(cls.plain)
         cls.other = cls.root / "other"
         cls.other.mkdir()
         initialize(cls.other)
+        cls._migrate_to_runtime_v2(cls.other)
         cls.repository = cls.root / "repository"
         cls.repository.mkdir()
         subprocess.run(["git", "init", "-q", str(cls.repository)], check=True)
@@ -109,6 +108,7 @@ class SessionBindingTests(unittest.TestCase):
         cls.ref_main = initialize_project_replica(
             resolve_project(cls.repository), "00000000-0000-4000-8000-000000000000"
         )
+        cls._migrate_to_runtime_v2(cls.repository)
         for slug in ("alpha", "beta"):
             cls._internal(slug)
         cls.ref_alpha = initialize_project_replica(
@@ -121,6 +121,20 @@ class SessionBindingTests(unittest.TestCase):
         )
         cls.elsewhere = cls.root / "elsewhere"
         cls.elsewhere.mkdir()
+
+    @classmethod
+    def _migrate_to_runtime_v2(cls, project: Path) -> None:
+        """A runtime-v2 Project records an Invocation when its session is launch-resolved."""
+        load_or_create_replica(project)
+        preview = preview_runtime_migration(project, session_root=cls.root / "migration")
+        apply_runtime_migration(
+            project, preview["expected_digest"], session_root=cls.root / "migration"
+        )
+        assert cls.runtime_database(project).is_file()
+
+    @staticmethod
+    def runtime_database(project: Path) -> Path:
+        return project / ".astra/state/runtime-v2.db"
 
     @classmethod
     def _internal(cls, slug: str) -> None:
@@ -229,10 +243,30 @@ class SessionBindingTests(unittest.TestCase):
             "churn": self.churn,
         }[key]
 
-    def invocations(self) -> int:
-        database = self.plain / ".astra/state/runtime-v2.db"
-        with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
-            return connection.execute("SELECT COUNT(*) FROM runtime_invocations").fetchone()[0]
+    def invocations(self, key: str | None) -> dict[str, int]:
+        """Recorded Invocations in the row's own target's runtime database.
+
+        Every runtime-v2 fixture Project is counted too (a binding that launch-resolved some
+        other Project's session would write there), and a row with no Project target
+        watches them all. Internal Projects share their repository's runtime database.
+        """
+        own = {
+            "plain": self.plain,
+            "other": self.other,
+            "main": self.repository,
+            "main-path": self.repository,
+            "alpha": self.repository,
+            "beta": self.repository,
+        }.get(key or "")
+        counts = {}
+        for project in dict.fromkeys((own, self.plain, self.other, self.repository)):
+            if project is None:
+                continue
+            database = self.runtime_database(project)
+            with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
+                row = connection.execute("SELECT COUNT(*) FROM runtime_invocations").fetchone()
+            counts[project.name] = row[0]
+        return counts
 
     # ---- the table -------------------------------------------------------------------
 
@@ -245,9 +279,9 @@ class SessionBindingTests(unittest.TestCase):
                 return None
             return reference[1:] if reference.startswith("!") else ids[reference]
 
-        environment = {} if row.env is None else {"ASTRA_SESSION_ID": resolve(row.env)}
+        environment = {} if row.env is None else {"ASTRA_SESSION_ID": resolve(row.env) or ""}
         before_sessions = len(store.sessions())
-        before_invocations = self.invocations()
+        before_invocations = self.invocations(row.target)
         request = BindingRequest(
             store=store,
             intent=row.intent,
@@ -266,7 +300,7 @@ class SessionBindingTests(unittest.TestCase):
             1 if expected.result == "bound" and expected.session is None else 0
         )
         self.assertEqual(len(store.sessions()), grew)
-        self.assertEqual(self.invocations(), before_invocations)
+        self.assertEqual(self.invocations(row.target), before_invocations)
         if expected.result == "refused":
             self.assertIsInstance(result, SessionBindingRefusal)
             assert isinstance(result, SessionBindingRefusal)
@@ -874,12 +908,14 @@ class SessionBindingTests(unittest.TestCase):
             ("alpha", ".astra/projects/alpha/project.json"),
         ):
             with self.subTest(target=key):
+                target = self.target(key)
+                assert target is not None
                 result = bind_session(
                     BindingRequest(
                         store=self.store,
                         intent=I.CREATE_FRESH,
                         environment={},
-                        project=self.target(key),
+                        project=target,
                         purpose="Court seat",
                     )
                 )
@@ -888,9 +924,7 @@ class SessionBindingTests(unittest.TestCase):
                 self.assertEqual(result.session["project_manifest"], route)
                 self.assertEqual(result.session["method_source"], "project")
                 self.assertEqual(
-                    self.store.belongs_to(
-                        result.session, current_project_identity(self.target(key))
-                    ),
+                    self.store.belongs_to(result.session, current_project_identity(target)),
                     None,
                 )
 
@@ -918,6 +952,59 @@ class SessionBindingTests(unittest.TestCase):
             self.assertNotIsInstance(caught.exception, SessionBindingRefusal)
         self.assertEqual(self.store.sessions(), [])
         self.assertFalse((unadopted / ".astra").exists())
+
+    def test_require_bound_binds_or_refuses_and_leaves_unbound_to_bind_session(self) -> None:
+        session = self.make_session(self.store, "plain")
+        solo = Store(self.root / f"state-{uuid.uuid4().hex[:8]}")
+        self.make_session(solo, "plain")
+        for label, request in (
+            ("reuse standing", BindingRequest(self.store, I.REUSE_STANDING, {}, self.plain)),
+            ("create fresh", BindingRequest(self.store, I.CREATE_FRESH, {}, self.plain)),
+            (
+                "require explicit",
+                BindingRequest(
+                    self.store, I.REQUIRE_EXPLICIT, {}, self.plain, explicit=session
+                ),
+            ),
+            ("existing only, no Project", BindingRequest(solo, I.EXISTING_ONLY, {})),
+        ):
+            with self.subTest(label):
+                self.assertIsInstance(require_bound(request), Bound)
+        with self.assertRaises(SessionBindingRefusal) as refused:
+            require_bound(BindingRequest(self.store, I.REQUIRE_EXPLICIT, {}, self.plain))
+        self.assertIs(refused.exception.kind, K.EXPLICIT_SESSION_REQUIRED)
+        # The one request that can be Unbound is a caller error here, and writes nothing.
+        before = len(self.store.sessions())
+        with self.assertRaises(ValueError) as caught:
+            require_bound(BindingRequest(self.store, I.EXISTING_ONLY, {}, self.other))
+        self.assertNotIsInstance(caught.exception, SessionBindingRefusal)
+        self.assertEqual(len(self.store.sessions()), before)
+
+    def test_names_session_follows_the_binding_precedence_sources(self) -> None:
+        def request(intent: Intent = I.EXISTING_ONLY, **named: str) -> BindingRequest:
+            environment = {"ASTRA_SESSION_ID": named.pop("env")} if "env" in named else {}
+            return BindingRequest(self.store, intent, environment, project=self.plain, **named)
+
+        for label, value, expected in (
+            ("nothing", request(), False),
+            ("attached", request(attached="a"), True),
+            ("explicit", request(explicit="a"), True),
+            ("environment", request(env="a"), True),
+            ("empty environment", request(env=""), False),
+            ("empty attached and explicit", request(attached="", explicit=""), False),
+            (
+                "purpose beats the environment",
+                request(I.REUSE_STANDING, env="a", purpose="x"),
+                False,
+            ),
+            (
+                "purpose keeps an explicit ID",
+                request(I.REUSE_STANDING, explicit="a", purpose="x"),
+                True,
+            ),
+        ):
+            with self.subTest(label):
+                self.assertIs(names_session(value), expected)
 
     # ---- refusal wording and kinds ----------------------------------------------------
 

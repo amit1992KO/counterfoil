@@ -254,7 +254,10 @@ class ProductionCompositionTests(ProductionFixture):
             from astra_session.store import Store
 
             self.assertEqual(
-                dispatch(args, Store(self.root / "sessions"), project=self.root), 0
+                dispatch(
+                    args, Store(self.root / "sessions"), project=self.root, environment={}
+                ),
+                0,
             )
             built = json.loads(output.getvalue())
             prepared = self.facade.invocation_prepare(

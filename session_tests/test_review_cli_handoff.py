@@ -66,7 +66,9 @@ class ReviewLoopTests(unittest.TestCase):
 
     def command(self, *argv: str, session_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(StringIO()) as output:
-            code = dispatch(parser().parse_args(argv), self.store, self.project, session_id)
+            code = dispatch(
+                parser().parse_args(argv), self.store, self.project, session_id, environment={}
+            )
         return code, output.getvalue()
 
     def test_selection_is_project_bound_and_unassigned_logs_remain_unassigned(self) -> None:
@@ -197,6 +199,35 @@ class ReviewLoopTests(unittest.TestCase):
             self.assertIn(label, error.getvalue())
         self.assertEqual(self.store.read(self.session["id"]), before)
 
+    def test_json_entries_print_the_refusal_kind_and_keep_the_message_on_stderr(self) -> None:
+        foreign_project = self.root / "foreign"
+        foreign_project.mkdir()
+        project.initialize(foreign_project)
+        foreign = self.store.project_session(foreign_project)
+        before = self.store.read(self.session["id"])
+        for argv in (
+            ["check", "--work", self.ref, "--read-only", "--json"],
+            ["review", "--work", self.ref, "--json"],
+            ["handoff", "preview", "--work", self.ref, "--json"],
+            ["work", "list", "--json"],
+        ):
+            with (
+                self.subTest(argv=argv),
+                patch("astra_session.project_cli.current_project", return_value=self.project),
+                patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign["id"]}),
+                redirect_stdout(StringIO()) as output,
+                redirect_stderr(StringIO()) as error,
+            ):
+                code = main(["--state-dir", str(self.store.root), *argv])
+            self.assertEqual(code, 1)
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"schema": "astra-cli-error-v1", "error": "foreign-project"},
+            )
+            self.assertTrue(error.getvalue().startswith("Astra: "))
+            self.assertIn("Session belongs to a different project", error.getvalue())
+        self.assertEqual(self.store.read(self.session["id"]), before)
+
     def test_work_select_and_clear_with_no_bound_session_use_the_standing_session(self) -> None:
         store = Store(self.root / "fresh-state")
 
@@ -224,13 +255,18 @@ class ReviewLoopTests(unittest.TestCase):
                 ),
                 self.store,
                 bare,
+                environment={},
             )
         self.assertEqual(code, 0)
         self.assertFalse((bare / ".astra").exists())
         self.assertEqual(self.store.sessions(), before)
         with self.assertRaisesRegex(ValueError, "not adopted"):
             dispatch(
-                parser().parse_args(["work", "list"]), self.store, bare, self.session["id"]
+                parser().parse_args(["work", "list"]),
+                self.store,
+                bare,
+                self.session["id"],
+                environment={},
             )
 
     def test_native_launch_sources_reconcile_exact_reads_and_preserve_identity(self) -> None:

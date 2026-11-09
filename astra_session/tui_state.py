@@ -24,6 +24,7 @@ from .session_binding import (
     Intent,
     bind_session,
     environment_session_id,
+    require_bound,
 )
 from .store import Store, atomic_json, now
 
@@ -88,22 +89,20 @@ def startup_binding(
     Only a present ASTRA_SESSION_ID binds at startup (existing only, against the entry
     Project, or against none). Without it the launcher stays the entry, so no sole-session
     fallback ever picks for the operator. A refusal propagates: the caller refuses to
-    start rather than fall back to the launcher.
+    start rather than fall back to the launcher. ``environment`` is the mapping the CLI edge
+    passes; ``None`` is an empty mapping (nothing is named), so positional callers pass none.
     """
-    if environment is None or environment_session_id(environment) is None:
+    launch_environment = {} if environment is None else environment
+    if environment_session_id(launch_environment) is None:
         return None
-    result = bind_session(
-        BindingRequest(store, Intent.EXISTING_ONLY, environment, project=project)
-    )
+    request = BindingRequest(store, Intent.EXISTING_ONLY, launch_environment, project=project)
+    result = bind_session(request)  # A named session binds or refuses; never Unbound.
     return result if isinstance(result, Bound) else None
 
 
 def bind_chosen_session(store: Store, session_id: str) -> Bound:
     """Bind a launcher pick by its exact ID; the launch environment never overrides it."""
-    result = bind_session(BindingRequest(store, Intent.EXISTING_ONLY, {}, explicit=session_id))
-    if not isinstance(result, Bound):  # An explicit ID binds or is refused.
-        raise ValueError(f"Session {session_id} could not be bound")
-    return result
+    return require_bound(BindingRequest(store, Intent.EXISTING_ONLY, {}, explicit=session_id))
 
 
 def new_single_session(store: Store, project: Path, purpose: str = "") -> dict:

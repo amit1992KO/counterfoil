@@ -509,7 +509,13 @@ class ProjectIsolationTests(unittest.TestCase):
 
         def command(*argv: str, target: Path | ProjectRef = self.ref_a) -> tuple[int, dict]:
             with redirect_stdout(StringIO()) as output:
-                status = dispatch(parser().parse_args(list(argv)), store, target, session["id"])
+                status = dispatch(
+                    parser().parse_args(list(argv)),
+                    store,
+                    target,
+                    session["id"],
+                    environment={},
+                )
             return status, json.loads(output.getvalue())
 
         _, selection = command("work", "select", work_ref, "--lane", "alpha")
@@ -545,7 +551,9 @@ class ProjectIsolationTests(unittest.TestCase):
             (("work", "select", work), True),
             (("check", "--work", work, "--read-only"), True),
         ):
-            sources = [("attached shell", internal["id"], ())]
+            sources: list[tuple[str, str | None, tuple[str, ...]]] = [
+                ("attached shell", internal["id"], ())
+            ]
             if flag:
                 sources.append(("--session", None, ("--session", internal["id"])))
             for source, attached, named in sources:
@@ -556,6 +564,7 @@ class ProjectIsolationTests(unittest.TestCase):
                             store,
                             self.repository,
                             attached,
+                            environment={},
                         )
                     self.assertEqual(refusal.exception.kind, RefusalKind.FOREIGN_PROJECT)
         self.assertEqual(store.read(internal["id"]), before)
@@ -568,6 +577,7 @@ class ProjectIsolationTests(unittest.TestCase):
                 store,
                 self.ref_a,
                 None,
+                environment={},
             )
         self.assertEqual(
             refusal.exception.kind, RefusalKind.INTERNAL_PROJECT_NEEDS_EXPLICIT_SESSION

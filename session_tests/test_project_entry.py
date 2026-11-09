@@ -52,36 +52,19 @@ class EntryTests(unittest.TestCase):
             code = main(["--state-dir", str(self.state), *args])
         return code, stream.getvalue()
 
-    def test_bare_entry_adopts_cwd_and_reuses_only_its_bound_session(self) -> None:
-        with patch("astra_session.cli.shell", return_value=0) as shell:
+    def test_bare_entry_adopts_the_current_directory_into_a_project_bound_session(self) -> None:
+        # Which session it enters (and that a second entry reuses it) is specified at Seam 1.
+        with patch("astra_session.cli.shell", return_value=0):
             self.assertEqual(self.cli()[0], 0)
-            first = shell.call_args.args[1]
-            self.assertEqual(self.cli()[0], 0)
-            self.assertEqual(shell.call_args.args[1], first)
-        self.assertEqual(len(self.store.sessions()), 1)
-        self.assertEqual(self.store.read(first)["method_source"], "project")
+        self.assertTrue((self.project / ".astra/project.json").is_file())
+        (entry,) = self.store.sessions()
+        self.assertEqual(self.store.read(entry["id"])["method_source"], "project")
 
     def test_provider_shortcut_activates_before_launch(self) -> None:
         with patch("astra_session.launch.launch", return_value=0) as launch:
             self.assertEqual(self.cli("gemini")[0], 0)
-            sid = launch.call_args.args[1]
             self.assertEqual(launch.call_args.args[2], "gemini")
-            self.assertEqual(self.store.for_launch(sid)["project"], str(self.project))
         self.assertTrue((self.project / "GEMINI.md").exists())
-
-    def test_provider_shortcut_launches_into_the_bound_session(self) -> None:
-        initialize(self.project)
-        code, output = self.cli("new", "--purpose", "Court seat")
-        self.assertEqual(code, 0)
-        bound = json.loads(output)["id"]
-        standing = self.store.project_session(self.project)["id"]
-        self.assertNotEqual(bound, standing)
-        with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": bound}),
-            patch("astra_session.launch.launch", return_value=0) as launch,
-        ):
-            self.assertEqual(self.cli("claude")[0], 0)
-        self.assertEqual(launch.call_args.args[1], bound)
 
     def test_a_binding_refusal_prints_its_message_and_launches_nothing(self) -> None:
         for label, argv, target in (
@@ -119,9 +102,11 @@ class EntryTests(unittest.TestCase):
         self.assertIn("Session belongs to a different project", stderr.getvalue())
         self.assertEqual([entry["id"] for entry in self.store.sessions()], [internal["id"]])
 
-    def test_entry_binds_by_the_environment_it_is_given_not_the_process_environment(
+    def test_the_bound_session_reaches_the_launcher_from_the_environment_it_is_given(
         self,
     ) -> None:
+        # The one wiring check, kept until the launcher has its own seam (spec 6): the ID
+        # the binding chose, from the mapping given and not the process environment.
         initialize(self.project)
         bound = self.store.create(self.project, "Court seat", project_bound=True)["id"]
         with (

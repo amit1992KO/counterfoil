@@ -33,7 +33,7 @@ from .project import (
     safe_path,
     validate_bridges,
 )
-from .session_binding import BindingRequest, Bound, Intent, bind_session
+from .session_binding import BindingRequest, Intent, require_bound
 from .store import RevisionConflict, Store, atomic_json, state_root
 
 SETUP_START = "<!-- ASTRA LOCAL SETUP START -->"
@@ -847,13 +847,14 @@ def propose_setup(
     provider: str,
     session_id: str | None,
     *,
-    environment: Mapping[str, str] | None = None,
+    environment: Mapping[str, str],
 ) -> dict:
     """Shared CLI/TUI orchestration with an exact session and pinned bounded input.
 
     The session is bound by Session binding (current Project, explicit session required):
     ``session_id``, else the ``ASTRA_SESSION_ID`` in ``environment``. The process
-    environment is never read here, so a caller that names no environment gets a refusal.
+    environment is never read here: the CLI edge passes it, and an empty mapping means no
+    session is named.
     """
     from .context_budget import PREFLIGHT_ATTACHMENT_ID, measure_launch_context
     from .launch import prompt_for
@@ -863,18 +864,11 @@ def propose_setup(
     if provider not in {"off", "claude", "codex"}:
         raise ValueError("Setup provider must be off, claude, or codex")
     with project_lock(project, write=False):
-        bound = bind_session(
-            BindingRequest(
-                store,
-                Intent.REQUIRE_EXPLICIT,
-                {} if environment is None else environment,
-                project=project,
-                explicit=session_id,
-            )
+        request = BindingRequest(
+            store, Intent.REQUIRE_EXPLICIT, environment, project=project, explicit=session_id
         )
-        assert isinstance(bound, Bound)  # require-explicit never answers unbound
         # The budget measures the launch-resolved record, which binding does not return.
-        session = store.for_launch(bound.session_id)
+        session = store.for_launch(require_bound(request).session_id)
         inventory = context_inventory(project)
         budget = measure_launch_context(
             session, prompt_for(session, PREFLIGHT_ATTACHMENT_ID), inventory

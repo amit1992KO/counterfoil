@@ -26,7 +26,7 @@ class WelcomeTests(unittest.TestCase):
                 patch("astra_session.cli.shell", return_value=0) as run_shell,
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(welcome(store), 0)
+                self.assertEqual(welcome(store, environment={}), 0)
             run_shell.assert_called_once_with(store, session["id"])
             self.assertEqual(len(store.sessions()), 1)
             self.assertEqual(list(project.iterdir()), [])
@@ -35,7 +35,7 @@ class WelcomeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "state"
             with patch("builtins.input", return_value="exit"), redirect_stdout(io.StringIO()):
-                self.assertEqual(welcome(Store(path)), 0)
+                self.assertEqual(welcome(Store(path), environment={}), 0)
             self.assertFalse(path.exists())
 
     def test_launch_environment_opens_the_named_session_without_the_prompt(self) -> None:
@@ -51,7 +51,7 @@ class WelcomeTests(unittest.TestCase):
                 patch("astra_session.cli.shell", return_value=5) as run_shell,
                 redirect_stdout(io.StringIO()) as output,
             ):
-                code = welcome(store, {"ASTRA_SESSION_ID": named["id"]})
+                code = welcome(store, environment={"ASTRA_SESSION_ID": named["id"]})
             self.assertEqual(code, 5)
             run_shell.assert_called_once_with(store, named["id"])
             self.assertNotIn("choose a session", output.getvalue())
@@ -69,7 +69,7 @@ class WelcomeTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()),
                 self.assertRaises(SessionBindingRefusal) as refused,
             ):
-                welcome(store, {"ASTRA_SESSION_ID": "20261109-missing"})
+                welcome(store, environment={"ASTRA_SESSION_ID": "20261109-missing"})
             self.assertIs(refused.exception.kind, RefusalKind.UNKNOWN_SESSION)
             self.assertIn("env -u ASTRA_SESSION_ID", str(refused.exception))
             run_shell.assert_not_called()
@@ -82,14 +82,14 @@ class WelcomeTests(unittest.TestCase):
             project.mkdir()
             store = Store(root / "state")
             store.create(project)
-            for environment in (None, {}, {"ASTRA_SESSION_ID": ""}):
+            for environment in ({}, {"ASTRA_SESSION_ID": ""}):
                 with (
                     self.subTest(environment=environment),
                     patch("builtins.input", return_value="exit") as prompt,
                     patch("astra_session.cli.shell") as run_shell,
                     redirect_stdout(io.StringIO()) as output,
                 ):
-                    self.assertEqual(welcome(store, environment), 0)
+                    self.assertEqual(welcome(store, environment=environment), 0)
                 prompt.assert_called_once()
                 run_shell.assert_not_called()
                 self.assertIn("choose a session", output.getvalue())
@@ -105,7 +105,7 @@ class WelcomeTests(unittest.TestCase):
                 patch("astra_session.project_cli.enter", return_value=3) as enter,
                 redirect_stdout(io.StringIO()),
             ):
-                self.assertEqual(welcome(Store(root / "state"), environment), 3)
+                self.assertEqual(welcome(Store(root / "state"), environment=environment), 3)
             enter.assert_called_once()
             self.assertEqual(enter.call_args.args[1], project)
             self.assertIs(enter.call_args.kwargs["environment"], environment)

@@ -662,28 +662,16 @@ class Store:
         return value
 
     def project_session(self, project: Path, purpose: str = "") -> dict:
-        """Reuse only this checkout's session with the same work purpose."""
-        from .project import project_context
+        """Reuse only this checkout's session with the same work purpose.
 
-        project = project.expanduser().resolve(strict=True)
-        purpose = purpose[:4000]
-        context = project_context(project)
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(
-            self.root / ".project-sessions.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
-        )
-        with os.fdopen(fd, "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            for entry in self.sessions():
-                if entry["project"] != str(project) or entry.get("purpose", "") != purpose:
-                    continue
-                value = self.read(entry["id"])
-                if (
-                    value.get("project_id") == context["project_id"]
-                    and value.get("method_source") == "project"
-                ):
-                    return self.for_launch(value["id"])
-            return self.create(project, purpose, project_bound=True)
+        The reuse-or-create is ``standing_session``'s one lock-held loop. A reused session
+        comes back launch-resolved (``for_launch``); a newly created one as saved, as it
+        always has. Callers that want the stored record either way use ``standing_session``.
+        """
+        standing = self.standing_session(project, purpose)
+        if standing.created:
+            return standing.session
+        return self.for_launch(standing.session["id"])
 
     def standing_session(
         self, project: Path | ProjectRef, purpose: str = ""
@@ -691,8 +679,8 @@ class Store:
         """Reuse or create the main Project's Standing session for this purpose.
 
         Runs under the store-wide project-sessions lock, so concurrent callers share one
-        session. Unlike ``project_session`` it returns the stored record as saved: no
-        launch-time policy resolution and no runtime Invocation write.
+        session. It returns the stored record as saved: no launch-time policy resolution and
+        no runtime Invocation write (``project_session`` adds that for a reused session).
         """
         from .project_scope import ProjectRef
 

@@ -1745,8 +1745,10 @@ class AstraTui(App[None]):
         self, session_id: str, project: Path, provider: str
     ) -> None:
         try:
+            # The session is the one this screen holds: an explicit selection, so the launch
+            # environment names nothing here.
             result = await asyncio.to_thread(
-                propose_setup, self.store, project, provider, session_id
+                propose_setup, self.store, project, provider, session_id, environment={}
             )
             if session_id != self.session_id or session_id != self.setup_session_id:
                 return
@@ -2831,9 +2833,10 @@ def run_tui(
 ) -> int:
     """Run the terminal UI; the caller chooses the plain fallback first.
 
-    ``environment`` is the launch environment the CLI edge passes in. An ``ASTRA_SESSION_ID``
-    in it binds the start (a refusal raises before the app renders); the runtime path
-    chosen by ``invocation_id`` ignores it.
+    ``environment`` is the launch environment the CLI edge passes in; ``None`` is an empty
+    mapping (nothing is named), so positional callers need not pass one. An
+    ``ASTRA_SESSION_ID`` in it binds the start (a refusal raises before the app renders); the
+    runtime path chosen by ``invocation_id`` ignores it.
     """
     if invocation_id is None:
         AstraTui(store, project, environment=environment).run()

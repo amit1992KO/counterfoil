@@ -20,7 +20,8 @@ from .session_binding import (
     RefusalKind,
     SessionBindingRefusal,
     bind_session,
-    environment_session_id,
+    names_session,
+    require_bound,
 )
 from .store import Store, launch_source_binding
 
@@ -101,8 +102,7 @@ def _bound(request: BindingRequest) -> dict | None:
         target is not None
         and not isinstance(target, ProjectRef)
         and not (project_root(target) / ".astra/project.json").exists()
-        and not (request.attached or request.explicit)
-        and environment_session_id(request.environment) is None
+        and not names_session(request)
     ):
         return None  # Reads in an unadopted project act on no session and never adopt it.
     try:
@@ -200,18 +200,16 @@ def dispatch(
     project: ProjectTarget,
     session_id: str | None = None,
     *,
-    environment: Mapping[str, str] | None = None,
+    environment: Mapping[str, str],
 ) -> int:
     """Run a work, check, review or handoff command.
 
     ``session_id`` is the attached shell's session; ``environment`` is the launch
-    environment the CLI edge hands in (``None`` means none: this never reads the process).
+    environment the CLI edge hands in (this never reads the process environment).
     """
     target = project
     project = project_root(target)
-    request = _request(
-        args, store, target, session_id, {} if environment is None else environment
-    )
+    request = _request(args, store, target, session_id, environment)
     if args.command == "work" and args.work_action == "list":
         # A project-wide listing needs no session selected, so several bound sessions do
         # not block it, but a session that was named is still checked before reading.
@@ -233,10 +231,7 @@ def dispatch(
     if args.command == "work":
         if session is None:
             # Nothing is bound yet: ask again for the Project's Standing session.
-            standing = bind_session(replace(request, intent=Intent.REUSE_STANDING))
-            if not isinstance(standing, Bound):
-                raise RuntimeError("Reuse standing always binds or refuses")
-            session = standing.session
+            session = require_bound(replace(request, intent=Intent.REUSE_STANDING)).session
         result = store.select_work(
             session["id"],
             args.ref if args.work_action == "select" else None,

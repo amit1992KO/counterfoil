@@ -92,13 +92,19 @@ class RuntimeEntryTests(ProductionFixture):
             contextlib.redirect_stdout(output),
         ):
             self.assertEqual(
-                dispatch(args, Store(self.root / "sessions"), project=self.root), 0
+                dispatch(
+                    args, Store(self.root / "sessions"), project=self.root, environment={}
+                ),
+                0,
             )
             first = json.loads(output.getvalue())
             output.seek(0)
             output.truncate()
             self.assertEqual(
-                dispatch(args, Store(self.root / "sessions"), project=self.root), 0
+                dispatch(
+                    args, Store(self.root / "sessions"), project=self.root, environment={}
+                ),
+                0,
             )
             retry = json.loads(output.getvalue())
         self.assertEqual(first, retry)

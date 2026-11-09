@@ -187,7 +187,7 @@ class RuntimeCliTests(unittest.TestCase):
             ) as opened,
             contextlib.redirect_stdout(output),
         ):
-            status = project_dispatch(args, store)  # type: ignore[arg-type]
+            status = project_dispatch(args, store, environment={})  # type: ignore[arg-type]
 
         self.assertEqual(status, 0)
         opened.assert_called_once_with(

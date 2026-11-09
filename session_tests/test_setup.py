@@ -800,7 +800,7 @@ class SetupCliTests(SetupTestCase):
                 ):
                     try:
                         result = setup.propose_setup(
-                            store, self.project, "claude", session["id"]
+                            store, self.project, "claude", session["id"], environment={}
                         )
                     except ValueError:
                         pass
@@ -914,30 +914,11 @@ class SetupCliTests(SetupTestCase):
             )
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_propose_requires_exact_matching_session(self) -> None:
-        from astra_session.store import Store
-
-        propose = ["propose", str(self.project), "--provider", "off", "--json"]
-        code, output, errors = self.refused(propose)
-        self.assertEqual((code, output), (1, ""))
-        self.assertIn("requires an explicit session", errors)
-        other = Path(self.temporary.name) / "other"
-        other.mkdir()
-        initialize(other)
-        store = Store(Path(self.temporary.name) / "state")
-        session = store.project_session(other)
-        code, output, errors = self.refused([*propose, "--session", session["id"]])
-        self.assertEqual((code, output), (1, ""))
-        self.assertIn("Session belongs to a different project", errors)
-        code, output, errors = self.refused([*propose, "--session", "no-such-session"])
-        self.assertEqual((code, output), (1, ""))
-        self.assertIn("is not saved in", errors)
-
-    def test_propose_binds_the_launch_environment_and_refuses_a_foreign_one(self) -> None:
+    def test_propose_refusal_exits_one_with_the_kind_and_proposes_nothing(self) -> None:
+        # One wiring row: the binding rule itself is specified at Seam 1.
         from astra_session.store import Store
 
         store = Store(Path(self.temporary.name) / "state")
-        mine = store.project_session(self.project)
         other = Path(self.temporary.name) / "other"
         other.mkdir()
         initialize(other)
@@ -945,17 +926,17 @@ class SetupCliTests(SetupTestCase):
         propose = ["propose", str(self.project), "--provider", "off", "--json"]
 
         code, output, errors = self.refused(
-            propose, environment={"ASTRA_SESSION_ID": mine["id"]}
-        )
-        self.assertEqual(code, 0, errors)
-        self.assertEqual(json.loads(output)["budget"]["session"]["id"], mine["id"])
-
-        code, output, errors = self.refused(
             propose, environment={"ASTRA_SESSION_ID": theirs["id"]}
         )
-        self.assertEqual((code, output), (1, ""))
+
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            json.loads(output), {"schema": "astra-cli-error-v1", "error": "foreign-project"}
+        )
+        self.assertIn("Astra: ", errors)
         self.assertIn("Session belongs to a different project", errors)
         self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertEqual(list(store.root.rglob("proposal.json")), [])
 
     def test_propose_setup_reads_only_the_environment_it_is_given(self) -> None:
         from astra_session.session_binding import RefusalKind, SessionBindingRefusal
@@ -965,7 +946,7 @@ class SetupCliTests(SetupTestCase):
         session = store.project_session(self.project)
         named = {"ASTRA_SESSION_ID": session["id"]}
         with patch.dict(os.environ, named), self.assertRaises(SessionBindingRefusal) as refusal:
-            setup.propose_setup(store, self.project, "off", None)
+            setup.propose_setup(store, self.project, "off", None, environment={})
         self.assertIs(refusal.exception.kind, RefusalKind.EXPLICIT_SESSION_REQUIRED)
         result = setup.propose_setup(store, self.project, "off", None, environment=named)
         self.assertEqual(result["budget"]["session"]["id"], session["id"])

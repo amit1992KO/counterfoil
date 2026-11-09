@@ -23,7 +23,13 @@ from pathlib import Path
 from . import __version__
 from .launch import EXTERNAL_VEHICLES, launch
 from .providers import provider_names
-from .session_binding import BindingRequest, Bound, Intent, bind_session
+from .session_binding import (
+    BindingRequest,
+    Intent,
+    SessionBindingRefusal,
+    environment_session_id,
+    require_bound,
+)
 from .store import Store, state_root
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -155,18 +161,14 @@ def addressed_session(store: Store, explicit: str | None, attached: str | None =
     Astra-launched worker: a binding made at launch, not an ambient choice made now), then
     the only saved session. A refusal is a ``ValueError`` the CLI edge prints as usual.
     """
-    bound = bind_session(
-        BindingRequest(
-            store=store,
-            intent=Intent.EXISTING_ONLY,
-            environment=os.environ,
-            attached=attached,
-            explicit=explicit,
-        )
+    request = BindingRequest(
+        store=store,
+        intent=Intent.EXISTING_ONLY,
+        environment=os.environ,
+        attached=attached,
+        explicit=explicit,
     )
-    if not isinstance(bound, Bound):  # Unbound needs a Project target; none is given here.
-        raise RuntimeError("Session binding returned no session for a command with no Project")
-    return bound.session_id
+    return require_bound(request).session_id
 
 
 def print_status(store: Store, session_id: str, view: str = "status") -> None:
@@ -386,7 +388,12 @@ def shell(store: Store, session_id: str) -> int:
                         raise ValueError(
                             "Internal method commands require a scoped project command"
                         )
-                    dispatch(args, store, project=Path(current["project"]))
+                    dispatch(
+                        args,
+                        store,
+                        project=Path(current["project"]),
+                        environment=os.environ,
+                    )
                 else:
                     from .review_cli import dispatch
 
@@ -439,25 +446,16 @@ def print_sessions(store: Store) -> None:
         )
 
 
-def welcome(store: Store, environment: Mapping[str, str] | None = None) -> int:
+def welcome(store: Store, *, environment: Mapping[str, str]) -> int:
     """Start safely even when the terminal opens in the user's home directory.
 
     A launch environment naming a session (``ASTRA_SESSION_ID``) skips the prompt and opens
     that session's shell, or refuses; the welcome has no Project, so this is the same
-    session-addressed binding as ``astra resume``.
+    session-addressed binding as ``astra resume``. ``environment`` comes from the CLI edge.
     """
-    from .session_binding import (
-        BindingRequest,
-        Bound,
-        Intent,
-        bind_session,
-        environment_session_id,
-    )
-
-    if environment is not None and environment_session_id(environment) is not None:
-        bound = bind_session(BindingRequest(store, Intent.EXISTING_ONLY, environment))
-        if isinstance(bound, Bound):
-            return shell(store, bound.session_id)
+    if environment_session_id(environment) is not None:
+        request = BindingRequest(store, Intent.EXISTING_ONLY, environment)
+        return shell(store, require_bound(request).session_id)
     sessions = store.sessions()
     print(f"\nASTRA {__version__} — choose a session before opening a model")
     for index, session in enumerate(sessions, 1):
@@ -652,7 +650,7 @@ def doctor_command(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     requested = list(sys.argv[1:] if argv is None else argv)
-    from .workspace_cli import requested_json
+    from .workspace_cli import error_object, requested_json
 
     if requested_json(requested):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -661,9 +659,7 @@ def main(argv: list[str] | None = None) -> int:
             except SystemExit as exc:
                 if exc.code == 0:
                     raise
-                print(
-                    json.dumps({"schema": "astra-cli-error-v1", "error": "invalid-arguments"})
-                )
+                print(error_object("invalid-arguments"))
                 return 2
     else:
         args = parser().parse_args(requested)
@@ -685,7 +681,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 else:
                     return run_tui(store, project, environment=os.environ)
-            return enter(store, project) if project else welcome(store, os.environ)
+            if project:
+                return enter(store, project, environment=os.environ)
+            return welcome(store, environment=os.environ)
         if args.command == "tui":
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise ValueError("Astra TUI needs an interactive terminal")
@@ -716,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
         from .project_cli import COMMANDS, dispatch
 
         if args.command in COMMANDS:
-            return dispatch(args, store)
+            return dispatch(args, store, environment=os.environ)
         if args.command == "doctor":
             return doctor_command(args)
         if args.command == "sessions":
@@ -768,21 +766,19 @@ def main(argv: list[str] | None = None) -> int:
                 session_id = store.create(Path(args.project), args.purpose, sources)["id"]
             else:
                 from .project import discover_project, initialize
-                from .session_binding import BindingRequest, Intent, bind_session
 
                 project = discover_project(Path(args.project))
                 if project is None:
                     raise ValueError("Select a project directory")
                 initialize(project)
-                session_id = bind_session(
-                    BindingRequest(
-                        store,
-                        Intent.REUSE_STANDING,
-                        os.environ,
-                        project=project,
-                        purpose=args.purpose,
-                    )
-                ).session_id
+                request = BindingRequest(
+                    store,
+                    Intent.REUSE_STANDING,
+                    os.environ,
+                    project=project,
+                    purpose=args.purpose,
+                )
+                session_id = require_bound(request).session_id
             if args.no_shell:
                 print(session_id)
                 return 0
@@ -825,6 +821,9 @@ def main(argv: list[str] | None = None) -> int:
             return launch(store, session_id, args.provider, extra)
         return 0
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+        if isinstance(exc, SessionBindingRefusal) and getattr(args, "json", False):
+            # A JSON entry names the refusal for scripts; the operator message stays on stderr.
+            print(error_object(exc.kind.value))
         print(f"Astra: {exc}", file=sys.stderr)
         return 1
 
