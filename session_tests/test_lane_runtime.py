@@ -28,7 +28,8 @@ from astra_session.launch import (
     register_external_worker,
     worker_rows,
 )
-from astra_session.review_cli import dispatch, explicit_session, project_sessions
+from astra_session.review_cli import dispatch
+from astra_session.session_binding import RefusalKind, SessionBindingRefusal
 from astra_session.store import Store
 
 WORK = {"title": "Lane runtime fixture", "evidence": [{"path": "proof.txt"}]}
@@ -50,32 +51,34 @@ class LaneRuntimeCase(unittest.TestCase):
 
     def command(self, *argv: str, session_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(StringIO()) as output:
-            code = dispatch(parser().parse_args(argv), self.store, self.project, session_id)
+            code = dispatch(
+                parser().parse_args(argv), self.store, self.project, session_id, environment={}
+            )
         return code, output.getvalue()
 
 
 class ExplicitSelectionTests(LaneRuntimeCase):
+    """Entry wiring only: which session is chosen is specified at the Session binding seam."""
+
     def second_session(self) -> dict:
         """A second session bound to the same project, as a second shell creates."""
-        other = self.store.create(self.project, "second shell", project_bound=True)
-        self.assertEqual(len(project_sessions(self.store, self.project)), 2)
-        return other
+        return self.store.create(self.project, "second shell", project_bound=True)
 
-    def test_unnamed_read_refuses_with_the_list_once_two_sessions_are_bound(self) -> None:
+    def test_unnamed_commands_refuse_once_two_sessions_are_bound(self) -> None:
         self.assertEqual(self.command("check", "--work", self.ref, "--read-only")[0], 0)
-        other = self.second_session()
+        self.second_session()
+        before = self.store.sessions()
         for argv in (
             ("check", "--work", self.ref, "--read-only"),
             ("review", "--work", self.ref),
             ("work", "select", self.ref),
             ("handoff", "preview", "--work", self.ref),
         ):
-            with self.subTest(argv=argv), self.assertRaises(ValueError) as refusal:
+            with self.subTest(argv=argv), self.assertRaises(SessionBindingRefusal) as refusal:
                 self.command(*argv)
-            message = str(refusal.exception)
-            self.assertIn("2 Astra sessions are bound", message)
-            self.assertIn(self.session["id"], message)
-            self.assertIn(other["id"], message)
+            self.assertEqual(refusal.exception.kind, RefusalKind.AMBIGUOUS)
+        self.assertEqual(self.store.sessions(), before)  # work select did not pick or create
+        self.assertIsNone(self.store.read(self.session["id"])["work_ref"])
 
     def test_named_session_and_environment_binding_both_proceed(self) -> None:
         other = self.second_session()
@@ -83,24 +86,19 @@ class ExplicitSelectionTests(LaneRuntimeCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(raw)["session_id"], other["id"])
         self.assertIsNone(self.store.read(self.session["id"])["work_ref"])
-        with patch.dict(os.environ, {"ASTRA_SESSION_ID": self.session["id"]}):
-            self.assertEqual(self.command("work", "select", self.ref)[0], 0)
-        self.assertEqual(self.store.read(self.session["id"])["work_ref"], self.ref)
-
-    def test_flag_beats_environment_and_contradicting_a_shell_refuses(self) -> None:
-        other = self.second_session()
-        with patch.dict(os.environ, {"ASTRA_SESSION_ID": self.session["id"]}):
-            args = parser().parse_args(["check", "--session", other["id"]])
-            self.assertEqual(explicit_session(args, None), other["id"])
-            with self.assertRaisesRegex(ValueError, "different session"):
-                explicit_session(args, self.session["id"])
-            self.assertEqual(
-                explicit_session(parser().parse_args(["check"]), None), self.session["id"]
+        # The mapping handed to the command decides; the process environment is not read.
+        with (
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": other["id"]}),
+            redirect_stdout(StringIO()),
+        ):
+            code = dispatch(
+                parser().parse_args(["work", "select", self.ref]),
+                self.store,
+                self.project,
+                environment={"ASTRA_SESSION_ID": self.session["id"]},
             )
-
-    def test_a_named_session_from_another_state_directory_is_a_clear_refusal(self) -> None:
-        with self.assertRaisesRegex(ValueError, "not saved in"):
-            self.command("check", "--work", self.ref, "--session", "20260101-absent0000")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.store.read(self.session["id"])["work_ref"], self.ref)
 
     def test_work_list_needs_no_session_but_still_checks_a_named_one(self) -> None:
         self.second_session()
@@ -116,6 +114,7 @@ class ExplicitSelectionTests(LaneRuntimeCase):
                 self.store,
                 elsewhere,
                 self.session["id"],
+                environment={},
             )
 
 

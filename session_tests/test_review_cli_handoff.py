@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
@@ -66,7 +66,9 @@ class ReviewLoopTests(unittest.TestCase):
 
     def command(self, *argv: str, session_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(StringIO()) as output:
-            code = dispatch(parser().parse_args(argv), self.store, self.project, session_id)
+            code = dispatch(
+                parser().parse_args(argv), self.store, self.project, session_id, environment={}
+            )
         return code, output.getvalue()
 
     def test_selection_is_project_bound_and_unassigned_logs_remain_unassigned(self) -> None:
@@ -142,12 +144,8 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertIn(self.ref, output.getvalue())
         self.assertEqual(self.store.read(self.session["id"])["lane_ref"], "shell")
         self.assertEqual(self.store.read(other_session["id"]), before)
-        with self.assertRaisesRegex(ValueError, "different project"):
-            dispatch(
-                parser().parse_args(["work", "list"]), self.store, other, self.session["id"]
-            )
 
-    def test_implicit_read_skips_replaced_project_session_but_explicit_refuses(self) -> None:
+    def test_implicit_work_skips_a_session_saved_before_the_project_was_readopted(self) -> None:
         old = self.store.read(self.session["id"])
         shutil.rmtree(self.project)
         self.project.mkdir()
@@ -158,11 +156,118 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertIsInstance(json.loads(raw), list)
         self.command("check", "--work", self.ref, "--read-only", "--json")
         self.assertEqual(self.store.read(self.session["id"]), old)
-        with self.assertRaisesRegex(ValueError, "identity changed"):
-            self.command("work", "list", session_id=self.session["id"])
         current = self.store.project_session(self.project)
         self.command("work", "select", self.ref)
         self.assertEqual(self.store.read(current["id"])["work_ref"], self.ref)
+
+    def test_the_cli_edge_hands_the_process_environment_to_the_command(self) -> None:
+        other = self.store.create(self.project, "second shell", project_bound=True)
+        with (
+            patch("astra_session.project_cli.current_project", return_value=self.project),
+            patch.dict(os.environ, {"ASTRA_SESSION_ID": other["id"]}),
+            redirect_stdout(StringIO()),
+        ):
+            code = main(["--state-dir", str(self.store.root), "work", "select", self.ref])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.store.read(other["id"])["work_ref"], self.ref)
+        self.assertIsNone(self.store.read(self.session["id"])["work_ref"])
+
+    def test_a_binding_refusal_is_an_astra_error_with_exit_code_one(self) -> None:
+        foreign_project = self.root / "foreign"
+        foreign_project.mkdir()
+        project.initialize(foreign_project)
+        foreign = self.store.project_session(foreign_project)
+        before = self.store.read(self.session["id"])
+        for label, argv, environment in (
+            ("--session", ["--session", foreign["id"]], {}),
+            ("ASTRA_SESSION_ID", [], {"ASTRA_SESSION_ID": foreign["id"]}),
+        ):
+            with (
+                self.subTest(source=label),
+                patch("astra_session.project_cli.current_project", return_value=self.project),
+                patch.dict(os.environ, environment),
+                redirect_stdout(StringIO()) as output,
+                redirect_stderr(StringIO()) as error,
+            ):
+                code = main(
+                    ["--state-dir", str(self.store.root), "check", "--work", self.ref, *argv]
+                )
+            self.assertEqual(code, 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("Astra: ", error.getvalue())
+            self.assertIn("Session belongs to a different project", error.getvalue())
+            self.assertIn(label, error.getvalue())
+        self.assertEqual(self.store.read(self.session["id"]), before)
+
+    def test_json_entries_print_the_refusal_kind_and_keep_the_message_on_stderr(self) -> None:
+        foreign_project = self.root / "foreign"
+        foreign_project.mkdir()
+        project.initialize(foreign_project)
+        foreign = self.store.project_session(foreign_project)
+        before = self.store.read(self.session["id"])
+        for argv in (
+            ["check", "--work", self.ref, "--read-only", "--json"],
+            ["review", "--work", self.ref, "--json"],
+            ["handoff", "preview", "--work", self.ref, "--json"],
+            ["work", "list", "--json"],
+        ):
+            with (
+                self.subTest(argv=argv),
+                patch("astra_session.project_cli.current_project", return_value=self.project),
+                patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign["id"]}),
+                redirect_stdout(StringIO()) as output,
+                redirect_stderr(StringIO()) as error,
+            ):
+                code = main(["--state-dir", str(self.store.root), *argv])
+            self.assertEqual(code, 1)
+            self.assertEqual(
+                json.loads(output.getvalue()),
+                {"schema": "astra-cli-error-v1", "error": "foreign-project"},
+            )
+            self.assertTrue(error.getvalue().startswith("Astra: "))
+            self.assertIn("Session belongs to a different project", error.getvalue())
+        self.assertEqual(self.store.read(self.session["id"]), before)
+
+    def test_work_select_and_clear_with_no_bound_session_use_the_standing_session(self) -> None:
+        store = Store(self.root / "fresh-state")
+
+        def run(*argv: str) -> None:
+            with redirect_stdout(StringIO()):
+                dispatch(parser().parse_args(argv), store, self.project, None, environment={})
+
+        run("work", "select", self.ref)
+        (entry,) = store.sessions()
+        self.assertEqual(store.read(entry["id"])["work_ref"], self.ref)
+        self.assertEqual(store.read(entry["id"])["method_source"], "project")
+        run("work", "clear")
+        self.assertEqual(store.sessions(), [entry])
+        self.assertIsNone(store.read(entry["id"])["work_ref"])
+
+    def test_reads_in_an_unadopted_project_act_on_no_session(self) -> None:
+        bare = self.root / "bare"
+        (bare / "work").mkdir(parents=True)
+        (bare / "work/case.astra.json").write_text(json.dumps({"title": "Owned work"}))
+        before = self.store.sessions()
+        with redirect_stdout(StringIO()):
+            code = dispatch(
+                parser().parse_args(
+                    ["check", "--work", "file:work/case.astra.json", "--input-template"]
+                ),
+                self.store,
+                bare,
+                environment={},
+            )
+        self.assertEqual(code, 0)
+        self.assertFalse((bare / ".astra").exists())
+        self.assertEqual(self.store.sessions(), before)
+        with self.assertRaisesRegex(ValueError, "not adopted"):
+            dispatch(
+                parser().parse_args(["work", "list"]),
+                self.store,
+                bare,
+                self.session["id"],
+                environment={},
+            )
 
     def test_native_launch_sources_reconcile_exact_reads_and_preserve_identity(self) -> None:
         definition = self.project / "definition.md"

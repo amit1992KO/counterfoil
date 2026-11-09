@@ -65,6 +65,17 @@ or provider-conversation ID.
 One bounded attempt on one immutable `work_ref`, with its own ID and one saved-session
 ID. Its lifecycle is separate from provider processes and runtime invocations.
 
+**Standing session**:
+The one reusable saved session per project and purpose that a project-addressed entry
+reuses, or creates when none exists. A work checkout's managed saved session is its
+standing session.
+
+**Session binding**:
+The rule that selects the one saved session an entry path acts on, from an attached
+shell, an explicit ID, the launch environment, or the entry's intent. It never creates a
+managed work session.
+_Avoid_: Launch binding
+
 **Integration target**:
 An exact local Git branch ref, normally `refs/heads/main`, paired with an explicit
 `local-only` or `remote-required` publication policy. A configured remote does not

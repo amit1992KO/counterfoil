@@ -36,6 +36,7 @@ from astra_session.project import (
 from astra_session.project_scope import ProjectRef, resolve_project
 from astra_session.replica import initialize_project_replica
 from astra_session.review_cli import dispatch
+from astra_session.session_binding import RefusalKind, SessionBindingRefusal
 from astra_session.store import Store
 
 
@@ -508,7 +509,13 @@ class ProjectIsolationTests(unittest.TestCase):
 
         def command(*argv: str, target: Path | ProjectRef = self.ref_a) -> tuple[int, dict]:
             with redirect_stdout(StringIO()) as output:
-                status = dispatch(parser().parse_args(list(argv)), store, target, session["id"])
+                status = dispatch(
+                    parser().parse_args(list(argv)),
+                    store,
+                    target,
+                    session["id"],
+                    environment={},
+                )
             return status, json.loads(output.getvalue())
 
         _, selection = command("work", "select", work_ref, "--lane", "alpha")
@@ -532,8 +539,50 @@ class ProjectIsolationTests(unittest.TestCase):
         )
         self.assertEqual(review["project_id"], self.ref_a.project_id)
         self.assertEqual(read_assessment(self.ref_a, receipt["id"])["review"], review)
-        with self.assertRaisesRegex(ValueError, "different project"):
-            command("check", "--work", "file:content/beta/work.json", target=self.ref_b)
+
+    def test_a_main_path_review_command_refuses_an_internal_projects_session(self) -> None:
+        """The main-path target checks the Project ID like an exact ProjectRef does."""
+        store = Store(self.root / "saved-sessions")
+        internal = store.create(self.ref_a, "Alpha", project_bound=True)
+        before = store.read(internal["id"])
+        work = "file:content/alpha/work.json"
+        for argv, flag in (
+            (("work", "list"), False),  # a project listing takes no --session
+            (("work", "select", work), True),
+            (("check", "--work", work, "--read-only"), True),
+        ):
+            sources: list[tuple[str, str | None, tuple[str, ...]]] = [
+                ("attached shell", internal["id"], ())
+            ]
+            if flag:
+                sources.append(("--session", None, ("--session", internal["id"])))
+            for source, attached, named in sources:
+                with self.subTest(argv=argv, source=source):
+                    with self.assertRaises(SessionBindingRefusal) as refusal:
+                        dispatch(
+                            parser().parse_args([*argv, *named]),
+                            store,
+                            self.repository,
+                            attached,
+                            environment={},
+                        )
+                    self.assertEqual(refusal.exception.kind, RefusalKind.FOREIGN_PROJECT)
+        self.assertEqual(store.read(internal["id"]), before)
+
+    def test_internal_work_select_with_no_session_is_refused_by_kind(self) -> None:
+        store = Store(self.root / "saved-sessions")
+        with redirect_stdout(StringIO()), self.assertRaises(SessionBindingRefusal) as refusal:
+            dispatch(
+                parser().parse_args(["work", "select", "file:content/alpha/work.json"]),
+                store,
+                self.ref_a,
+                None,
+                environment={},
+            )
+        self.assertEqual(
+            refusal.exception.kind, RefusalKind.INTERNAL_PROJECT_NEEDS_EXPLICIT_SESSION
+        )
+        self.assertEqual(store.sessions(), [])
 
     def test_cross_scope_file_references_are_refused(self) -> None:
         self.assertEqual(

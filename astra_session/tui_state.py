@@ -11,12 +11,21 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from .lifecycle import new_project_session
 from .project import load_project
 from .runtime_contracts import RuntimeAddress
+from .session_binding import (
+    BindingRequest,
+    Bound,
+    Intent,
+    bind_session,
+    environment_session_id,
+    require_bound,
+)
 from .store import Store, atomic_json, now
 
 MAX_PROJECTS = 12
@@ -70,6 +79,30 @@ def runtime_session_pointer(session: dict) -> RuntimeSessionPointer | None:
         ),
         invocation_id,
     )
+
+
+def startup_binding(
+    store: Store, project: Path | None, environment: Mapping[str, str] | None
+) -> Bound | None:
+    """The Saved session the launch environment names, or None to show the launcher.
+
+    Only a present ASTRA_SESSION_ID binds at startup (existing only, against the entry
+    Project, or against none). Without it the launcher stays the entry, so no sole-session
+    fallback ever picks for the operator. A refusal propagates: the caller refuses to
+    start rather than fall back to the launcher. ``environment`` is the mapping the CLI edge
+    passes; ``None`` is an empty mapping (nothing is named), so positional callers pass none.
+    """
+    launch_environment = {} if environment is None else environment
+    if environment_session_id(launch_environment) is None:
+        return None
+    request = BindingRequest(store, Intent.EXISTING_ONLY, launch_environment, project=project)
+    result = bind_session(request)  # A named session binds or refuses; never Unbound.
+    return result if isinstance(result, Bound) else None
+
+
+def bind_chosen_session(store: Store, session_id: str) -> Bound:
+    """Bind a launcher pick by its exact ID; the launch environment never overrides it."""
+    return require_bound(BindingRequest(store, Intent.EXISTING_ONLY, {}, explicit=session_id))
 
 
 def new_single_session(store: Store, project: Path, purpose: str = "") -> dict:
