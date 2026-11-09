@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -289,6 +290,60 @@ def _advance_session_generation(root: Path) -> int:
     return generation
 
 
+class ProjectMismatch(StrEnum):
+    """Why a saved session does not belong to a Project target."""
+
+    LEGACY = "legacy"  # saved without any project binding
+    FOREIGN = "foreign"  # another path, method source, declaration route or private state
+    IDENTITY_CHANGED = "identity-changed"  # same place, but the Project ID or replica changed
+
+
+@dataclass(frozen=True)
+class ProjectIdentity:
+    """What a Project target presents to saved sessions right now."""
+
+    path: str
+    project_id: str
+    manifest: str
+    private_state_root: str | None = None  # internal projects only
+    replica_id: str | None = None  # internal projects only
+
+    @property
+    def internal(self) -> bool:
+        return self.private_state_root is not None
+
+
+def current_project_identity(project: Path | ProjectRef) -> ProjectIdentity:
+    """Read the target's identity without building context or writing anything."""
+    from .project import MANIFEST, project_identity
+    from .project_scope import ProjectRef, load_project_ref
+
+    if isinstance(project, ProjectRef):
+        load_project_ref(project)  # A stale reference is a caller error, not a mismatch.
+        internal = project.kind == "internal"
+        return ProjectIdentity(
+            path=str(project.repository),
+            project_id=project.project_id,
+            manifest=str(project.declaration_path.relative_to(project.repository)),
+            private_state_root=str(project.private_state_root) if internal else None,
+            replica_id=project.replica_id if internal else None,
+        )
+    path = project.expanduser().resolve(strict=True)
+    try:
+        project_id = project_identity(path)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Project {path} is not adopted; run astra init {path}") from exc
+    return ProjectIdentity(path=str(path), project_id=project_id, manifest=MANIFEST)
+
+
+@dataclass(frozen=True)
+class StandingSession:
+    """A Standing session's stored record and whether this call created it."""
+
+    session: dict
+    created: bool
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -300,6 +355,34 @@ class Store:
 
     def read(self, session_id: str) -> dict:
         return json.loads((self.directory(session_id) / "session.json").read_text())
+
+    @staticmethod
+    def belongs_to(session: dict, identity: ProjectIdentity) -> ProjectMismatch | None:
+        """Read-only identity check: None when the saved session belongs to the Project.
+
+        Path, Project ID, method source and declaration route must match; an internal
+        Project also needs its private state root and Replica ID. This is the identity half
+        of launch-time resolution, without the context load or the Invocation write.
+        """
+        from .project import MANIFEST
+
+        if session.get("method_source") != "project" or "project_id" not in session:
+            return ProjectMismatch.LEGACY
+        route = session.get("project_manifest")
+        if identity.internal:
+            same_place = (
+                route == identity.manifest
+                and session.get("private_state_root") == identity.private_state_root
+            )
+        else:
+            same_place = route in (None, MANIFEST)  # Older main sessions carry no route.
+        if session.get("project") != identity.path or not same_place:
+            return ProjectMismatch.FOREIGN
+        if session["project_id"] != identity.project_id or (
+            identity.internal and session.get("replica_id") != identity.replica_id
+        ):
+            return ProjectMismatch.IDENTITY_CHANGED
+        return None
 
     def pin_managed_launch(self, session_id: str, snapshot: dict) -> dict:
         """Publish one exact v2 resolution; a retry cannot replace pinned bytes."""
@@ -601,6 +684,40 @@ class Store:
                 ):
                     return self.for_launch(value["id"])
             return self.create(project, purpose, project_bound=True)
+
+    def standing_session(
+        self, project: Path | ProjectRef, purpose: str = ""
+    ) -> StandingSession:
+        """Reuse or create the main Project's Standing session for this purpose.
+
+        Runs under the store-wide project-sessions lock, so concurrent callers share one
+        session. Unlike ``project_session`` it returns the stored record as saved: no
+        launch-time policy resolution and no runtime Invocation write.
+        """
+        from .project_scope import ProjectRef
+
+        if isinstance(project, ProjectRef) and project.kind == "internal":
+            raise ValueError("Internal projects have no standing session")
+        identity = current_project_identity(project)
+        purpose = purpose[:4000]
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(
+            self.root / ".project-sessions.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for entry in self.sessions():
+                if entry["project"] != identity.path or entry.get("purpose", "") != purpose:
+                    continue
+                try:
+                    value = self.read(entry["id"])
+                except (OSError, ValueError):
+                    continue
+                if self.belongs_to(value, identity) is None:
+                    return StandingSession(value, created=False)
+            return StandingSession(
+                self.create(Path(identity.path), purpose, project_bound=True), created=True
+            )
 
     def update(self, session_id: str, change: Callable[[dict], Any]) -> Any:
         folder = self.directory(session_id)
