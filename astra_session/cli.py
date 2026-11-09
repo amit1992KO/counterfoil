@@ -750,16 +750,26 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("Source must be .jsonl or .output")
                 sources = [{"provider": args.provider, "path": str(path)}]
             if args.source:
-                session = store.create(Path(args.project), args.purpose, sources)
+                # Observing a provider log is not a binding decision: always a fresh,
+                # unbound session, whatever the launch environment names.
+                session_id = store.create(Path(args.project), args.purpose, sources)["id"]
             else:
                 from .project import discover_project, initialize
+                from .session_binding import BindingRequest, Intent, bind_session
 
                 project = discover_project(Path(args.project))
                 if project is None:
                     raise ValueError("Select a project directory")
                 initialize(project)
-                session = store.project_session(project, args.purpose)
-            session_id = session["id"]
+                session_id = bind_session(
+                    BindingRequest(
+                        store,
+                        Intent.REUSE_STANDING,
+                        os.environ,
+                        project=project,
+                        purpose=args.purpose,
+                    )
+                ).session_id
             if args.no_shell:
                 print(session_id)
                 return 0

@@ -50,6 +50,117 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(created["method_source"], "project")
         self.assertEqual(len(Store(self.state).sessions()), 2)
 
+    def test_open_without_a_purpose_honours_the_launch_environment(self) -> None:
+        store = Store(self.state)
+        bound = store.create(self.project, "Elsewhere", project_bound=True)
+
+        with patch.dict("os.environ", {"ASTRA_SESSION_ID": bound["id"]}):
+            code, output, errors = self.invoke("open", str(self.project), "--no-shell")
+
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(output.strip(), bound["id"])
+        self.assertEqual(len(store.sessions()), 1)
+
+    def test_open_refuses_an_environment_session_of_another_project(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        initialize(other)
+        store = Store(self.state)
+        foreign = store.project_session(other)
+
+        with patch.dict("os.environ", {"ASTRA_SESSION_ID": foreign["id"]}):
+            code, output, errors = self.invoke("open", str(self.project), "--no-shell")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("Session belongs to a different project", errors)
+        self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertEqual([entry["id"] for entry in store.sessions()], [foreign["id"]])
+
+    def test_open_without_a_purpose_reuses_the_standing_session(self) -> None:
+        first = self.invoke("open", str(self.project), "--no-shell")
+        second = self.invoke("open", str(self.project), "--no-shell")
+
+        self.assertEqual((first[0], second[0]), (0, 0), first[2] + second[2])
+        self.assertEqual(first[1], second[1])
+        self.assertEqual(
+            [entry["id"] for entry in Store(self.state).sessions()], [first[1].strip()]
+        )
+
+    def test_open_with_a_purpose_selects_that_standing_session_whatever_the_environment(
+        self,
+    ) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        initialize(other)
+        store = Store(self.state)
+        foreign = store.project_session(other)
+        elsewhere = store.create(self.project, "Elsewhere", project_bound=True)
+
+        created = []
+        for environment in (foreign["id"], elsewhere["id"], "no-such-session"):
+            with patch.dict("os.environ", {"ASTRA_SESSION_ID": environment}):
+                code, output, errors = self.invoke(
+                    "open", str(self.project), "--purpose", "Release", "--no-shell"
+                )
+            self.assertEqual(code, 0, errors)
+            created.append(output.strip())
+
+        self.assertEqual(len(set(created)), 1)
+        standing = store.read(created[0])
+        self.assertNotIn(standing["id"], (foreign["id"], elsewhere["id"]))
+        self.assertEqual(
+            (standing["project"], standing["purpose"]), (str(self.project), "Release")
+        )
+        self.assertEqual(len(store.sessions()), 3)
+
+    def test_open_with_a_source_always_creates_a_fresh_session_whatever_the_environment(
+        self,
+    ) -> None:
+        store = Store(self.state)
+        existing = store.project_session(self.project)
+
+        with patch.dict("os.environ", {"ASTRA_SESSION_ID": existing["id"]}):
+            code, output, errors = self.invoke(
+                "open",
+                str(self.project),
+                "--source",
+                str(self.root / "visible.jsonl"),
+                "--provider",
+                "claude",
+                "--no-shell",
+            )
+
+        self.assertEqual(code, 0, errors)
+        self.assertNotEqual(output.strip(), existing["id"])
+        self.assertEqual(len(store.sessions()), 2)
+
+    def test_new_ignores_the_launch_environment(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        initialize(other)
+        store = Store(self.state)
+        standing = store.project_session(self.project)
+        foreign = store.project_session(other)
+
+        for environment in (standing["id"], foreign["id"], "no-such-session"):
+            with patch.dict("os.environ", {"ASTRA_SESSION_ID": environment}):
+                code, output, errors = self.invoke("new", str(self.project))
+            self.assertEqual(code, 0, errors)
+            created = json.loads(output)
+            self.assertNotIn(created["id"], (standing["id"], foreign["id"]))
+            self.assertEqual(created["project"], str(self.project))
+
+        self.assertEqual(len(store.sessions()), 5)
+
+    def test_new_refuses_an_over_long_purpose_without_creating_a_session(self) -> None:
+        code, output, errors = self.invoke("new", str(self.project), "--purpose", "x" * 4001)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        self.assertIn("Session purpose is too long", errors)
+        self.assertEqual(Store(self.state).sessions(), [])
+
     def test_context_budget_binds_the_launch_environment_and_refuses_a_foreign_one(
         self,
     ) -> None:

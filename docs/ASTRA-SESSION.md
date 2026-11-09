@@ -46,8 +46,8 @@ astra context PROJECT --budget --session SESSION_ID [--input-budget-tokens N] --
 ```
 
 `astra new [PROJECT]` requires an existing adopted project (default `.`) and always creates a
-distinct project-bound session. It does not take the purpose-matched reuse route and does not
-open a guide or provider. `astra bootstrap NAME` ensures its parent exists, then exclusively
+distinct project-bound session. It does not take the purpose-matched reuse route, ignores
+`ASTRA_SESSION_ID`, and does not open a guide or provider. `astra bootstrap NAME` ensures its parent exists, then exclusively
 creates and adopts one new directory under `~/Projects` by default; `--parent` chooses an
 explicit parent. It creates no session or provider. Enter the result with `astra new` or `astra`.
 
@@ -183,9 +183,14 @@ records remain owned by the checkout and must be corrected at their owner if the
 recorded under the wrong project.
 
 The existing `astra open`, `astra resume`, `astra --plain`, direct provider, and provider-attach
-paths retain their behavior. `open` can create/reuse its established purpose-matched session;
-use `new` when a distinct ID is required. `resume SESSION_ID` returns to that exact saved
-session, while `--plain` retains the line-oriented shell and its explicit provider prompts.
+paths retain their behavior, except that `open` now follows the Session binding. Without
+`--purpose`, `open` honours `ASTRA_SESSION_ID` (an unknown or foreign session is refused, never
+replaced by the standing session; unset it with `env -u ASTRA_SESSION_ID astra open ...`) and
+otherwise reuses or creates the standing session. A non-empty `--purpose` selects that purpose's
+standing session explicitly, so the environment cannot override it. `open --source` always creates
+a fresh unbound session and ignores the environment. Use `new` when a distinct ID is required.
+`resume SESSION_ID` returns to that exact saved session, while `--plain` retains the
+line-oriented shell and its explicit provider prompts.
 
 To create or attach a tmux terminal, use `astra open . --terminal tmux --web`. Inside an
 existing tmux or ordinary terminal, `astra` is sufficient. Ctrl-B then D detaches tmux

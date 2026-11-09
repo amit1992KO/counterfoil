@@ -38,6 +38,7 @@ from .project import (
 )
 from .project_scope import ProjectRef, load_project_ref, resolve_project
 from .replica import initialize_project_replica, load_or_create_replica, load_replica
+from .session_binding import BindingRequest, Intent, bind_session
 from .work_session import StartPlan, StartReceipt, WorkSessionIdentity, WorkSessionView
 from .work_session_finish import (
     apply_work_session_finish as apply_work_session_finish,
@@ -1140,10 +1141,11 @@ def apply_work_session_start(
 def new_project_session(store: Store, project: Path, purpose: str = "") -> dict:
     """Create a fresh project-bound session without the purpose reuse path."""
     project = project.expanduser().resolve(strict=True)
-    load_project(project)
     if len(purpose) > 4_000:
         raise ValueError("Session purpose is too long")
-    return store.create(project, purpose, project_bound=True)
+    # Create fresh ignores the launch environment, so the binding is given none.
+    request = BindingRequest(store, Intent.CREATE_FRESH, {}, project=project, purpose=purpose)
+    return bind_session(request).session
 
 
 def bootstrap_destination(name: str, parent: Path | None = None) -> Path:

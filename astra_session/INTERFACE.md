@@ -134,7 +134,8 @@ changed reuse returns `retry-key-conflict`. An edit to declaration or source aft
 returns stale. Existing resolutions are frozen values and are not updated by a later save.
 
 `lifecycle.new_project_session(store, project, purpose="")` requires an adopted canonical
-project and calls `Store.create(..., project_bound=True)` directly, so it always allocates a
+project and creates through the Session binding's create-fresh intent, which ignores the
+launch environment and calls `Store.create(..., project_bound=True)`, so it always allocates a
 fresh session ID instead of using the purpose-reuse path. Store creation anchors directory
 operations below no-follow descriptors, creates each ID exclusively, and retries an ID collision
 without replacing existing bytes.
