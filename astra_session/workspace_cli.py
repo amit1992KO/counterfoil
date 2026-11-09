@@ -51,7 +51,7 @@ _ERROR_SCHEMA = "astra-cli-error-v1"
 _SAVE_REQUEST_SCHEMA = "astra-loadout-save-request-v1"
 _MAX_REQUEST_BYTES = 256_000
 _SLUG_CHARS = re.compile(r"[^a-z0-9]+")
-_NEW_COMMANDS = {"workspace", "project", "loadout"}
+_NEW_COMMANDS = {"workspace", "project", "loadout", "learn"}
 
 
 class CliFailure(ValueError):
@@ -115,6 +115,7 @@ def _error_code(error: Exception) -> str:
         "private-owner-not-portable",
         "required-context-unavailable",
         "required-context-budget",
+        "invalid-loadout-review",
     ):
         if code in message:
             return code
@@ -352,6 +353,26 @@ def configure(commands: argparse._SubParsersAction) -> None:
         command.add_argument("--project-id")
         command.add_argument("--replica-id")
         command.add_argument("--json", action="store_true")
+
+
+def configure_learn(commands: argparse._SubParsersAction) -> None:
+    """Register `astra learn`: drafts that never change a loadout by themselves."""
+    learn = commands.add_parser("learn", help="Draft improvements from earlier results")
+    learn_actions = learn.add_subparsers(dest="learn_action", required=True)
+    review = learn_actions.add_parser("review-loadout", help="Draft a leaner loadout")
+    review.add_argument("loadout_id")
+    review.add_argument("--provider", choices=("claude", "codex"), required=True)
+    review.add_argument("--repository", default=".")
+    review.add_argument("--project-id")
+    review.add_argument("--replica-id")
+    review.add_argument("--json", action="store_true")
+
+
+def _learn(args: argparse.Namespace) -> tuple[str, object]:
+    from .learning import review_loadout
+
+    ref = _selected_ref(_repository(args.repository), args.project_id, args.replica_id)
+    return "astra-loadout-review-v1", review_loadout(ref, args.loadout_id, args.provider)
 
 
 def handles(args: argparse.Namespace) -> bool:
@@ -619,6 +640,8 @@ def dispatch(args: argparse.Namespace, store: Store) -> int:
             schema, result = _project(args)
         elif args.command == "loadout":
             schema, result = _loadout(args)
+        elif args.command == "learn":
+            schema, result = _learn(args)
         else:
             schema, result = _session(args, store)
         _write(schema, result, as_json=args.json)

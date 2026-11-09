@@ -703,6 +703,7 @@ def run_setup_provider(
     *,
     receipt_root: Path | None = None,
     finalize: Callable[[dict], dict] | None = None,
+    validate: Callable[[Path, object], dict] | None = None,
 ) -> dict:
     """Run a native proposal process; return validated data and a private receipt."""
     project = _project(project)
@@ -814,7 +815,7 @@ def run_setup_provider(
             ):
                 raise ValueError("Codex setup proposal unavailable or exceeds byte bound")
             value = strict_setup_json(answer.read_bytes())
-        proposal = validate_setup_proposal(project, value)
+        proposal = (validate or validate_setup_proposal)(project, value)
         # Orchestration freshness must pass before either validated artifact exists.
         finalized = finalize(proposal) if finalize is not None else {}
         receipt["states"].append("validated")
