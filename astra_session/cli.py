@@ -589,8 +589,10 @@ def parser() -> argparse.ArgumentParser:
 
     configure(commands)
     from .workspace_cli import configure as configure_workspace
+    from .workspace_cli import configure_learn
 
     configure_workspace(commands)
+    configure_learn(commands)
     from .review_cli import configure as configure_review
 
     configure_review(commands)
