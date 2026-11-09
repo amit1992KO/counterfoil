@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import __version__
@@ -437,8 +438,25 @@ def print_sessions(store: Store) -> None:
         )
 
 
-def welcome(store: Store) -> int:
-    """Start safely even when the terminal opens in the user's home directory."""
+def welcome(store: Store, environment: Mapping[str, str] | None = None) -> int:
+    """Start safely even when the terminal opens in the user's home directory.
+
+    A launch environment naming a session (``ASTRA_SESSION_ID``) skips the prompt and opens
+    that session's shell, or refuses; the welcome has no Project, so this is the same
+    session-addressed binding as ``astra resume``.
+    """
+    from .session_binding import (
+        BindingRequest,
+        Bound,
+        Intent,
+        bind_session,
+        environment_session_id,
+    )
+
+    if environment is not None and environment_session_id(environment) is not None:
+        bound = bind_session(BindingRequest(store, Intent.EXISTING_ONLY, environment))
+        if isinstance(bound, Bound):
+            return shell(store, bound.session_id)
     sessions = store.sessions()
     print(f"\nASTRA {__version__} — choose a session before opening a model")
     for index, session in enumerate(sessions, 1):
@@ -458,7 +476,7 @@ def welcome(store: Store) -> int:
                 if project.is_dir():
                     from .project_cli import enter
 
-                    return enter(store, project.resolve())
+                    return enter(store, project.resolve(), environment=environment)
             print("Choose a listed session or enter an existing project directory.")
         except (EOFError, KeyboardInterrupt):
             print("\nAstra closed. Saved sessions are preserved.")
@@ -665,8 +683,8 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                 else:
-                    return run_tui(store, project)
-            return enter(store, project) if project else welcome(store)
+                    return run_tui(store, project, environment=os.environ)
+            return enter(store, project) if project else welcome(store, os.environ)
         if args.command == "tui":
             if not sys.stdin.isatty() or not sys.stdout.isatty():
                 raise ValueError("Astra TUI needs an interactive terminal")
@@ -680,6 +698,7 @@ def main(argv: list[str] | None = None) -> int:
                 store,
                 args.project or discover_project(Path.cwd()),
                 invocation_id=args.invocation,
+                environment=os.environ,
             )
         from .workspace_cli import dispatch as dispatch_workspace
         from .workspace_cli import handles as handles_workspace

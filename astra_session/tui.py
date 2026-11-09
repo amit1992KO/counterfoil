@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from textwrap import shorten
@@ -56,6 +57,7 @@ from .runtime_facade import (
     PageRequest,
     ProjectionLookupRequest,
 )
+from .session_binding import Bound
 from .session_orchestration import (
     ManagedSessionPlan,
     apply_managed_session,
@@ -85,9 +87,11 @@ from .tui_runtime import (
 )
 from .tui_state import (
     SessionChoice,
+    bind_chosen_session,
     create_multi_session,
     read_multi_session,
     session_choices,
+    startup_binding,
     switch_multi_project,
 )
 from .workspace_status import (
@@ -212,9 +216,12 @@ class AstraTui(App[None]):
         *,
         runtime_state: RuntimeViewState | None = None,
         runtime_services: RuntimeTuiPort | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.store = store
+        # A refusal raises here, before the app renders, so the CLI edge can print it.
+        self.startup_bound = startup_binding(store, project, environment)
         self.entry_project = project.resolve() if project else None
         self.only_current = self.entry_project is not None
         self.view = "workspace"
@@ -461,6 +468,8 @@ class AstraTui(App[None]):
             self._show("runtime")
             self._render_runtime_workbench()
             self.query_one("#runtime-input", Input).focus()
+        elif self.startup_bound is not None:
+            self._open_bound_session(self.startup_bound)
         else:
             self.query_one("#workspace-list", OptionList).focus()
         # Finish mounting before Git-backed reads; Resume is immediately usable.
@@ -1415,8 +1424,9 @@ class AstraTui(App[None]):
                 self.coordination_id = choice.id
                 self.session_id = coordination["active_session_id"]
             else:
+                bound = bind_chosen_session(self.store, choice.id)
                 self.coordination_id = None
-                self.session_id = choice.id
+                self.session_id = bound.session_id
             self._open_home()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.query_one("#launcher-detail", Static).update(f"Cannot open session: {exc}")
@@ -1476,6 +1486,26 @@ class AstraTui(App[None]):
             else:
                 notice = f"Cannot bootstrap project: {exc}"
             self._notice(notice)
+
+    def _open_bound_session(self, bound: Bound) -> None:
+        """Open home on the session the launch environment bound, and say so."""
+        self.coordination_id = None
+        self.session_id = bound.session_id
+        try:
+            self._open_home()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.session_id = None
+            self._show("workspace")
+            self.query_one("#workspace-notice", Static).update(
+                f"Cannot open session {bound.session_id} bound by the launch environment: {exc}"
+            )
+            self.query_one("#workspace-list", OptionList).focus()
+            return
+        notice = (
+            f"Session {bound.session_id} bound by the launch environment (ASTRA_SESSION_ID)"
+        )
+        earlier = str(self.query_one("#home-notice", Static).render())
+        self._notice(f"{notice}\n{earlier}" if earlier else notice)
 
     def _open_home(self, *, fresh: bool = False) -> None:
         if self.session_id is None:
@@ -2793,11 +2823,20 @@ class AstraTui(App[None]):
 
 
 def run_tui(
-    store: Store, project: Path | None = None, *, invocation_id: str | None = None
+    store: Store,
+    project: Path | None = None,
+    *,
+    invocation_id: str | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> int:
-    """Run the terminal UI; the caller chooses the plain fallback first."""
+    """Run the terminal UI; the caller chooses the plain fallback first.
+
+    ``environment`` is the launch environment the CLI edge passes in. An ``ASTRA_SESSION_ID``
+    in it binds the start (a refusal raises before the app renders); the runtime path
+    chosen by ``invocation_id`` ignores it.
+    """
     if invocation_id is None:
-        AstraTui(store, project).run()
+        AstraTui(store, project, environment=environment).run()
     else:
         if project is None:
             raise ValueError("Runtime TUI requires an exact selected project")

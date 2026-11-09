@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import unittest
 from collections.abc import AsyncIterator
@@ -10,12 +11,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from textual.pilot import Pilot
-from textual.widgets import Input, OptionList
+from textual.widgets import Input, OptionList, Static
 
 from astra_session.guide import GuideAnswer
 from astra_session.project import initialize, primitive_store
+from astra_session.session_binding import RefusalKind, SessionBindingRefusal
 from astra_session.store import Store
 from astra_session.tui import AstraTui as WorkspaceTui
+from astra_session.tui import run_tui
 from astra_session.tui_state import new_single_session, read_multi_session
 
 
@@ -76,6 +79,109 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("[session]", app.export_screenshot())
                 await pilot.press("escape")
                 self.assertEqual(app.view, "launcher")
+
+    async def test_launch_environment_opens_home_on_the_bound_session(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = self.project(root, "atlas")
+            store = Store(root / "state")
+            bound = new_single_session(store, project, "Bound by launch")
+            new_single_session(store, project, "Another session")
+            app = WorkspaceTui(store, project, environment={"ASTRA_SESSION_ID": bound["id"]})
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.view, "home")
+                self.assertEqual(app.session_id, bound["id"])
+                self.assertIn(
+                    "bound by the launch environment",
+                    str(app.query_one("#home-notice", Static).render()),
+                )
+                self.guide_mock.assert_called_once()
+            self.assertEqual(len(store.sessions()), 2)
+
+    def test_launch_environment_naming_a_foreign_session_refuses_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            atlas = self.project(root, "atlas")
+            northstar = self.project(root, "northstar")
+            store = Store(root / "state")
+            foreign = new_single_session(store, northstar, "Northstar work")
+            environment = {"ASTRA_SESSION_ID": foreign["id"]}
+            with patch("astra_session.tui.AstraTui.run") as run:
+                with self.assertRaises(SessionBindingRefusal) as refused:
+                    run_tui(store, atlas, environment=environment)
+            self.assertIs(refused.exception.kind, RefusalKind.FOREIGN_PROJECT)
+            self.assertIn("env -u ASTRA_SESSION_ID", str(refused.exception))
+            run.assert_not_called()
+            self.assertEqual(len(store.sessions()), 1)
+
+    async def test_launch_environment_binds_without_an_entry_project(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = self.project(root, "atlas")
+            store = Store(root / "state")
+            bound = new_single_session(store, project, "Bound by launch")
+            new_single_session(store, self.project(root, "northstar"), "Elsewhere")
+            app = WorkspaceTui(store, None, environment={"ASTRA_SESSION_ID": bound["id"]})
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.view, "home")
+                self.assertEqual(app.session_id, bound["id"])
+
+    async def test_absent_or_empty_environment_keeps_the_launcher_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = self.project(root, "atlas")
+            store = Store(root / "state")
+            new_single_session(store, project, "Only session")
+            for environment in (None, {}, {"ASTRA_SESSION_ID": ""}):
+                with self.subTest(environment=environment):
+                    app = WorkspaceTui(store, project, environment=environment)
+                    async with app.run_test(size=(80, 24)) as pilot:
+                        await pilot.pause()
+                        self.assertEqual(app.view, "workspace")
+                        self.assertIsNone(app.session_id)
+            self.guide_mock.assert_not_called()
+
+    async def test_explicit_choices_are_not_overridden_by_the_launch_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = self.project(root, "atlas")
+            store = Store(root / "state")
+            bound = new_single_session(store, project, "Bound by launch")
+            chosen = new_single_session(store, project, "Chosen by hand")
+            app = WorkspaceTui(store, project, environment={"ASTRA_SESSION_ID": bound["id"]})
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                self.assertEqual(app.session_id, bound["id"])
+                await pilot.press("escape")
+                await pilot.pause()
+                self.assertEqual(app.view, "launcher")
+                app._open_choice(chosen["id"])
+                self.assertEqual(app.view, "home")
+                self.assertEqual(app.session_id, chosen["id"])
+                await pilot.press("ctrl+n")
+                self.assertEqual(app.view, "home")
+                self.assertNotIn(app.session_id, {bound["id"], chosen["id"]})
+            self.assertEqual(len(store.sessions()), 3)
+
+    async def test_picking_a_vanished_session_is_refused_with_the_binding_message(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            project = self.project(root, "atlas")
+            store = Store(root / "state")
+            gone = new_single_session(store, project, "Removed after listing")
+            app = AstraTui(store, project)
+            async with app.run_test(size=(80, 24)) as pilot:
+                self.assertEqual(app.view, "launcher")
+                shutil.rmtree(store.directory(gone["id"]))
+                app._open_choice(gone["id"])
+                await pilot.pause()
+                self.assertEqual(app.view, "launcher")
+                self.assertIsNone(app.session_id)
+                detail = str(app.query_one("#launcher-detail", Static).render())
+                self.assertIn(f"Session {gone['id']} is not saved in", detail)
+                self.assertIn("run astra sessions", detail)
 
     async def test_new_single_creates_fresh_id_without_path_typing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

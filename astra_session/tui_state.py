@@ -11,12 +11,20 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from .lifecycle import new_project_session
 from .project import load_project
 from .runtime_contracts import RuntimeAddress
+from .session_binding import (
+    BindingRequest,
+    Bound,
+    Intent,
+    bind_session,
+    environment_session_id,
+)
 from .store import Store, atomic_json, now
 
 MAX_PROJECTS = 12
@@ -70,6 +78,32 @@ def runtime_session_pointer(session: dict) -> RuntimeSessionPointer | None:
         ),
         invocation_id,
     )
+
+
+def startup_binding(
+    store: Store, project: Path | None, environment: Mapping[str, str] | None
+) -> Bound | None:
+    """The Saved session the launch environment names, or None to show the launcher.
+
+    Only a present ASTRA_SESSION_ID binds at startup (existing only, against the entry
+    Project, or against none). Without it the launcher stays the entry, so no sole-session
+    fallback ever picks for the operator. A refusal propagates: the caller refuses to
+    start rather than fall back to the launcher.
+    """
+    if environment is None or environment_session_id(environment) is None:
+        return None
+    result = bind_session(
+        BindingRequest(store, Intent.EXISTING_ONLY, environment, project=project)
+    )
+    return result if isinstance(result, Bound) else None
+
+
+def bind_chosen_session(store: Store, session_id: str) -> Bound:
+    """Bind a launcher pick by its exact ID; the launch environment never overrides it."""
+    result = bind_session(BindingRequest(store, Intent.EXISTING_ONLY, {}, explicit=session_id))
+    if not isinstance(result, Bound):  # An explicit ID binds or is refused.
+        raise ValueError(f"Session {session_id} could not be bound")
+    return result
 
 
 def new_single_session(store: Store, project: Path, purpose: str = "") -> dict:
