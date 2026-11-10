@@ -64,6 +64,7 @@ or provider-conversation ID.
 **Managed work session**:
 One bounded attempt on one immutable `work_ref`, with its own ID and one saved-session
 ID. Its lifecycle is separate from provider processes and runtime invocations.
+_Avoid_: Session (bare), agent session
 
 **Standing session**:
 The one reusable saved session per project and purpose that a project-addressed entry
@@ -85,8 +86,8 @@ choose the policy.
 The exact integration-target commit from which a managed work checkout was created.
 
 **Work checkout**:
-The managed session's isolated Git worktree and branch. Its path, Git repository and
-checkout identities, branch, HEAD, project ID, and replica ID are pinned.
+The managed work session's isolated Git worktree and branch. Its path, Git repository
+and checkout identities, branch, HEAD, project ID, and replica ID are pinned.
 
 **Integration candidate**:
 The exact commit and tree made by reconciling the frozen work head with the current
@@ -96,6 +97,23 @@ integration target in a temporary integration worktree.
 The integration candidate is proven on the local integration ref and, when the
 policy is `remote-required`, on the configured remote ref. Cleanup occurs separately;
 provider exit and invocation completion are not finish evidence.
+
+## Workspaces and panes
+
+**Workspace**:
+One checkout of a project together with the live terminals running in it: either a
+managed work session's work checkout or the project's main checkout. It is the
+operator's unit for organizing work, not a new record; a work checkout's Workspace
+takes its status from its managed work session. Every Workspace belongs to exactly one
+project, and the first screen lists Workspaces grouped by project.
+_Avoid_: Workspace for the set of registered repositories, Workspace for the first
+screen, worktree, space
+
+**Pane**:
+One live terminal inside a Workspace, running a provider or a plain shell. A Workspace
+may hold several panes on different providers. A pane, not a managed work session, is
+what needs the operator's attention.
+_Avoid_: Session, terminal, tab, agent
 
 ## Information and agency
 
