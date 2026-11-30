@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import assessment
+from .process_group import signal_process_group
 from .store import Store
 
 MAX_QUESTION = 2000
@@ -194,13 +195,10 @@ class GuideCancelled(ValueError):
 
 def _stop_provider(process: subprocess.Popen) -> None:
     """Terminate the owned process group and reap the native child."""
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGTERM)
-        elif process.poll() is None:
-            process.terminate()
-    except ProcessLookupError:
-        pass
+    if os.name == "posix":
+        signal_process_group(process, signal.SIGTERM)
+    elif process.poll() is None:
+        process.terminate()
     try:
         process.wait(timeout=1)
     except subprocess.TimeoutExpired:
@@ -209,10 +207,7 @@ def _stop_provider(process: subprocess.Popen) -> None:
     finally:
         # A descendant may outlive a parent that accepted SIGTERM.
         if os.name == "posix":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            signal_process_group(process, signal.SIGKILL)
         process.wait()
 
 

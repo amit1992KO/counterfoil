@@ -28,6 +28,7 @@ from .git_workspace import (
     git_lifecycle_lock,
     inspect_repository,
 )
+from .process_group import signal_process_group
 from .project import (
     MAX_MANIFEST_BYTES,
     directory_identity,
@@ -646,10 +647,7 @@ def _run_check(path: Path, command: Any) -> dict[str, Any]:
         raise ValueError("required-check-unavailable") from exc
     finally:
         if not complete:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            signal_process_group(process, signal.SIGKILL)
         if process.stdout is not None:
             process.stdout.close()
         process.wait(timeout=2)

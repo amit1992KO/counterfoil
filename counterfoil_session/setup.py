@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .assessment_sources import DENIED
 from .method_upgrade import _sync_directory
+from .process_group import signal_process_group
 from .project import (
     BRIDGE,
     END,
@@ -685,10 +686,7 @@ def _bounded_provider_output(process: subprocess.Popen, answer: Path) -> tuple[b
             return bytes(output), stderr_bytes
         except BaseException:
             # Only this child process group was created by the runner.
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            signal_process_group(process, signal.SIGKILL)
             process.wait(timeout=5)
             raise
         finally:
@@ -824,10 +822,7 @@ def run_setup_provider(
         return {"proposal": proposal, "receipt": receipt, **finalized}
     except BaseException:
         if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            signal_process_group(process, signal.SIGKILL)
             process.wait(timeout=5)
         if process is not None:
             receipt["returncode"] = process.returncode

@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .process_group import signal_process_group
 from .project import WorkSessionPolicy, directory_identity, safe_path
 
 _GIT = shutil.which("git")
@@ -250,10 +251,7 @@ def git_bytes(
     finally:
         if process is not None:
             if not complete:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                signal_process_group(process, signal.SIGKILL)
             for stream in (process.stdout, process.stderr):
                 if stream is not None:
                     stream.close()
