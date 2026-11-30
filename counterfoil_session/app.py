@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shlex
+import socketserver
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -1039,10 +1040,25 @@ def make_server(
                     },
                 )
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = _LoopbackServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.counterfoil_token = token
     return server
+
+
+class _LoopbackServer(ThreadingHTTPServer):
+    """The inspector's loopback server, bound without asking DNS for its own name.
+
+    ``HTTPServer.server_bind`` calls ``socket.getfqdn``. A reverse lookup of 127.0.0.1 can
+    stall for seconds on a host with a slow or absent resolver, which is longer than the
+    readiness wait in ``ensure_server``. The name is never used for a loopback-only server.
+    """
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
 
 def serve(store: Store, session_id: str, port: int = 0) -> None:

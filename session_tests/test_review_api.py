@@ -734,6 +734,13 @@ class InspectorLifecycleTests(unittest.TestCase):
         cli.stop_inspector(self.store, self.sid)
         self.assertEqual(self.store.read(self.sid), before)
 
+    def test_inspector_binds_loopback_without_a_reverse_name_lookup(self) -> None:
+        with patch("socket.getfqdn", side_effect=AssertionError("reverse lookup")):
+            server = make_server(self.store, self.sid)
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.server_name, "127.0.0.1")
+        self.assertEqual(server.server_port, server.server_address[1])
+
     def test_missing_version_server_is_replaced_without_touching_workers(self) -> None:
         self.transition(None)
 
