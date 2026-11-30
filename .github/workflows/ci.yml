@@ -31,4 +31,4 @@ jobs:
       - name: Kernel tests
         run: python -m unittest discover -s tests -v
       - name: Session tests
-        run: python -m pytest session_tests -q
+        run: python -m pytest session_tests -q --durations=10

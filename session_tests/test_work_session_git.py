@@ -304,7 +304,7 @@ class GitStartTests(unittest.TestCase):
 
     def remote_project(self):
         bare = self.root / "remote.git"
-        git("init", "--bare", str(bare), cwd=self.root)
+        git("init", "--bare", "-b", "main", str(bare), cwd=self.root)
         git("remote", "add", "origin", str(bare), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
         git("add", ".counterfoil/project.json", cwd=self.project)
@@ -1261,7 +1261,7 @@ class GitStartTests(unittest.TestCase):
 
     def test_remote_required_uses_read_only_preview_and_does_not_push_at_start(self) -> None:
         remote = self.root / "remote.git"
-        git("init", "--bare", str(remote), cwd=self.root)
+        git("init", "--bare", "-b", "main", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
         git("add", ".counterfoil/project.json", cwd=self.project)
@@ -1287,7 +1287,7 @@ class GitStartTests(unittest.TestCase):
 
     def test_remote_unavailable_and_diverged_remote_are_blockers(self) -> None:
         remote = self.root / "remote.git"
-        git("init", "--bare", str(remote), cwd=self.root)
+        git("init", "--bare", "-b", "main", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
         git("add", ".counterfoil/project.json", cwd=self.project)
@@ -1309,7 +1309,7 @@ class GitStartTests(unittest.TestCase):
 
     def test_force_changed_remote_after_preview_keeps_local_tracking_ref(self) -> None:
         remote = self.root / "remote.git"
-        git("init", "--bare", str(remote), cwd=self.root)
+        git("init", "--bare", "-b", "main", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
         git("add", ".counterfoil/project.json", cwd=self.project)
