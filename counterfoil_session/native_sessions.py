@@ -208,6 +208,22 @@ def _claude_title(path: Path, size: int) -> tuple[str | None, Literal["custom", 
     return printable(_safe_text(chosen, TITLE_LIMIT - 1))[:TITLE_LIMIT], source
 
 
+def _exact_logs(root: Path, name: str) -> Iterable[Path]:
+    """Yield every ``<child>/<name>`` under ``root`` that exists, dangling symlinks included.
+
+    ``Path.glob`` with a literal last component follows symlinks before Python 3.13, so it
+    silently skips a dangling one; the exact lookup must still see it to refuse it as unsafe.
+    """
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return
+    for child in children:
+        candidate = child / name
+        if os.path.lexists(candidate):
+            yield candidate
+
+
 def _candidates(
     source: SessionSource,
     project: Path,
@@ -229,8 +245,12 @@ def _candidates(
         if not _safe_path(root):
             counts["unsafe"] += 1
             continue
-        pattern = f"*/{exact_session_id}.jsonl" if exact_session_id else source.file_glob
-        for path in root.glob(pattern):
+        paths = (
+            _exact_logs(root, f"{exact_session_id}.jsonl")
+            if exact_session_id
+            else root.glob(source.file_glob)
+        )
+        for path in paths:
             try:
                 info = path.lstat()
             except OSError:
