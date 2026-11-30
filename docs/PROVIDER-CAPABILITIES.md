@@ -1,22 +1,22 @@
 # Provider capability ownership
 
 Evergreen runtime identity, scoped projections, record/message continuity, invocation
-attribution and receipts are Astra-owned primitives. They do not replace provider-native
+attribution and receipts are Counterfoil-owned primitives. They do not replace provider-native
 sessions, history, streaming, approvals, authentication, tools, subagents, compaction,
 checkpoints or permissions. The default runtime path opens a local terminal for an operator to
 invoke an already authenticated subscription CLI; it does not run an API or provider process.
 
-This document is the deletion gate for provider integration work. Astra adapts
+This document is the deletion gate for provider integration work. Counterfoil adapts
 provider-native behavior; it does not implement a second provider session, history,
 event stream, approval engine, authentication flow, tool runner, subagent manager,
 compactor, or checkpoint system.
 Provider-specific configuration and instruction discovery is also an explicit boundary;
-Astra does not infer it from a binary name or recreate it when the installed adapter
+Counterfoil does not infer it from a binary name or recreate it when the installed adapter
 surface is unproven.
 
 `capabilities_for(provider, version)` returns a frozen, declarative manifest. A
-`native` capability is provider-owned and has decision `delegate`. An `astra`
-capability is Astra-owned and may have decision `build`. An `unsupported` capability
+`native` capability is provider-owned and has decision `delegate`. A `counterfoil`
+capability is Counterfoil-owned and may have decision `build`. An `unsupported` capability
 has decision `fallback`: the caller must report the limitation or use a fresh native
 session. Unsupported never means permission to emulate the provider.
 
@@ -25,19 +25,19 @@ verified. It does not claim successful model behavior. Cross-runtime private-con
 isolation is false for every baseline below because no A-private -> B sentinel test has
 been run.
 
-## Managed-session skill evidence in Astra 0.8.0
+## Managed-session skill evidence in Counterfoil 0.8.0
 
-The bundled `astra-work-session` skill is an Astra-owned, versioned input to a managed
+The bundled `counterfoil-work-session` skill is a Counterfoil-owned, versioned input to a managed
 launch. Its installer copy and launch receipt pin exact bytes and SHA-256. For a
 project-defined skill, `selected` means the loadout requested it; `supplied` means
-Astra included pinned text in the rendered launch input. Neither establishes
+Counterfoil included pinned text in the rendered launch input. Neither establishes
 provider-native discovery, loading, invocation,
 or instruction compliance. `loaded`, `called`, or `applied` requires separate exact
 provider-native evidence; when absent, activation is **unknown**. A discoverable or
 missing skill is never silently upgraded to supplied. The version-pinned provider matrix
 below is a dated adapter baseline, not a fresh 0.8.0 provider probe.
 
-Managed work-session start and finish are Astra-owned local Git/lifecycle operations.
+Managed work-session start and finish are Counterfoil-owned local Git/lifecycle operations.
 The application neither owns provider history nor treats provider exit as finish. A
 local-only finish says nothing about a remote; remote-required publication requires its
 own checked non-force push and receipt. Authenticated Work/project inspector pages
@@ -90,7 +90,7 @@ Proof abbreviations in the matrix are exact references:
 - `A-checkpoint`: Claude checkpointing page + `claude-2.1.257.json`.
 - `G-doc`: Gemini CLI documentation + `gemini-unavailable.json`.
 - `Design/test`: the accepted design's Provider-native ownership section + the exact
-  local probe `python3 -m unittest session_tests.test_provider_capabilities.ProviderCapabilitiesTests.test_only_declared_astra_fields_can_be_built -v`.
+  local probe `python3 -m unittest session_tests.test_provider_capabilities.ProviderCapabilitiesTests.test_only_declared_counterfoil_fields_can_be_built -v`.
 
 | Provider/version | Capability | Status; owner; decision | Transport | Official source + local probe |
 |---|---|---|---|---|
@@ -130,15 +130,15 @@ Proof abbreviations in the matrix are exact references:
 | Gemini uninstalled | Headless transport | unsupported; provider; fallback | none | G-doc: headless and ACP advertised; executable absent |
 | Gemini uninstalled | Instruction/configuration discovery | unsupported; provider; fallback | none | G-doc: `GEMINI.md` advertised; executable absent |
 | Gemini uninstalled | Cross-runtime private-context isolation | unsupported; provider; fallback | none | G-doc: no local isolation proof |
-| Any provider | Project/replica/runtime identity | astra; Astra; build | astra-runtime-registry | Design/test |
-| Any provider | Scoped projection | astra; Astra; build | astra-launch-projection | Design/test |
-| Any provider | Record/message continuity | astra; Astra; build | astra-runtime-store | Design/test |
-| Any provider | Invocation attribution | astra; Astra; build | astra-invocation-receipt | Design/test |
-| Any provider | Cross-provider normalization | astra; Astra; build | astra-event-view | Design/test |
-| Any provider | Receipts | astra; Astra; build | astra-receipt-store | Design/test |
+| Any provider | Project/replica/runtime identity | counterfoil; Counterfoil; build | counterfoil-runtime-registry | Design/test |
+| Any provider | Scoped projection | counterfoil; Counterfoil; build | counterfoil-launch-projection | Design/test |
+| Any provider | Record/message continuity | counterfoil; Counterfoil; build | counterfoil-runtime-store | Design/test |
+| Any provider | Invocation attribution | counterfoil; Counterfoil; build | counterfoil-invocation-receipt | Design/test |
+| Any provider | Cross-provider normalization | counterfoil; Counterfoil; build | counterfoil-event-view | Design/test |
+| Any provider | Receipts | counterfoil; Counterfoil; build | counterfoil-receipt-store | Design/test |
 
 Provider versions not listed in the exact manifest and unknown providers receive an
-unsupported provider surface. The Astra-owned rows remain available because their
+unsupported provider surface. The Counterfoil-owned rows remain available because their
 ownership does not transfer when a provider changes.
 
 `session_tests.test_provider_capabilities.ProviderCapabilitiesTests.test_every_baseline_decision_has_appropriate_evidence`
@@ -153,10 +153,10 @@ Every later provider change must name the exact `ProviderCapabilities` field it 
 1. If the field is `native`, call the named provider transport and preserve its native
    identity and events.
 2. If the field is `unsupported`, report the limitation or start a fresh provider
-   conversation behind an Astra receipt. Do not add an emulation.
-3. Only a field with owner `astra` and decision `build` permits a new Astra
+   conversation behind a Counterfoil receipt. Do not add an emulation.
+3. Only a field with owner `counterfoil` and decision `build` permits a new Counterfoil
    implementation.
-4. A proposed Astra module that owns provider session/history, event streaming,
+4. A proposed Counterfoil module that owns provider session/history, event streaming,
    approvals, authentication, tools/processes, subagents, compaction, checkpoints, or
    provider instruction discovery fails review and is deleted from the plan and code.
 5. A provider upgrade requires a new version fixture and documentation check before

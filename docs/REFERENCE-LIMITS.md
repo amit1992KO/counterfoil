@@ -6,9 +6,9 @@ The runtime-v2 surface keeps project and entity runtimes logically independent w
 replica-local physical store. Dormant runtimes are lazy and do not imply a provider process.
 Page, cursor, projection-byte and message bounds are per operation and transport; they are not
 limits on total project knowledge. Parent/child messages retain owner authority, and an edit
-request is not an edit grant. Terminal-first handoffs prove only Astra's local reservation,
+request is not an edit grant. Terminal-first handoffs prove only Counterfoil's local reservation,
 projection identity and terminal-launch acceptance; provider-native sessions, history, events,
-approvals, auth, tools, subagents, compaction, checkpoints and permissions remain outside Astra.
+approvals, auth, tools, subagents, compaction, checkpoints and permissions remain outside Counterfoil.
 The full operator contract is [Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md).
 
 The reference is deliberately a local substrate for evaluating the operational
@@ -36,11 +36,11 @@ choice for the demonstration. The original architecture remains independent of i
 
 ## Important operational boundaries
 
-The separate session application now measures exact Astra launch-prompt UTF-8 bytes with
+The separate session application now measures exact Counterfoil launch-prompt UTF-8 bytes with
 a labeled `ceil(bytes / 4)` token heuristic. This does not add budgeting to the reference
 kernel's resume capsule or measure a native model's full context. Provider system instructions,
 tool schemas/results, skill catalogs/bodies, history, later reads and output reserve remain
-unknown. Even an Astra-only `within-estimate` result can coincide with provider truncation or
+unknown. Even a Counterfoil-only `within-estimate` result can coincide with provider truncation or
 loss of required evidence. No model-window value, attention, compliance or task-completeness
 claim follows from the estimate.
 

@@ -6,13 +6,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.owner_adapters import LocalOwnerAdapter
-from astra_session.runtime import RuntimeManager
-from astra_session.runtime_contracts import MessageEnvelope, MessageKind, RuntimeAddress
-from astra_session.runtime_cutover import CUTOVER_META_KEY, CUTOVER_META_VALUE
-from astra_session.runtime_messages import MessageService
-from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeStore
+from counterfoil_session.owner_adapters import LocalOwnerAdapter
+from counterfoil_session.runtime import RuntimeManager
+from counterfoil_session.runtime_contracts import MessageEnvelope, MessageKind, RuntimeAddress
+from counterfoil_session.runtime_cutover import CUTOVER_META_KEY, CUTOVER_META_VALUE
+from counterfoil_session.runtime_messages import MessageService
+from counterfoil_session.runtime_registry import RuntimeRegistry
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 class MutableClock:
@@ -38,7 +38,7 @@ class RuntimeFixture(unittest.TestCase):
                     self.project_runtime_id,
                     "project-one",
                     "project",
-                    json.dumps({"manifest": ".astra/project.json"}),
+                    json.dumps({"manifest": ".counterfoil/project.json"}),
                     "active",
                     "2026-09-22T00:00:00+00:00",
                 ),
@@ -360,7 +360,7 @@ class RuntimeActivationTests(RuntimeFixture):
 
 class SchedulerRecoveryTests(RuntimeFixture):
     def scheduler(self, *, clock: MutableClock | None = None, handler=None):
-        from astra_session.runtime_scheduler import RuntimeScheduler
+        from counterfoil_session.runtime_scheduler import RuntimeScheduler
 
         options = {} if handler is None else {"handler": handler}
         manager = RuntimeManager(self.store, self.registry, self.messages, **options)
@@ -388,7 +388,7 @@ class SchedulerRecoveryTests(RuntimeFixture):
         scheduler = self.scheduler()
 
         with (
-            patch("astra_session.launch.launch") as launch,
+            patch("counterfoil_session.launch.launch") as launch,
             patch("subprocess.Popen") as process,
         ):
             recovered = scheduler.recover()
@@ -451,7 +451,7 @@ class SchedulerRecoveryTests(RuntimeFixture):
         self.assertEqual(self.messages.get(envelope.message_id).state.value, "pending")
 
     def test_requires_provider_is_durable_terminal_work_without_launch(self) -> None:
-        from astra_session.runtime import MessageHandlingOutcome
+        from counterfoil_session.runtime import MessageHandlingOutcome
 
         envelope = self.enqueue_event(payload={"operation": "draft-analysis"})
         scheduler = self.scheduler(
@@ -462,7 +462,7 @@ class SchedulerRecoveryTests(RuntimeFixture):
         )
 
         with (
-            patch("astra_session.launch.launch") as launch,
+            patch("counterfoil_session.launch.launch") as launch,
             patch("subprocess.Popen") as process,
         ):
             drained = scheduler.drain()
@@ -502,7 +502,7 @@ class SchedulerRecoveryTests(RuntimeFixture):
         self.assertIsNone(self.store.get_provider_work(envelope.message_id))
 
     def test_sibling_command_authority_runs_before_provider_handler(self) -> None:
-        from astra_session.runtime import MessageHandlingOutcome
+        from counterfoil_session.runtime import MessageHandlingOutcome
 
         envelope = self.enqueue_command()
         scheduler = self.scheduler(
@@ -520,7 +520,7 @@ class SchedulerRecoveryTests(RuntimeFixture):
         self.assertIsNone(self.store.get_provider_work(envelope.message_id))
 
     def test_transient_handler_failure_releases_actor_for_lease_recovery(self) -> None:
-        from astra_session.runtime import MessageHandlingOutcome
+        from counterfoil_session.runtime import MessageHandlingOutcome
 
         attempts = 0
 

@@ -1,0 +1,57 @@
+{
+  "schema": "counterfoil-project-v1",
+  "project_id": "2d2c9b91-5133-47f3-b21a-3043635a7387",
+  "method_version": "2.1.0",
+  "method_file": ".counterfoil/method.json",
+  "guide_file": ".counterfoil/METHOD.md",
+  "database": ".counterfoil/state/work.db",
+  "profile": "generic",
+  "bindings": {
+    "work": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "evidence": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "claim": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "inquiry": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "change": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "handoff": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "learning": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "review": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "reuse": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "resource": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    },
+    "graph": {
+      "kind": "sqlite",
+      "path": ".counterfoil/state/work.db"
+    }
+  },
+  "providers": {},
+  "created_at": "2026-09-13T05:55:12.241864+00:00"
+}

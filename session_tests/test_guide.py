@@ -13,10 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from astra_session.guide import _parse_answer, _run_provider, ask_guide, guide_context
-from astra_session.project import initialize
-from astra_session.store import Store
-from astra_session.tui_state import new_single_session
+from counterfoil_session.guide import _parse_answer, _run_provider, ask_guide, guide_context
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
+from counterfoil_session.tui_state import new_single_session
 
 
 def _process(
@@ -68,12 +68,12 @@ class GuideTests(unittest.TestCase):
             }
         )
         with (
-            patch("astra_session.guide.shutil.which", return_value="/bin/claude"),
+            patch("counterfoil_session.guide.shutil.which", return_value="/bin/claude"),
             patch(
-                "astra_session.guide.subprocess.Popen",
+                "counterfoil_session.guide.subprocess.Popen",
                 side_effect=lambda command, **kwargs: _process(command, output, **kwargs),
             ) as run,
-            patch.dict("os.environ", {"ASTRA_TUI_GUIDE": "claude"}),
+            patch.dict("os.environ", {"COUNTERFOIL_TUI_GUIDE": "claude"}),
         ):
             answer = ask_guide(self.store, self.session["id"], "What is this?")
         self.assertEqual(answer.citations, ("session",))
@@ -109,7 +109,7 @@ class GuideTests(unittest.TestCase):
         )
         executable.chmod(0o700)
         try:
-            with patch("astra_session.guide.shutil.which", return_value=str(executable)):
+            with patch("counterfoil_session.guide.shutil.which", return_value=str(executable)):
                 with self.assertRaisesRegex(ValueError, "guide failed"):
                     _run_provider("claude", "fixture only")
             deadline = time.monotonic() + 3
@@ -149,9 +149,12 @@ class GuideTests(unittest.TestCase):
             return _process(command, "", **kwargs)
 
         with (
-            patch("astra_session.guide.shutil.which", side_effect=lambda name: f"/bin/{name}"),
-            patch("astra_session.guide.subprocess.Popen", side_effect=run),
-            patch.dict("os.environ", {"ASTRA_TUI_GUIDE": "auto"}),
+            patch(
+                "counterfoil_session.guide.shutil.which",
+                side_effect=lambda name: f"/bin/{name}",
+            ),
+            patch("counterfoil_session.guide.subprocess.Popen", side_effect=run),
+            patch.dict("os.environ", {"COUNTERFOIL_TUI_GUIDE": "auto"}),
         ):
             result = ask_guide(self.store, self.session["id"], "What is this?")
         self.assertEqual(result.provider, "codex")

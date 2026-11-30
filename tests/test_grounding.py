@@ -11,8 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from astra_harness.grounding import Grounding, digest
-from astra_harness.kernel import Harness, Record, Store
+from counterfoil_harness.grounding import Grounding, digest
+from counterfoil_harness.kernel import Harness, Record, Store
 
 
 class GroundingTests(unittest.TestCase):
@@ -498,7 +498,7 @@ class GroundingTests(unittest.TestCase):
                 sys.executable,
                 "-B",
                 "-m",
-                "astra_harness",
+                "counterfoil_harness",
                 "refresh",
                 "--db",
                 str(self.db),

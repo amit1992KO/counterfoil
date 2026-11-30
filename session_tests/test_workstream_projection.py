@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.project import initialize, primitive_store_for
-from astra_session.project_scope import resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.workstream_projection import (
+from counterfoil_session.project import initialize, primitive_store_for
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.workstream_projection import (
     CursorCodec,
     ProjectionScope,
     project_workstreams,
@@ -94,7 +94,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
             "owners.json",
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {
                         kind: {"kind": "files", "path": "records"}
                         for kind in (
@@ -128,7 +128,9 @@ class WorkstreamProjectionTests(unittest.TestCase):
         return path
 
     def record(self, relative: str, kind: str, **body: object) -> Path:
-        schema = "astra-handoff-record-v1" if kind == "handoff" else f"astra-{kind}-v1"
+        schema = (
+            "counterfoil-handoff-record-v1" if kind == "handoff" else f"counterfoil-{kind}-v1"
+        )
         return self.write(
             relative,
             json.dumps({"schema": schema, **VALID_BODIES[kind], **body}),
@@ -141,11 +143,11 @@ class WorkstreamProjectionTests(unittest.TestCase):
         evidence: list[dict[str, object]] | None = None,
         omit_optional: bool = False,
     ) -> Path:
-        from astra_session.assessment import assess, review_assessment
-        from astra_session.handoff import pack_handoff, preview_handoff
+        from counterfoil_session.assessment import assess, review_assessment
+        from counterfoil_session.handoff import pack_handoff, preview_handoff
 
         (self.repository / "handoffs").mkdir()
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["bindings"]["handoff"] = {"kind": "files", "path": "handoffs"}
         manifest_path.write_text(json.dumps(manifest))
@@ -434,7 +436,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
             "replica_id": self.ref.replica_id,
             "work_ref": work,
         }
-        from astra_session.workstream_projection import _file_capture
+        from counterfoil_session.workstream_projection import _file_capture
 
         def change_after_native_read(*args: object, **kwargs: object) -> object:
             captured = _file_capture(*args, **kwargs)
@@ -442,7 +444,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
             return captured
 
         with patch(
-            "astra_session.workstream_projection._file_capture",
+            "counterfoil_session.workstream_projection._file_capture",
             side_effect=change_after_native_read,
         ):
             with self.assertRaisesRegex(ValueError, "stale-capture"):
@@ -503,10 +505,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
                 }
             )
         # The work file binding is external, so a separately declared SQLite owner is needed.
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
-        manifest["bindings"]["evidence"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
+        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".counterfoil/state/work.db"}
+        manifest["bindings"]["evidence"] = {
+            "kind": "sqlite",
+            "path": ".counterfoil/state/work.db",
+        }
         manifest_path.write_text(json.dumps(manifest))
         self.ref = resolve_project(self.repository)
         page = self.page(f"record:{work_id}", limit=12)
@@ -530,10 +535,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
             )
 
     def test_selected_and_direct_sqlite_heads_survive_enumeration_ceiling(self) -> None:
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
-        manifest["bindings"]["evidence"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
+        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".counterfoil/state/work.db"}
+        manifest["bindings"]["evidence"] = {
+            "kind": "sqlite",
+            "path": ".counterfoil/state/work.db",
+        }
         manifest_path.write_text(json.dumps(manifest))
         self.ref = resolve_project(self.repository)
         store = primitive_store_for(self.ref)
@@ -625,10 +633,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale-cursor"):
             self.page(work, cursor=first["next_cursor"], limit=2)
 
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
-        manifest["bindings"]["evidence"] = {"kind": "sqlite", "path": ".astra/state/work.db"}
+        manifest["bindings"]["work"] = {"kind": "sqlite", "path": ".counterfoil/state/work.db"}
+        manifest["bindings"]["evidence"] = {
+            "kind": "sqlite",
+            "path": ".counterfoil/state/work.db",
+        }
         manifest_path.write_text(json.dumps(manifest))
         self.ref = resolve_project(self.repository)
         store = primitive_store_for(self.ref)
@@ -683,7 +694,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
             self.write(f"a-busy/a-{number:04d}.txt", "ordinary\n")
         self.write("z-changes/placeholder.txt", "")
         self.write("zz-learnings/placeholder.txt", "")
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         for kind in ("work", "claim"):
             manifest["bindings"][kind] = {"kind": "files", "path": "a-busy"}
@@ -703,10 +714,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
         self.assertTrue(page["coverage"]["file_membership_partial"])
 
     def test_sqlite_capture_fairness_reaches_later_change_and_learning_kinds(self) -> None:
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         for kind in ("work", "claim", "change", "learning"):
-            manifest["bindings"][kind] = {"kind": "sqlite", "path": ".astra/state/work.db"}
+            manifest["bindings"][kind] = {
+                "kind": "sqlite",
+                "path": ".counterfoil/state/work.db",
+            }
         manifest_path.write_text(json.dumps(manifest))
         self.ref = resolve_project(self.repository)
         store = primitive_store_for(self.ref)
@@ -766,13 +780,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
         for kind in ("change", "handoff", "learning"):
             self.write(
                 f"records/bare-{kind}.json",
-                json.dumps({"schema": f"astra-{kind}-v1", "work_ref": work}),
+                json.dumps({"schema": f"counterfoil-{kind}-v1", "work_ref": work}),
             )
         self.write(
             "records/malformed-change.json",
             json.dumps(
                 {
-                    "schema": "astra-change-v1",
+                    "schema": "counterfoil-change-v1",
                     "work_ref": work,
                     "previous": "before",
                     "current": "after",
@@ -803,10 +817,13 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_cross_work_direct_sqlite_keeps_owner_and_declared_relation(self) -> None:
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         for kind in ("work", "evidence"):
-            manifest["bindings"][kind] = {"kind": "sqlite", "path": ".astra/state/work.db"}
+            manifest["bindings"][kind] = {
+                "kind": "sqlite",
+                "path": ".counterfoil/state/work.db",
+            }
         manifest_path.write_text(json.dumps(manifest))
         self.ref = resolve_project(self.repository)
         store = primitive_store_for(self.ref)
@@ -879,7 +896,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
     def test_generated_review_bound_handoff_envelope_projects_to_ws04(self) -> None:
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
-        self.assertEqual(json.loads(packet.read_text())["schema"], "astra-handoff-v1")
+        self.assertEqual(json.loads(packet.read_text())["schema"], "counterfoil-handoff-v1")
         matches = [
             item
             for item in self.items(self.page(work))
@@ -911,7 +928,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_foreign_project_handoff_envelope_is_not_relabelled(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -930,7 +947,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_with_different_snapshot_work_is_not_selected_work(self) -> None:
-        from astra_session.handoff import _seal, verify_handoff
+        from counterfoil_session.handoff import _seal, verify_handoff
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -949,7 +966,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_repeated_identity_and_versions_must_agree(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -984,7 +1001,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
                 )
 
     def test_resealed_handoff_work_body_cannot_name_another_work(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -1001,7 +1018,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_evidence_pin_must_match_captured_source(self) -> None:
-        from astra_session.handoff import _seal, verify_handoff
+        from counterfoil_session.handoff import _seal, verify_handoff
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -1024,7 +1041,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_evidence_cannot_borrow_another_valid_pin(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         self.write("records/support.txt", "Deciding support\n")
@@ -1045,7 +1062,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_omission_digest_must_match_captured_source(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         self.write("records/optional.txt", "Optional evidence\n" * 500)
@@ -1073,7 +1090,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_cannot_hide_an_omitted_source_pin(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         self.write("records/optional.txt", "Optional evidence\n" * 500)
@@ -1093,7 +1110,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         )
 
     def test_resealed_handoff_unhashable_source_kind_is_an_omission(self) -> None:
-        from astra_session.handoff import _seal
+        from counterfoil_session.handoff import _seal
 
         work = "file:records/work.json"
         packet = self.packed_handoff(work)
@@ -1127,7 +1144,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         work = "file:records/work.json"
         self.record("records/work.json", "work", outcome="Distinct schemas")
         primitive = {
-            "schema": "astra-handoff-record-v1",
+            "schema": "counterfoil-handoff-record-v1",
             **VALID_BODIES["handoff"],
             "work_ref": work,
         }
@@ -1135,7 +1152,11 @@ class WorkstreamProjectionTests(unittest.TestCase):
         self.write(
             "records/old-collision.json",
             json.dumps(
-                {"schema": "astra-handoff-v1", **VALID_BODIES["handoff"], "work_ref": work}
+                {
+                    "schema": "counterfoil-handoff-v1",
+                    **VALID_BODIES["handoff"],
+                    "work_ref": work,
+                }
             ),
         )
         refs = {
@@ -1176,8 +1197,8 @@ class WorkstreamProjectionTests(unittest.TestCase):
             (
                 "import json, sys",
                 "from pathlib import Path",
-                "from astra_session.project_scope import resolve_project",
-                "from astra_session.workstream_projection import "
+                "from counterfoil_session.project_scope import resolve_project",
+                "from counterfoil_session.workstream_projection import "
                 "CursorCodec, ProjectionScope, project_workstreams",
                 "ref = resolve_project(Path(sys.argv[1]))",
                 "result = project_workstreams(ref, [], "
@@ -1202,7 +1223,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
         self.record("records/work.json", "work", outcome="Regular root")
         trap = self.repository / "records/trap.json"
         os.mkfifo(trap)
-        from astra_session.workstream_projection import _file_capture
+        from counterfoil_session.workstream_projection import _file_capture
 
         def remove_after_capture(*args: object, **kwargs: object) -> object:
             captured = _file_capture(*args, **kwargs)
@@ -1210,7 +1231,7 @@ class WorkstreamProjectionTests(unittest.TestCase):
             return captured
 
         with patch(
-            "astra_session.workstream_projection._file_capture",
+            "counterfoil_session.workstream_projection._file_capture",
             side_effect=remove_after_capture,
         ):
             with self.assertRaisesRegex(ValueError, "stale-capture"):
@@ -1227,22 +1248,22 @@ class InternalProjectionIsolationTests(unittest.TestCase):
         initialize(repository)
         for slug in ("alpha", "beta"):
             (repository / "content" / slug).mkdir(parents=True)
-            directory = repository / ".astra/projects" / slug
+            directory = repository / ".counterfoil/projects" / slug
             directory.mkdir(parents=True)
             (directory / "METHOD.md").write_text(slug)
             (directory / "method.json").write_bytes(
-                (repository / ".astra/method.json").read_bytes()
+                (repository / ".counterfoil/method.json").read_bytes()
             )
             (directory / "project.json").write_text(
                 json.dumps(
                     {
-                        "schema": "astra-internal-project-v1",
+                        "schema": "counterfoil-internal-project-v1",
                         "project_id": f"project-{slug}",
                         "slug": slug,
                         "display_name": slug,
                         "content_scope": [f"content/{slug}"],
-                        "method_file": f".astra/projects/{slug}/method.json",
-                        "guide_file": f".astra/projects/{slug}/METHOD.md",
+                        "method_file": f".counterfoil/projects/{slug}/method.json",
+                        "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                         "bindings": {},
                         "context_packages": {},
                         "loadouts": {},

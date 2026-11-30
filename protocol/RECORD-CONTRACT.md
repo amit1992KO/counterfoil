@@ -85,13 +85,13 @@ also requires a current exact grant and rechecks immediately before its local re
 current corrections to referenced records, a bounded-form agenda, concern memberships,
 historical simulation receipts, and explicit capability/coverage limits. The reference
 includes all these records; capsule token budgeting remains a host responsibility.
-The separate session application's `astra-context-budget-v1` report measures its exact rendered
+The separate session application's `counterfoil-context-budget-v1` report measures its exact rendered
 launch prompt bytes, with a labeled `ceil(bytes / 4)` heuristic. It excludes provider-owned
 instructions, tools, skills, history, later reads and output reserve. It neither bounds this
 kernel capsule nor proves model fit or attention. Capability availability, selected/required/
 declared assertions, observed loads/calls and applied/validated outcomes remain separate.
 
-Local `astra-project-setup-plan-v1` previews and their provider receipts are operational data,
+Local `counterfoil-project-setup-plan-v1` previews and their provider receipts are operational data,
 not kernel authorization or project owner migrations. A separate operator action must confirm
 the plan digest before deterministic managed-block application. Proposal validity, supplied
 instructions and a completed local write do not establish semantic acceptance or external delivery.

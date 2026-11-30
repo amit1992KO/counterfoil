@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from astra_session.app import make_server
-from astra_session.project import initialize, project_context
-from astra_session.store import Store
-from astra_session.workspace_status import workspace_status
+from counterfoil_session.app import make_server
+from counterfoil_session.project import initialize, project_context
+from counterfoil_session.store import Store
+from counterfoil_session.workspace_status import workspace_status
 from session_tests import test_session as api_fixtures
 
 
@@ -105,7 +105,7 @@ class ProjectAPITests(unittest.TestCase):
             },
         )
         workspace = responses["workspace"][1]
-        self.assertEqual(workspace["schema"], "astra-workspace-view-v1")
+        self.assertEqual(workspace["schema"], "counterfoil-workspace-view-v1")
         self.assertEqual(len(workspace["result"]["repositories"]), 1)
         self.assertEqual(len(workspace["result"]["repositories"][0]["projects"]), 1)
         self.assertEqual(
@@ -113,18 +113,18 @@ class ProjectAPITests(unittest.TestCase):
             saved["project_id"],
         )
         project = responses["project"][1]
-        self.assertEqual(project["schema"], "astra-project-detail-v1")
+        self.assertEqual(project["schema"], "counterfoil-project-detail-v1")
         self.assertEqual(project["project"]["key"]["project_id"], saved["project_id"])
         self.assertEqual(project["declaration"]["kind"], "main")
         loadouts = responses["loadouts"][1]
-        self.assertEqual(loadouts["schema"], "astra-loadout-list-v1")
+        self.assertEqual(loadouts["schema"], "counterfoil-loadout-list-v1")
         self.assertEqual(loadouts["result"]["default_loadout_id"], "default")
         self.assertEqual(
             loadouts["result"]["loadouts"],
             [{"loadout_id": "default", "revision": None, "virtual": True}],
         )
         resolution = responses["loadout"][1]
-        self.assertEqual(resolution["schema"], "astra-loadout-resolution-v1")
+        self.assertEqual(resolution["schema"], "counterfoil-loadout-resolution-v1")
         self.assertEqual(resolution["result"]["project_id"], saved["project_id"])
         self.assertNotIn("supplied_text", json.dumps(resolution))
         self.assertEqual(self.snapshot(), before)
@@ -158,7 +158,7 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertEqual(self.request(bad)[0], 400)
 
     def test_corrupt_sibling_project_is_not_disclosed_or_promoted(self) -> None:
-        other = self.project / ".astra/projects/other-secret"
+        other = self.project / ".counterfoil/projects/other-secret"
         other.mkdir(parents=True)
         (other / "project.json").write_text('{"display_name":"private name",bad')
         path = self.scoped_path("/api/workspace")
@@ -172,7 +172,7 @@ class ProjectAPITests(unittest.TestCase):
 
     def test_non_git_project_refuses_scoped_reads_before_status_or_loadout(self) -> None:
         saved = self.store.read(self.sid)
-        with patch("astra_session.app.selected_workspace_status") as status_service:
+        with patch("counterfoil_session.app.selected_workspace_status") as status_service:
             for route in ("workspace", "project", "loadouts", "loadout"):
                 fields = {
                     "project_id": saved["project_id"],

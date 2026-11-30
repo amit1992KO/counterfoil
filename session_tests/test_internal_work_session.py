@@ -14,18 +14,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.git_workspace import git_lifecycle_lock
-from astra_session.lifecycle import apply_work_session_start, preview_work_session_start
-from astra_session.project import initialize
-from astra_session.project_scope import resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.store import Store
-from astra_session.work_session_finish import (
+from counterfoil_session.cli import main
+from counterfoil_session.git_workspace import git_lifecycle_lock
+from counterfoil_session.lifecycle import apply_work_session_start, preview_work_session_start
+from counterfoil_session.project import initialize
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.store import Store
+from counterfoil_session.work_session_finish import (
     apply_work_session_finish,
     preview_work_session_finish,
 )
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.work_session_store import WorkSessionStore
 
 
 def git(project: Path, *args: str) -> str:
@@ -51,13 +51,13 @@ class InternalStartTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
         )
         initialize(self.repository, owners=owners)
-        root_path = self.repository / ".astra/project.json"
+        root_path = self.repository / ".counterfoil/project.json"
         root = json.loads(root_path.read_text())
         root["work_session"] = {
             "integration_ref": "refs/heads/main",
@@ -80,22 +80,22 @@ class InternalStartTests(unittest.TestCase):
         content = self.repository / "content" / slug
         content.mkdir(parents=True)
         (content / "work.json").write_text(json.dumps({"title": slug}) + "\n")
-        directory = self.repository / ".astra/projects" / slug
+        directory = self.repository / ".counterfoil/projects" / slug
         directory.mkdir(parents=True)
         (directory / "METHOD.md").write_text(f"{slug} method\n")
         (directory / "method.json").write_bytes(
-            (self.repository / ".astra/method.json").read_bytes()
+            (self.repository / ".counterfoil/method.json").read_bytes()
         )
         (directory / "project.json").write_text(
             json.dumps(
                 {
-                    "schema": "astra-internal-project-v1",
+                    "schema": "counterfoil-internal-project-v1",
                     "project_id": f"project-{slug}",
                     "slug": slug,
                     "display_name": slug.title(),
                     "content_scope": [f"content/{slug}"],
-                    "method_file": f".astra/projects/{slug}/method.json",
-                    "guide_file": f".astra/projects/{slug}/METHOD.md",
+                    "method_file": f".counterfoil/projects/{slug}/method.json",
+                    "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                     "bindings": {"work": {"kind": "files", "path": f"content/{slug}"}},
                     "context_packages": {},
                     "loadouts": {},
@@ -149,7 +149,7 @@ class InternalStartTests(unittest.TestCase):
         )
         (alpha.private_state_root / "work.db").write_bytes(b"ALPHA_SOURCE_PRIVATE")
         (beta.private_state_root / "work.db").write_bytes(b"BETA_SOURCE_PRIVATE")
-        main_private = self.repository / ".astra/state/main-private.marker"
+        main_private = self.repository / ".counterfoil/state/main-private.marker"
         main_private.write_bytes(b"MAIN_PRIVATE")
         started = self.apply(self.preview())
         checkout = Path(started.worktree_path)
@@ -169,7 +169,7 @@ class InternalStartTests(unittest.TestCase):
                 started.work_session_id,
                 state_root=self.state_root,
             )
-        from astra_session.project_scope import _replica_id as real_replica_id
+        from counterfoil_session.project_scope import _replica_id as real_replica_id
 
         def selected_replica_only(repository: Path, private_root: Path, project_id: str):
             if project_id != self.internal_id:
@@ -177,7 +177,7 @@ class InternalStartTests(unittest.TestCase):
             return real_replica_id(repository, private_root, project_id)
 
         with patch(
-            "astra_session.project_scope._replica_id", side_effect=selected_replica_only
+            "counterfoil_session.project_scope._replica_id", side_effect=selected_replica_only
         ):
             plan = preview_work_session_finish(
                 source_ref, started.work_session_id, state_root=self.state_root
@@ -199,7 +199,7 @@ class InternalStartTests(unittest.TestCase):
         self.assertEqual(
             (alpha.private_state_root / "work.db").read_bytes(), b"ALPHA_SOURCE_PRIVATE"
         )
-        self.assertFalse((checkout / ".astra/state/projects/project-beta").exists())
+        self.assertFalse((checkout / ".counterfoil/state/projects/project-beta").exists())
 
     def test_internal_start_inherits_root_policy_and_only_selected_replica(self) -> None:
         source_ref = initialize_project_replica(
@@ -216,7 +216,7 @@ class InternalStartTests(unittest.TestCase):
             plan.root_policy_digest,
             hashlib.sha256(
                 json.dumps(
-                    json.loads((self.repository / ".astra/project.json").read_text())[
+                    json.loads((self.repository / ".counterfoil/project.json").read_text())[
                         "work_session"
                     ],
                     sort_keys=True,
@@ -227,7 +227,7 @@ class InternalStartTests(unittest.TestCase):
         self.assertEqual(
             plan.declaration_sha256,
             hashlib.sha256(
-                (self.repository / ".astra/projects/alpha/project.json").read_bytes()
+                (self.repository / ".counterfoil/projects/alpha/project.json").read_bytes()
             ).hexdigest(),
         )
         self.assertFalse(self.state_root.exists())
@@ -245,11 +245,13 @@ class InternalStartTests(unittest.TestCase):
             (self.repository / "content/alpha/work.json").read_bytes(),
         )
         self.assertTrue(
-            (checkout / ".astra/state/projects/project-alpha/replica.json").is_file()
+            (checkout / ".counterfoil/state/projects/project-alpha/replica.json").is_file()
         )
-        self.assertFalse((checkout / ".astra/state/replica.json").exists())
-        self.assertFalse((checkout / ".astra/state/projects/project-beta").exists())
-        self.assertFalse((checkout / ".astra/state/projects/project-alpha/work.db").exists())
+        self.assertFalse((checkout / ".counterfoil/state/replica.json").exists())
+        self.assertFalse((checkout / ".counterfoil/state/projects/project-beta").exists())
+        self.assertFalse(
+            (checkout / ".counterfoil/state/projects/project-alpha/work.db").exists()
+        )
         self.assertEqual(
             (source_ref.private_state_root / "work.db").read_bytes(), b"SOURCE_PRIVATE_SENTINEL"
         )
@@ -257,7 +259,8 @@ class InternalStartTests(unittest.TestCase):
         self.assertEqual(saved["project_id"], self.internal_id)
         self.assertEqual(saved["replica_id"], receipt.replica_id)
         self.assertEqual(
-            saved["private_state_root"], str(checkout / ".astra/state/projects/project-alpha")
+            saved["private_state_root"],
+            str(checkout / ".counterfoil/state/projects/project-alpha"),
         )
         self.assertEqual(
             Store(self.state_root).for_launch(receipt.saved_session_id)["project_id"],
@@ -288,7 +291,7 @@ class InternalStartTests(unittest.TestCase):
             )
         self.assertEqual(code, 0, errors.getvalue())
         plan = json.loads(output.getvalue())
-        self.assertEqual(plan["schema"], "astra-work-session-start-plan-v2")
+        self.assertEqual(plan["schema"], "counterfoil-work-session-start-plan-v2")
         self.assertEqual(plan["project_id"], self.internal_id)
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
@@ -321,7 +324,7 @@ class InternalStartTests(unittest.TestCase):
             state_root=self.state_root,
             retry_key="main-v1",
         )
-        self.assertEqual(plan.as_dict()["schema"], "astra-work-session-start-plan-v1")
+        self.assertEqual(plan.as_dict()["schema"], "counterfoil-work-session-start-plan-v1")
         self.assertNotIn("project_kind", plan.as_dict())
         receipt = apply_work_session_start(
             self.repository,
@@ -330,13 +333,15 @@ class InternalStartTests(unittest.TestCase):
             expected_digest=plan.digest,
             retry_key=plan.retry_key,
         )
-        self.assertEqual(receipt.as_dict()["schema"], "astra-work-session-start-receipt-v1")
+        self.assertEqual(
+            receipt.as_dict()["schema"], "counterfoil-work-session-start-receipt-v1"
+        )
         self.assertNotIn("root_manifest_sha256", receipt.as_dict())
         identity = WorkSessionStore(self.state_root).read(plan.work_session_id).identity
         self.assertNotIn("schema", identity.as_dict())
 
     def test_main_start_ignores_malformed_committed_sibling_declaration(self) -> None:
-        sibling = self.repository / ".astra/projects/beta/project.json"
+        sibling = self.repository / ".counterfoil/projects/beta/project.json"
         sibling.write_text("not valid JSON\n")
         git(self.repository, "add", str(sibling.relative_to(self.repository)))
         git(self.repository, "commit", "-m", "malformed sibling declaration")
@@ -347,7 +352,7 @@ class InternalStartTests(unittest.TestCase):
             retry_key="main-with-bad-sibling",
         )
         self.assertTrue(plan.ready, plan.findings)
-        self.assertEqual(plan.as_dict()["schema"], "astra-work-session-start-plan-v1")
+        self.assertEqual(plan.as_dict()["schema"], "counterfoil-work-session-start-plan-v1")
         receipt = apply_work_session_start(
             self.repository,
             "file:work/main.json",
@@ -358,7 +363,7 @@ class InternalStartTests(unittest.TestCase):
         self.assertEqual(receipt.project_id, self.main_id)
 
     def test_uncommitted_invalid_internal_json_reports_not_integrated(self) -> None:
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         git(
             self.repository,
             "update-index",
@@ -373,7 +378,7 @@ class InternalStartTests(unittest.TestCase):
         self.assertFalse(self.state_root.exists())
 
     def test_missing_internal_work_binding_is_portability_error_in_cli(self) -> None:
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         value = json.loads(declaration.read_text())
         value["bindings"].pop("work")
         declaration.write_text(json.dumps(value) + "\n")
@@ -403,8 +408,8 @@ class InternalStartTests(unittest.TestCase):
 
     def test_recovery_refuses_ignored_main_and_sibling_private_state(self) -> None:
         for case, relative in (
-            ("main", ".astra/state/replica.json"),
-            ("sibling", ".astra/state/projects/project-beta/work.db"),
+            ("main", ".counterfoil/state/replica.json"),
+            ("sibling", ".counterfoil/state/projects/project-beta/work.db"),
         ):
             with self.subTest(case=case):
                 plan = self.preview(retry_key="injected-" + case)
@@ -413,7 +418,9 @@ class InternalStartTests(unittest.TestCase):
                     if phase == "after-worktree-creation":
                         raise RuntimeError("injected crash")
 
-                with patch("astra_session.lifecycle._start_checkpoint", side_effect=crash):
+                with patch(
+                    "counterfoil_session.lifecycle._start_checkpoint", side_effect=crash
+                ):
                     with self.assertRaisesRegex(RuntimeError, "injected crash"):
                         self.apply(plan)
                 target = Path(plan.worktree_path)
@@ -436,10 +443,12 @@ class InternalStartTests(unittest.TestCase):
             if phase == "after-worktree-creation":
                 raise RuntimeError("injected crash")
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=crash):
+        with patch("counterfoil_session.lifecycle._start_checkpoint", side_effect=crash):
             with self.assertRaisesRegex(RuntimeError, "injected crash"):
                 self.apply(plan)
-        (Path(plan.worktree_path) / ".astra/state/projects/project-alpha").mkdir(parents=True)
+        (Path(plan.worktree_path) / ".counterfoil/state/projects/project-alpha").mkdir(
+            parents=True
+        )
         receipt = self.apply(plan)
         self.assertEqual(receipt.project_id, self.internal_id)
 
@@ -461,7 +470,7 @@ class InternalStartTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "policy|remote"),
             ):
                 self.preview(**options)
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         value = json.loads(declaration.read_text())
         value["work_session"] = {"integration_ref": "refs/heads/other"}
         declaration.write_text(json.dumps(value) + "\n")
@@ -469,7 +478,7 @@ class InternalStartTests(unittest.TestCase):
             self.preview()
 
     def test_assume_unchanged_declaration_and_work_are_refused(self) -> None:
-        for relative in (".astra/projects/alpha/project.json", "content/alpha/work.json"):
+        for relative in (".counterfoil/projects/alpha/project.json", "content/alpha/work.json"):
             with self.subTest(relative=relative):
                 path = self.repository / relative
                 original = path.read_bytes()
@@ -484,11 +493,11 @@ class InternalStartTests(unittest.TestCase):
     def test_work_must_be_inside_scope_and_file_owned(self) -> None:
         with self.assertRaisesRegex(ValueError, "scope|owner"):
             self.preview(work_ref="file:work/main.json")
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         value = json.loads(declaration.read_text())
         value["bindings"]["work"] = {
             "kind": "sqlite",
-            "path": ".astra/state/projects/project-alpha/work.db",
+            "path": ".counterfoil/state/projects/project-alpha/work.db",
         }
         declaration.write_text(json.dumps(value) + "\n")
         git(self.repository, "add", str(declaration.relative_to(self.repository)))
@@ -497,7 +506,7 @@ class InternalStartTests(unittest.TestCase):
             self.preview()
 
     def test_internal_file_owner_outside_content_scope_is_refused(self) -> None:
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         value = json.loads(declaration.read_text())
         value["bindings"]["work"] = {"kind": "files", "path": "work"}
         declaration.write_text(json.dumps(value) + "\n")
@@ -515,7 +524,9 @@ class InternalStartTests(unittest.TestCase):
                     '{"title":"Changed"}\n'
                 )
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=change_checkout):
+        with patch(
+            "counterfoil_session.lifecycle._start_checkpoint", side_effect=change_checkout
+        ):
             with self.assertRaisesRegex(ValueError, "Work owner bytes"):
                 self.apply(plan)
         self.assertNotEqual(
@@ -527,17 +538,22 @@ class InternalStartTests(unittest.TestCase):
 
         def change_checkout(phase: str) -> None:
             if phase == "after-worktree-creation":
-                declaration = Path(plan.worktree_path) / ".astra/projects/alpha/project.json"
+                declaration = (
+                    Path(plan.worktree_path) / ".counterfoil/projects/alpha/project.json"
+                )
                 value = json.loads(declaration.read_text())
                 value["display_name"] = "Changed Alpha"
                 declaration.write_text(json.dumps(value) + "\n")
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=change_checkout):
+        with patch(
+            "counterfoil_session.lifecycle._start_checkpoint", side_effect=change_checkout
+        ):
             with self.assertRaisesRegex(ValueError, "project-not-integrated|bytes differ"):
                 self.apply(plan)
         self.assertFalse(
             (
-                Path(plan.worktree_path) / ".astra/state/projects/project-alpha/replica.json"
+                Path(plan.worktree_path)
+                / ".counterfoil/state/projects/project-alpha/replica.json"
             ).exists()
         )
 
@@ -556,7 +572,9 @@ class InternalStartTests(unittest.TestCase):
                     if reached == target_phase:
                         raise RuntimeError("injected crash")
 
-                with patch("astra_session.lifecycle._start_checkpoint", side_effect=crash):
+                with patch(
+                    "counterfoil_session.lifecycle._start_checkpoint", side_effect=crash
+                ):
                     with self.assertRaisesRegex(RuntimeError, "injected crash"):
                         self.apply(plan)
                 receipt = self.apply(plan)
@@ -564,22 +582,25 @@ class InternalStartTests(unittest.TestCase):
                 self.assertEqual(self.apply(plan).as_dict(), receipt.as_dict())
 
     def test_runtime_v2_root_is_refused(self) -> None:
-        manifest = self.repository / ".astra/project.json"
+        manifest = self.repository / ".counterfoil/project.json"
         value = json.loads(manifest.read_text())
         value["runtime_contract"] = {
-            "schema": "astra-runtime-v2",
+            "schema": "counterfoil-runtime-v2",
             "record_schema": 2,
             "replica_id": "00000000-0000-4000-8000-000000000000",
             "runtime_id": "runtime:00000000-0000-4000-8000-000000000000",
-            "database": ".astra/state/runtime-v2.db",
-            "legacy_database": ".astra/state/work.db",
+            "database": ".counterfoil/state/runtime-v2.db",
+            "legacy_database": ".counterfoil/state/work.db",
         }
         manifest.write_text(json.dumps(value) + "\n")
         with self.assertRaisesRegex(ValueError, "runtime-v2-worktree-unsupported"):
             self.preview()
 
     def test_root_declaration_and_path_changes_after_intent_are_refused(self) -> None:
-        for relative in (".astra/project.json", ".astra/projects/alpha/project.json"):
+        for relative in (
+            ".counterfoil/project.json",
+            ".counterfoil/projects/alpha/project.json",
+        ):
             with self.subTest(relative=relative):
                 plan = self.preview(retry_key="edit-" + Path(relative).parent.name)
                 path = self.repository / relative
@@ -593,21 +614,21 @@ class InternalStartTests(unittest.TestCase):
                 ) -> None:
                     if phase == "after-provision-intent":
                         changed = json.loads(source)
-                        if source_relative == ".astra/project.json":
+                        if source_relative == ".counterfoil/project.json":
                             changed["work_session"]["required_checks"][0]["id"] = "changed"
                         else:
                             changed["display_name"] = "Changed Alpha"
                         source_path.write_text(json.dumps(changed) + "\n")
 
                 with patch(
-                    "astra_session.lifecycle._start_checkpoint", side_effect=change_source
+                    "counterfoil_session.lifecycle._start_checkpoint", side_effect=change_source
                 ):
                     with self.assertRaises(ValueError):
                         self.apply(plan)
                 self.assertEqual(self.branches(), {"main"})
                 path.write_bytes(original)
         plan = self.preview(retry_key="replace-declaration")
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         moved = declaration.with_name("moved.json")
 
         def replace_path(phase: str) -> None:
@@ -615,7 +636,7 @@ class InternalStartTests(unittest.TestCase):
                 declaration.rename(moved)
                 declaration.write_bytes(moved.read_bytes())
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=replace_path):
+        with patch("counterfoil_session.lifecycle._start_checkpoint", side_effect=replace_path):
             with self.assertRaises(ValueError):
                 self.apply(plan)
         self.assertEqual(self.branches(), {"main"})
@@ -640,7 +661,9 @@ class InternalStartTests(unittest.TestCase):
         for receipt in receipts:
             checkout = Path(receipt.worktree_path)
             self.assertTrue(
-                (checkout / f".astra/state/projects/{receipt.project_id}/replica.json").exists()
+                (
+                    checkout / f".counterfoil/state/projects/{receipt.project_id}/replica.json"
+                ).exists()
             )
 
     def test_main_and_internal_share_git_common_directory_lock(self) -> None:

@@ -8,16 +8,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import parser as root_parser
-from astra_session.project_cli import COMMANDS
-from astra_session.project_cli import dispatch as project_dispatch
-from astra_session.runtime_cli import (
+from counterfoil_session.cli import parser as root_parser
+from counterfoil_session.project_cli import COMMANDS
+from counterfoil_session.project_cli import dispatch as project_dispatch
+from counterfoil_session.runtime_cli import (
     LEGACY_RECORDS_NOTICE,
     dispatch,
     read_request_file,
     standalone_parser,
 )
-from astra_session.runtime_facade import FacadeResponse, RuntimeAuthContext
+from counterfoil_session.runtime_facade import FacadeResponse, RuntimeAuthContext
 
 PROJECT_ID = "project-1"
 REPLICA_ID = "replica-1"
@@ -31,7 +31,7 @@ class FakeFacade:
         self.calls: list[tuple[str, object]] = []
 
     def address(self, runtime_id: str):
-        from astra_session.runtime_contracts import RuntimeAddress
+        from counterfoil_session.runtime_contracts import RuntimeAddress
 
         return RuntimeAddress(PROJECT_ID, REPLICA_ID, runtime_id)
 
@@ -40,7 +40,7 @@ class FakeFacade:
         return FacadeResponse.create(
             operation,
             {
-                "schema": f"astra-{operation}-v1",
+                "schema": f"counterfoil-{operation}-v1",
                 "project_id": PROJECT_ID,
                 "replica_id": REPLICA_ID,
                 "status": "ok",
@@ -154,7 +154,7 @@ class RuntimeCliTests(unittest.TestCase):
         self.assertTrue(migration.apply)
 
     def test_interface_documents_runtime_wire_limits_and_provider_boundary(self) -> None:
-        interface = (Path(__file__).parents[1] / "astra_session/INTERFACE.md").read_text()
+        interface = (Path(__file__).parents[1] / "counterfoil_session/INTERFACE.md").read_text()
         for required in (
             "GET /api/runtimes",
             "GET /api/runtime",
@@ -163,8 +163,8 @@ class RuntimeCliTests(unittest.TestCase):
             "POST /api/message",
             "POST /api/edit-request",
             "POST /api/runtime/focus",
-            "astra-runtime-message-request-v1",
-            "astra-runtime-focus-request-v1",
+            "counterfoil-runtime-message-request-v1",
+            "counterfoil-runtime-focus-request-v1",
             "64,000",
             "max_page_size:100",
             "legacy v1 fallback interface",
@@ -182,7 +182,7 @@ class RuntimeCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch(
-                "astra_session.runtime_facade.open_project_runtime_facade",
+                "counterfoil_session.runtime_facade.open_project_runtime_facade",
                 return_value=facade,
             ) as opened,
             contextlib.redirect_stdout(output),
@@ -215,7 +215,7 @@ class RuntimeCliTests(unittest.TestCase):
         facade = FakeFacade()
         status, output = run(["runtime", "migrate", "--json"], facade)
         self.assertEqual(status, 0)
-        self.assertEqual(json.loads(output)["schema"], "astra-migration-preview-v1")
+        self.assertEqual(json.loads(output)["schema"], "counterfoil-migration-preview-v1")
         self.assertEqual(facade.calls[0], ("migration-preview", None))
 
         with self.assertRaises(ValueError):
@@ -296,7 +296,7 @@ class RuntimeCliTests(unittest.TestCase):
 
     def test_message_enqueue_file_rejects_provider_owned_fields_before_facade_use(self) -> None:
         body = {
-            "schema": "astra-runtime-message-request-v1",
+            "schema": "counterfoil-runtime-message-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",
@@ -324,7 +324,7 @@ class RuntimeCliTests(unittest.TestCase):
 
     def test_terminal_prepare_is_manual_handoff_not_provider_execution(self) -> None:
         body = {
-            "schema": "astra-terminal-prepare-request-v1",
+            "schema": "counterfoil-terminal-prepare-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",
@@ -345,7 +345,7 @@ class RuntimeCliTests(unittest.TestCase):
 
     def test_invocation_focus_routes_one_strict_manual_handoff_request(self) -> None:
         body = {
-            "schema": "astra-runtime-focus-request-v1",
+            "schema": "counterfoil-runtime-focus-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",

@@ -4,10 +4,10 @@ status: accepted
 
 # The launch environment binds; mismatches refuse, never fall back
 
-`ASTRA_SESSION_ID`, which every Astra launch exports into its worker's environment, is a
+`COUNTERFOIL_SESSION_ID`, which every Counterfoil launch exports into its worker's environment, is a
 binding to one Saved session, not a hint. One Session binding module answers, for every
 entry path, which Saved session the entry acts on: the attached shell, then an explicit ID,
-then `ASTRA_SESSION_ID`, then the entry's own fallback (reuse the Standing session, create a
+then `COUNTERFOIL_SESSION_ID`, then the entry's own fallback (reuse the Standing session, create a
 fresh one, use the only existing one, or require an explicit one). When the winning ID names
 a session that is unknown, unreadable, belongs to another Project, or was saved for a
 Project identity that has since changed, the entry refuses with a typed reason and a
@@ -18,8 +18,8 @@ A session belongs to a Project only when its repository path, Project ID, method
 declaration route match the current Project, plus the private state root and Replica ID for
 an internal Project. A legacy Saved session bound to no Project belongs to none, so it is
 refused by Project-addressed entries and stays usable by session-addressed commands. The
-escape is outside Astra's argument surface: unset the variable with
-`env -u ASTRA_SESSION_ID astra ...`, launch from the Project that owns the session, or name
+escape is outside Counterfoil's argument surface: unset the variable with
+`env -u COUNTERFOIL_SESSION_ID counterfoil ...`, launch from the Project that owns the session, or name
 a session with `--session` where the command accepts one. The binding takes the environment
 as an explicit mapping; only the CLI edge reads the process environment.
 
@@ -32,12 +32,12 @@ untouched, and binding no longer records a runtime Invocation for what is logica
 ## Considered options
 
 - Falling back to the Standing session when the environment names a mismatched session was
-  rejected. A headless run launched with `ASTRA_SESSION_ID` is meant to inherit its worker's
+  rejected. A headless run launched with `COUNTERFOIL_SESSION_ID` is meant to inherit its worker's
   selected Work and be attributed to its own Invocation. A silent fallback would attribute
   that run to an unrelated session and hide the stale or misplaced environment that caused
   it. A mismatch is evidence that the caller is in the wrong place.
-- Ignoring the environment on interactive paths (the TUI, `astra open`) was rejected. It left
-  `astra --plain` and `astra` on a TTY disagreeing about the bound session for the same
+- Ignoring the environment on interactive paths (the TUI, `counterfoil open`) was rejected. It left
+  `counterfoil --plain` and `counterfoil` on a TTY disagreeing about the bound session for the same
   terminal and Project, so an operator or automation could not predict whether the variable
   would be honoured, ignored or refused. Explicit operator actions inside the TUI (picking,
   creating, bootstrapping, multi-project coordination) stay explicit and are not overridden.
@@ -48,8 +48,8 @@ untouched, and binding no longer records a runtime Invocation for what is logica
 
 ## Consequences
 
-Operators who relied on `astra open` or the TUI ignoring a stale `ASTRA_SESSION_ID` now see a
-refusal. Every environment-sourced refusal spells out the `env -u ASTRA_SESSION_ID astra ...`
+Operators who relied on `counterfoil open` or the TUI ignoring a stale `COUNTERFOIL_SESSION_ID` now see a
+refusal. Every environment-sourced refusal spells out the `env -u COUNTERFOIL_SESSION_ID counterfoil ...`
 form, and the operator guide lists the behaviour changes. A Provider worker bound to an
 internal Project's session that runs a shortcut from the repository root is refused as a
 foreign Project instead of launching the main entry into the internal session.

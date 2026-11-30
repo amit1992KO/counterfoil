@@ -1,12 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "astra-harness-reference"
+name = "counterfoil"
 version = "0.8.0"
 description = "Durable projects, disposable model sessions, and a receipt for everything in between."
+readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Amit Kolton" }]
 dependencies = []
 
 [project.optional-dependencies]
 tui = ["textual>=8,<9"]
+
+[project.scripts]
+counterfoil = "counterfoil_session.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["counterfoil_session*", "counterfoil_harness*"]
+
+[tool.setuptools.package-data]
+counterfoil_session = ["INTERFACE.md", "web/*", "builtin_skills/*/*"]
 
 [tool.ruff]
 target-version = "py311"
@@ -14,3 +31,7 @@ line-length = 96
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Holds the verbatim method guide written into adopted projects; its line breaks are content.
+"counterfoil_session/project.py" = ["E501"]

@@ -1,12 +1,12 @@
-# Astra Harness
+# Counterfoil Harness
 
-Astra models durable project and Evergreen entity continuity independently from the
+Counterfoil models durable project and Evergreen entity continuity independently from the
 temporary provider invocations used to work with them.
 
 ## Structure
 
 **Project**:
-The root Astra scope containing the managed body of work, its entities, governing
+The root Counterfoil scope containing the managed body of work, its entities, governing
 contract, and authoritative owner references.
 
 **Entity**:
@@ -24,7 +24,7 @@ harness hierarchy. Parentage is acyclic and does not itself grant data ownership
 ## Runtime
 
 **Runtime kernel**:
-The shared Astra implementation that executes the harness contract. Sharing the
+The shared Counterfoil implementation that executes the harness contract. Sharing the
 kernel does not merge runtime identity, state, mailboxes, context, or recovery.
 
 **Entity runtime**:
@@ -47,7 +47,7 @@ _Avoid_: Runtime, persistent agent
 A native provider continuity channel that may carry a sequence of separately
 attributed invocations. The provider owns its native history, streaming, approvals,
 authentication, tools, subagents, compaction, checkpoints, and permission controls;
-Astra owns project/runtime attribution and does not recreate those capabilities. It
+Counterfoil owns project/runtime attribution and does not recreate those capabilities. It
 does not own project, entity, runtime, or agent identity.
 
 **Message**:

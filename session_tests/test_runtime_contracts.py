@@ -5,8 +5,8 @@ from collections import UserDict
 from dataclasses import FrozenInstanceError, replace
 from types import MappingProxyType
 
-import astra_session
-from astra_session.runtime_contracts import (
+import counterfoil_session
+from counterfoil_session.runtime_contracts import (
     AttributedInputPin,
     CrossReplicaEnvelope,
     EntityRegistration,
@@ -142,10 +142,10 @@ class RuntimeContractTests(unittest.TestCase):
             MessageEnvelope.from_dict(incomplete)
 
     def test_message_reference_types_are_exported_and_strict(self) -> None:
-        self.assertIs(astra_session.WorkReference, WorkReference)
-        self.assertIs(astra_session.RecordReference, RecordReference)
-        self.assertIs(astra_session.RevisionReference, RevisionReference)
-        self.assertIs(astra_session.snapshot_json_object, snapshot_json_object)
+        self.assertIs(counterfoil_session.WorkReference, WorkReference)
+        self.assertIs(counterfoil_session.RecordReference, RecordReference)
+        self.assertIs(counterfoil_session.RevisionReference, RevisionReference)
+        self.assertIs(counterfoil_session.snapshot_json_object, snapshot_json_object)
         self.assertEqual(
             WorkReference.from_dict({"work_ref": "file:plan.md#task"}),
             WorkReference("file:plan.md#task"),

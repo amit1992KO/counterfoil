@@ -1,4 +1,4 @@
-"""Digest-pinned creation of direct internal Astra projects."""
+"""Digest-pinned creation of direct internal Counterfoil projects."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.launch import launch, prompt_for
-from astra_session.project import END, START, initialize, validate_bridges
-from astra_session.project_creation import (
+from counterfoil_session.launch import launch, prompt_for
+from counterfoil_session.project import END, START, initialize, validate_bridges
+from counterfoil_session.project_creation import (
     InternalProjectRequest,
     apply_internal_project,
     preview_internal_project,
 )
-from astra_session.project_scope import resolve_project
-from astra_session.providers import build_native_command
-from astra_session.replica import initialize_project_replica
-from astra_session.store import Store
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.providers import build_native_command
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.store import Store
 
 
 class ProjectCreationTests(unittest.TestCase):
@@ -69,9 +69,9 @@ class ProjectCreationTests(unittest.TestCase):
         self.assertFalse(plan.declaration_path.exists())
 
     def test_apply_publishes_complete_project_and_preserves_existing_bytes(self) -> None:
-        before_manifest = (self.repository / ".astra/project.json").read_bytes()
-        before_method = (self.repository / ".astra/method.json").read_bytes()
-        before_guide = (self.repository / ".astra/METHOD.md").read_bytes()
+        before_manifest = (self.repository / ".counterfoil/project.json").read_bytes()
+        before_method = (self.repository / ".counterfoil/method.json").read_bytes()
+        before_guide = (self.repository / ".counterfoil/METHOD.md").read_bytes()
         outside = {}
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             path = self.repository / name
@@ -99,10 +99,14 @@ class ProjectCreationTests(unittest.TestCase):
         self.assertTrue((plan.declaration_path.parent / "method.json").is_file())
         self.assertTrue((plan.declaration_path.parent / "METHOD.md").is_file())
         self.assertEqual(
-            (self.repository / ".astra/project.json").read_bytes(), before_manifest
+            (self.repository / ".counterfoil/project.json").read_bytes(), before_manifest
         )
-        self.assertEqual((self.repository / ".astra/method.json").read_bytes(), before_method)
-        self.assertEqual((self.repository / ".astra/METHOD.md").read_bytes(), before_guide)
+        self.assertEqual(
+            (self.repository / ".counterfoil/method.json").read_bytes(), before_method
+        )
+        self.assertEqual(
+            (self.repository / ".counterfoil/METHOD.md").read_bytes(), before_guide
+        )
         self.assertEqual(
             subprocess.run(
                 ["git", "show-ref"], cwd=self.repository, capture_output=True, check=False
@@ -142,7 +146,7 @@ class ProjectCreationTests(unittest.TestCase):
         apply_internal_project(
             self.repository, self.request, plan.digest, self.request.retry_key
         )
-        for scope in ("content", "content/alpha", "../outside", ".astra/state"):
+        for scope in ("content", "content/alpha", "../outside", ".counterfoil/state"):
             request = InternalProjectRequest(
                 "project-beta", "beta", "Beta", (scope,), f"retry-{scope}"
             )
@@ -178,11 +182,13 @@ class ProjectCreationTests(unittest.TestCase):
 
         def swap(phase: str) -> None:
             if phase == "before-rename":
-                root = self.repository / ".astra/projects"
+                root = self.repository / ".counterfoil/projects"
                 root.rmdir()
                 root.symlink_to(outside, target_is_directory=True)
 
-        with patch("astra_session.project_creation._creation_checkpoint", side_effect=swap):
+        with patch(
+            "counterfoil_session.project_creation._creation_checkpoint", side_effect=swap
+        ):
             with self.assertRaises((ValueError, OSError)):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -192,7 +198,7 @@ class ProjectCreationTests(unittest.TestCase):
     def test_two_process_races_have_one_winner_for_id_or_slug(self) -> None:
         script = (
             "import sys; from pathlib import Path; "
-            "from astra_session.project_creation import InternalProjectRequest, "
+            "from counterfoil_session.project_creation import InternalProjectRequest, "
             "preview_internal_project, apply_internal_project; "
             "r=InternalProjectRequest(sys.argv[2],sys.argv[3],sys.argv[3].title(),"
             "('content/'+sys.argv[3],),sys.argv[4]); "
@@ -226,13 +232,16 @@ class ProjectCreationTests(unittest.TestCase):
                         )
                     self.assertEqual(sum(result.returncode == 0 for result in results), 1)
                     self.assertEqual(
-                        len(tuple((repository / ".astra/projects").glob("*/project.json"))), 1
+                        len(
+                            tuple((repository / ".counterfoil/projects").glob("*/project.json"))
+                        ),
+                        1,
                     )
 
     def test_crash_before_and_after_rename_recovers_only_exact_retry(self) -> None:
         script = (
             "import os,sys; from pathlib import Path; "
-            "import astra_session.project_creation as c; "
+            "import counterfoil_session.project_creation as c; "
             "r=c.InternalProjectRequest('project-alpha','alpha','Alpha',"
             "('content/alpha',),'create-alpha'); "
             "c._creation_checkpoint=lambda phase: "
@@ -273,7 +282,7 @@ class ProjectCreationTests(unittest.TestCase):
         plan = preview_internal_project(self.repository, self.request)
         script = (
             "import os,sys; from pathlib import Path; "
-            "import astra_session.project_creation as c; "
+            "import counterfoil_session.project_creation as c; "
             "r=c.InternalProjectRequest('project-alpha','alpha','Alpha',"
             "('content/alpha',),'create-alpha'); "
             "c._creation_checkpoint=lambda phase: "
@@ -302,7 +311,9 @@ class ProjectCreationTests(unittest.TestCase):
             if phase == "before-rename":
                 raise RuntimeError("interrupted stage")
 
-        with patch("astra_session.project_creation._creation_checkpoint", side_effect=stop):
+        with patch(
+            "counterfoil_session.project_creation._creation_checkpoint", side_effect=stop
+        ):
             with self.assertRaisesRegex(RuntimeError, "interrupted stage"):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -311,7 +322,7 @@ class ProjectCreationTests(unittest.TestCase):
             "project-create-stage-"
             + hashlib.sha256(self.request.retry_key.encode()).hexdigest()
         )
-        staged_project = self.repository / ".astra/state" / stage_name / "project.json"
+        staged_project = self.repository / ".counterfoil/state" / stage_name / "project.json"
         expected = staged_project.read_bytes()
         staged_project.write_bytes(expected[: len(expected) // 2])
         receipt = apply_internal_project(
@@ -326,8 +337,8 @@ class ProjectCreationTests(unittest.TestCase):
             "project-create-stage-"
             + hashlib.sha256(self.request.retry_key.encode()).hexdigest()
         )
-        stage = self.repository / ".astra/state" / stage_name
-        parked = self.repository / ".astra/state/parked-stage"
+        stage = self.repository / ".counterfoil/state" / stage_name
+        parked = self.repository / ".counterfoil/state/parked-stage"
         outside = self.repository.parent / "outside"
         outside.mkdir()
         swapped = False
@@ -339,7 +350,9 @@ class ProjectCreationTests(unittest.TestCase):
                 stage.symlink_to(outside, target_is_directory=True)
                 swapped = True
 
-        with patch("astra_session.project_creation._creation_checkpoint", side_effect=swap):
+        with patch(
+            "counterfoil_session.project_creation._creation_checkpoint", side_effect=swap
+        ):
             with self.assertRaises((ValueError, OSError)):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -354,8 +367,8 @@ class ProjectCreationTests(unittest.TestCase):
             "project-create-stage-"
             + hashlib.sha256(self.request.retry_key.encode()).hexdigest()
         )
-        stage = self.repository / ".astra/state" / stage_name
-        parked = self.repository / ".astra/state/parked-stage"
+        stage = self.repository / ".counterfoil/state" / stage_name
+        parked = self.repository / ".counterfoil/state/parked-stage"
         outside = self.repository.parent / "outside"
         outside.mkdir()
 
@@ -364,7 +377,9 @@ class ProjectCreationTests(unittest.TestCase):
                 stage.rename(parked)
                 stage.symlink_to(outside, target_is_directory=True)
 
-        with patch("astra_session.project_creation._creation_checkpoint", side_effect=swap):
+        with patch(
+            "counterfoil_session.project_creation._creation_checkpoint", side_effect=swap
+        ):
             with self.assertRaises((ValueError, OSError)):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -378,8 +393,8 @@ class ProjectCreationTests(unittest.TestCase):
             "project-create-stage-"
             + hashlib.sha256(self.request.retry_key.encode()).hexdigest()
         )
-        stage = self.repository / ".astra/state" / stage_name
-        parked = self.repository / ".astra/state/parked-stage"
+        stage = self.repository / ".counterfoil/state" / stage_name
+        parked = self.repository / ".counterfoil/state/parked-stage"
         outside = self.repository.parent / "outside"
         outside.mkdir()
         real_rename = os.rename
@@ -393,7 +408,9 @@ class ProjectCreationTests(unittest.TestCase):
                 substituted = True
             real_rename(source, destination, **kwargs)
 
-        with patch("astra_session.project_creation.os.rename", side_effect=swap_at_rename):
+        with patch(
+            "counterfoil_session.project_creation.os.rename", side_effect=swap_at_rename
+        ):
             with self.assertRaises((ValueError, OSError)):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -414,7 +431,7 @@ class ProjectCreationTests(unittest.TestCase):
         plan = preview_internal_project(self.repository, self.request)
         script = (
             "import os,sys; from pathlib import Path; "
-            "import astra_session.project_creation as c; "
+            "import counterfoil_session.project_creation as c; "
             "r=c.InternalProjectRequest('project-alpha','alpha','Alpha',"
             "('content/alpha',),'create-alpha'); "
             "c._creation_checkpoint=lambda phase: "
@@ -427,8 +444,8 @@ class ProjectCreationTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(crashed.returncode, 41)
-        projects = self.repository / ".astra/projects"
-        parked = self.repository / ".astra/state/parked-projects"
+        projects = self.repository / ".counterfoil/projects"
+        parked = self.repository / ".counterfoil/state/parked-projects"
         outside = self.repository.parent / "outside"
         outside.mkdir()
         swapped = False
@@ -440,7 +457,9 @@ class ProjectCreationTests(unittest.TestCase):
                 projects.symlink_to(outside, target_is_directory=True)
                 swapped = True
 
-        with patch("astra_session.project_creation._creation_checkpoint", side_effect=swap):
+        with patch(
+            "counterfoil_session.project_creation._creation_checkpoint", side_effect=swap
+        ):
             with self.assertRaises((ValueError, OSError)):
                 apply_internal_project(
                     self.repository, self.request, plan.digest, self.request.retry_key
@@ -450,7 +469,7 @@ class ProjectCreationTests(unittest.TestCase):
 
     def test_preview_refuses_project_129_before_making_repository_unreadable(self) -> None:
         template = preview_internal_project(self.repository, self.request)
-        root = self.repository / ".astra/projects"
+        root = self.repository / ".counterfoil/projects"
         root.mkdir()
         for index in range(128):
             slug = f"p{index:03d}"
@@ -460,8 +479,8 @@ class ProjectCreationTests(unittest.TestCase):
             manifest["project_id"] = f"project-{index:03d}"
             manifest["slug"] = slug
             manifest["content_scope"] = []
-            manifest["method_file"] = f".astra/projects/{slug}/method.json"
-            manifest["guide_file"] = f".astra/projects/{slug}/METHOD.md"
+            manifest["method_file"] = f".counterfoil/projects/{slug}/method.json"
+            manifest["guide_file"] = f".counterfoil/projects/{slug}/METHOD.md"
             (directory / "project.json").write_text(json.dumps(manifest))
             (directory / "method.json").write_bytes(template.files[1][1])
             (directory / "METHOD.md").write_bytes(template.files[2][1])
@@ -469,7 +488,7 @@ class ProjectCreationTests(unittest.TestCase):
             preview_internal_project(self.repository, self.request)
 
     def test_preview_counts_undeclared_children_toward_resolver_limit(self) -> None:
-        root = self.repository / ".astra/projects"
+        root = self.repository / ".counterfoil/projects"
         root.mkdir()
         for index in range(128):
             (root / f"unadopted-{index:03d}").mkdir()
@@ -479,7 +498,7 @@ class ProjectCreationTests(unittest.TestCase):
 
     def test_native_provider_launches_receive_only_selected_method_route(self) -> None:
         (self.repository / "main-context.md").write_text("MAIN_PRIVATE_SENTINEL\n")
-        main_manifest = self.repository / ".astra/project.json"
+        main_manifest = self.repository / ".counterfoil/project.json"
         manifest = json.loads(main_manifest.read_text())
         manifest["context"] = ["main-context.md"]
         main_manifest.write_text(json.dumps(manifest))
@@ -492,8 +511,12 @@ class ProjectCreationTests(unittest.TestCase):
         )
         second = preview_internal_project(self.repository, beta)
         apply_internal_project(self.repository, beta, second.digest, beta.retry_key)
-        (self.repository / ".astra/projects/alpha/METHOD.md").write_text("A_PRIVATE_SENTINEL\n")
-        (self.repository / ".astra/projects/beta/METHOD.md").write_text("B_PRIVATE_SENTINEL\n")
+        (self.repository / ".counterfoil/projects/alpha/METHOD.md").write_text(
+            "A_PRIVATE_SENTINEL\n"
+        )
+        (self.repository / ".counterfoil/projects/beta/METHOD.md").write_text(
+            "B_PRIVATE_SENTINEL\n"
+        )
         selected = {
             "alpha": initialize_project_replica(
                 resolve_project(self.repository, "project-alpha"),
@@ -522,11 +545,11 @@ class ProjectCreationTests(unittest.TestCase):
                     command = build_native_command(provider, launch, "marker", [], prompt)
                     rendered = " ".join(command)
                     if kind == "main":
-                        self.assertIn(".astra/METHOD.md", rendered)
-                        self.assertIn(".astra/project.json", rendered)
+                        self.assertIn(".counterfoil/METHOD.md", rendered)
+                        self.assertIn(".counterfoil/project.json", rendered)
                     else:
-                        self.assertIn(f".astra/projects/{kind}/METHOD.md", rendered)
-                        self.assertIn(f".astra/projects/{kind}/project.json", rendered)
+                        self.assertIn(f".counterfoil/projects/{kind}/METHOD.md", rendered)
+                        self.assertIn(f".counterfoil/projects/{kind}/project.json", rendered)
                     self.assertIn(owned[kind], rendered)
                     for other in set(owned) - {kind}:
                         self.assertNotIn(owned[other], rendered)
@@ -541,10 +564,14 @@ class ProjectCreationTests(unittest.TestCase):
         )
         second = preview_internal_project(self.repository, beta)
         apply_internal_project(self.repository, beta, second.digest, beta.retry_key)
-        (self.repository / ".astra/projects/alpha/METHOD.md").write_text("A_LAUNCH_SENTINEL\n")
-        (self.repository / ".astra/projects/beta/METHOD.md").write_text("B_LAUNCH_SENTINEL\n")
+        (self.repository / ".counterfoil/projects/alpha/METHOD.md").write_text(
+            "A_LAUNCH_SENTINEL\n"
+        )
+        (self.repository / ".counterfoil/projects/beta/METHOD.md").write_text(
+            "B_LAUNCH_SENTINEL\n"
+        )
         (self.repository / "main-context.md").write_text("MAIN_LAUNCH_SENTINEL\n")
-        main_path = self.repository / ".astra/project.json"
+        main_path = self.repository / ".counterfoil/project.json"
         main = json.loads(main_path.read_text())
         main["context"] = ["main-context.md"]
         main_path.write_text(json.dumps(main))
@@ -555,7 +582,7 @@ class ProjectCreationTests(unittest.TestCase):
         store = Store(self.repository.parent / "sessions")
         session = store.create(selected, project_bound=True)
         with patch(
-            "astra_session.launch.provider_command",
+            "counterfoil_session.launch.provider_command",
             return_value=[sys.executable, "-c", "pass"],
         ):
             self.assertEqual(launch(store, session["id"], "codex"), 0)
@@ -563,20 +590,20 @@ class ProjectCreationTests(unittest.TestCase):
         snapshot = json.loads(Path(receipt["instruction_snapshot"]).read_text())
         self.assertEqual(snapshot["project_id"], "project-alpha")
         self.assertIn("A_LAUNCH_SENTINEL", snapshot["prompt"])
-        self.assertIn(".astra/projects/alpha/project.json", snapshot["prompt"])
+        self.assertIn(".counterfoil/projects/alpha/project.json", snapshot["prompt"])
         self.assertNotIn("B_LAUNCH_SENTINEL", json.dumps(snapshot))
         self.assertNotIn("MAIN_LAUNCH_SENTINEL", json.dumps(snapshot))
 
     def test_creation_rejects_main_context_inside_new_internal_scope(self) -> None:
         context = self.repository / "content/alpha/main-context.md"
         context.write_text("A_SENTINEL\n")
-        main_path = self.repository / ".astra/project.json"
+        main_path = self.repository / ".counterfoil/project.json"
         main = json.loads(main_path.read_text())
         main["context"] = ["content/alpha/main-context.md"]
         main_path.write_text(json.dumps(main))
         with self.assertRaisesRegex(ValueError, "Main project context.*internal"):
             preview_internal_project(self.repository, self.request)
-        self.assertFalse((self.repository / ".astra/projects/alpha").exists())
+        self.assertFalse((self.repository / ".counterfoil/projects/alpha").exists())
 
 
 if __name__ == "__main__":

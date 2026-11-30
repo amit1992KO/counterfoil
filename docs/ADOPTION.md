@@ -4,9 +4,9 @@ After adoption, Evergreen entities use independent lazy runtime identities in th
 replica. Registration and migration are explicit and preview-first; adoption never creates a
 provider session or silently promotes legacy records. See the [runtime operations contract](EVERGREEN-RUNTIME-OPERATIONS.md).
 
-Astra 0.8.0 shares an executable while each project owns its identity, method and data.
-For a new project with no external owners, `astra init .` provisions missing primitives
-in `.astra/state/work.db`. Ordinary `astra` entry resolves the nearest adopted, Git or
+Counterfoil 0.8.0 shares an executable while each project owns its identity, method and data.
+For a new project with no external owners, `counterfoil init .` provisions missing primitives
+in `.counterfoil/state/work.db`. Ordinary `counterfoil` entry resolves the nearest adopted, Git or
 supported package root; explicit `init PATH` adopts that exact directory. Nested Git and
 package roots remain separate. Home and filesystem-root entry open the read-only Workspace
 overview; **r** opens the preserved saved-session picker. Workspace lists only the current
@@ -17,18 +17,18 @@ project-owned context packages, loadouts, and requested skills. The Workspace **
 flows require exact file-owned Work and a provider before a digest-pinned start can apply;
 they never turn a missing choice into an unmanaged saved session. A main project with no
 declared loadout has a read-only virtual default; internal projects need an explicit default.
-Internal-project creation under `.astra/projects/<slug>/` is separate from `astra bootstrap`:
+Internal-project creation under `.counterfoil/projects/<slug>/` is separate from `counterfoil bootstrap`:
 preview checks an existing content scope, exact project ID and entry bytes; apply remains
 `pending-integration` until the declaration is committed on the authorized integration ref.
 Existing runtime-v2 projects reject worktree managed start rather than partially provisioning.
 
 ## Declare owners before adoption
 
-Prepare a UTF-8 JSON file and pass it with `astra init . --owners owners.json`:
+Prepare a UTF-8 JSON file and pass it with `counterfoil init . --owners owners.json`:
 
 ```json
 {
-  "schema": "astra-owners-v1",
+  "schema": "counterfoil-owners-v1",
   "bindings": {
     "work": {"kind": "files", "path": "documents/nested"},
     "graph": {"kind": "files", "path": "relationships.txt"}
@@ -50,9 +50,9 @@ nested layout rather than requiring these placeholder files.
 Bindings may name `work`, `evidence`, `claim`, `inquiry`, `change`, `handoff`, `review`,
 `learning`, `reuse`, `resource`, or `graph`. A `files` binding is an existing file or
 directory whose owner keeps its write workflow. A `sqlite` binding names exactly
-`.astra/state/work.db`; omitted primitives use that fallback. Mapping an external owner
+`.counterfoil/state/work.db`; omitted primitives use that fallback. Mapping an external owner
 does not import, migrate or infer its contents. Map every primitive and graph that an
-existing database owns. An existing `.astra/work.db` blocks adoption unless explicitly
+existing database owns. An existing `.counterfoil/work.db` blocks adoption unless explicitly
 bound as a `files` owner. Only its supported events/heads layout can be read as `legacy:ID`.
 
 Configuration is capped at 64,000 bytes. Unknown/duplicate keys, missing paths, symlinks,
@@ -85,23 +85,23 @@ Observer record projection is capped at 80 files. Ledgers use event objects with
 and review details. Rosters support `roles:[{lane,name,onboarded_skills:[{id}]}]`. Unsupported
 formats and undeclared roster coverage remain explicit. Evidence links are observed; sibling
 reports and directory names supply no implicit authority. A graph stays with its owner.
-See the [interface](../astra_session/INTERFACE.md) for exact admission and receipt contracts.
+See the [interface](../counterfoil_session/INTERFACE.md) for exact admission and receipt contracts.
 
 ## Preserve project boundaries
 
-After adoption, `astra new PROJECT` creates an exact session. Inspect its preparation with
-`astra context PROJECT --budget --session SESSION --json` or `/context` in the TUI.
+After adoption, `counterfoil new PROJECT` creates an exact session. Inspect its preparation with
+`counterfoil context PROJECT --budget --session SESSION --json` or `/context` in the TUI.
 For optional local setup, use `/setup` (**Ctrl+S**) and choose provider **Off**, **Claude** or
 **Codex**. Opening setup starts nothing and writes nothing. Headless model output is a strict
 proposal; review the target diffs, limits and digest before the separate **a** confirmation.
 
 The only setup targets are managed blocks in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and
-optional `.astra/SETUP.md`. Existing text outside those blocks and adoption bridges remain
+optional `.counterfoil/SETUP.md`. Existing text outside those blocks and adoption bridges remain
 authoritative. Owner mappings are recommendations only; setup cannot migrate the manifest,
 install providers/skills, copy credentials, change home settings or deliver externally.
 Provider availability and whole-repository coverage remain unknown unless separately observed.
 
-Apply rechecks all pins and journals the transaction. While `.astra/state/.setup-apply.json`
+Apply rechecks all pins and journals the transaction. While `.counterfoil/state/.setup-apply.json`
 exists, project loading fails closed. The TUI retains a private plan copy and exact CLI recovery
 command. Recovery requires the same digest and only restores matching journaled bytes;
 unknown external edits are retained for reconciliation. See [setup recovery](TUI.md#project-local-setup).
@@ -121,5 +121,5 @@ work-session ID are distinct. Finish requires its own checked preview, revision,
 retry key; `local-only` does not prove remote publication, while `remote-required` verifies a
 non-force push before local main advances. An interrupted intent remains recoverable without
 deleting the work checkout, branch or project-private state. Source text and the bundled
-`astra-work-session` skill can be supplied exactly; actual provider loading and use remain
+`counterfoil-work-session` skill can be supplied exactly; actual provider loading and use remain
 unknown without provider-native evidence.

@@ -1,14 +1,14 @@
-# Astra managed work-session lifecycle
+# Counterfoil managed work-session lifecycle
 
 ## Outcome
 
-An Astra managed work session is one bounded attempt to complete one declared piece of work. It is
+A Counterfoil managed work session is one bounded attempt to complete one declared piece of work. It is
 based on the latest authorized integration branch, runs in an isolated checkout by default, and is
 finished only after its exact result is reconciled, checked, and proven present on the authorized
 integration target. A provider process ending, a shell exiting, or an invocation completing is not
 finish evidence.
 
-This is additive to the existing saved Astra session. The existing `Store` record remains the
+This is additive to the existing saved Counterfoil session. The existing `Store` record remains the
 durable shell, launch, source, and mutable selection container. A managed work session binds one
 saved session to one immutable work attempt; old saved sessions remain readable and are reported as
 `legacy-unmanaged`, never retroactively described as safely integrated.
@@ -35,7 +35,7 @@ never the work-session identity.
 ## Start contract
 
 Start is a preview/apply operation. Preview is read-only and returns an
-`astra-work-session-start-plan-v1` with a canonical digest. It resolves and pins:
+`counterfoil-work-session-start-plan-v1` with a canonical digest. It resolves and pins:
 
 - adopted project and project ID;
 - Git common-directory identity and repository format;
@@ -47,10 +47,10 @@ Start is a preview/apply operation. Preview is read-only and returns an
 Apply requires the displayed plan digest, a stable retry key, and an explicit publication policy.
 It rechecks every pin before writing. Version 1 requires a committed `work_session` policy; CLI
 arguments may confirm but cannot downgrade its publication mode or retarget its integration ref.
-The default path creates branch `astra/<work-session-id>` and worktree
+The default path creates branch `counterfoil/<work-session-id>` and worktree
 `<state-root>/worktrees/<project-id>/<work-session-id>` at the verified integration OID,
-establishes a fresh checkout-local Astra replica, creates a fresh saved session rooted at that
-worktree, and publishes immutable start/checkout receipts. It never copies `.astra/state` from
+establishes a fresh checkout-local Counterfoil replica, creates a fresh saved session rooted at that
+worktree, and publishes immutable start/checkout receipts. It never copies `.counterfoil/state` from
 another checkout.
 
 Version 1 also requires the exact `work_ref` to be owned by a Git-tracked file record that resolves
@@ -58,7 +58,7 @@ to the same bytes in the worktree. A checkout-local SQLite Work owner or linked 
 returns `private-owner-not-portable`. Any project carrying `runtime_contract` returns
 `runtime-v2-worktree-unsupported`, even when Work itself is file-owned, because its copied manifest
 would point at an absent checkout-local runtime database. The operator must first use an explicit
-owner/handoff workflow. Astra does not duplicate an ignored database or invent a runtime cutover and
+owner/handoff workflow. Counterfoil does not duplicate an ignored database or invent a runtime cutover and
 call the copy authoritative.
 The start receipt pins the committed work-session policy digest. Edits made on the work branch
 cannot weaken that session's integration target, publication mode, assessment, or check gates.
@@ -104,7 +104,7 @@ The preview requires:
 
 - the exact managed work-session ID and expected lifecycle revision;
 - a clean session worktree with a named branch and committed work head;
-- all Astra-launched workers exited and all registered external workers explicitly quiesced;
+- all Counterfoil-launched workers exited and all registered external workers explicitly quiesced;
 - no unknown liveness reported as stopped;
 - a candidate-time read-only structural assessment of the selected work and every configured check
   tied to the candidate OID/tree and source revisions;
@@ -164,14 +164,14 @@ and worker liveness. It either completes an idempotent step, returns a precise b
 
 Cleanup is explicit after finish. Version 1 removes only proven session-owned temporary integration
 worktrees and prunes their metadata. The finished work checkout is retained because its ignored
-`.astra/state` contains replica/fallback/runtime data; retaining it is the preservation mechanism,
+`.counterfoil/state` contains replica/fallback/runtime data; retaining it is the preservation mechanism,
 not a cleanup failure. The result reports `checkout-retained-private-state`. Removing or exporting
 that private state needs a later explicit archive contract. Cleanup never force-deletes a branch or
 discards tracked/untracked bytes.
 
 ## Built-in skill boundary
 
-Astra ships one concise `astra-work-session` skill. The skill orients an agent, invokes the shared
+Counterfoil ships one concise `counterfoil-work-session` skill. The skill orients an agent, invokes the shared
 start/finish preview commands, explains blockers, and obtains operator authorization before an apply
 or publication action when the current request has not already granted it. It does not manufacture
 a redundant approval ceremony after an explicit authorized request. It contains no Git
@@ -180,21 +180,21 @@ implementation and cannot mark a session finished itself.
 The deterministic service is authoritative because providers can be entered through the TUI,
 plain shell, direct attach, resume, or external-worker registration, and a crash may bypass skill
 instructions. Provider-native skills, history, approvals, authentication, tools, subagents,
-compaction, and checkpoints remain provider-owned. Astra may package and supply the skill text and
+compaction, and checkpoints remain provider-owned. Counterfoil may package and supply the skill text and
 record that it was supplied; it does not claim the provider loaded or followed it.
 
 ## Compatibility and limits
 
 - Existing 0.7.0 `session.json` files and launch receipts remain byte-readable.
 - Legacy sessions have no invented work-session, Git, finish, or publication history.
-- Lifecycle state lives in Astra's external private state, not the fallback work database or
+- Lifecycle state lives in Counterfoil's external private state, not the fallback work database or
   runtime-v2 database.
 - Browser routes may inspect lifecycle receipts but cannot start, finish, push, terminate a
   provider, switch branches, or clean worktrees.
 - Non-Git and unadopted projects may keep legacy saved sessions but cannot begin a managed Git work
   session.
 - Detached HEAD, submodule, bare-repository, alternate-object, and pre-existing linked source/main
-  checkout cases are refused unless separately specified. Astra-created managed linked worktrees
+  checkout cases are refused unless separately specified. Counterfoil-created managed linked worktrees
   are the supported work-checkout mechanism and are verified through their Git common directory.
 
 ## Acceptance

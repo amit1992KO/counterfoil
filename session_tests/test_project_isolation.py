@@ -13,8 +13,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.app import Inspector
-from astra_session.assessment import (
+from counterfoil_session.app import Inspector
+from counterfoil_session.assessment import (
     assess,
     assessment_history,
     assessment_input_template,
@@ -24,20 +24,20 @@ from astra_session.assessment import (
     review_assessment,
     work_listing,
 )
-from astra_session.cli import main, parser, shell
-from astra_session.observer import snapshot as observer_snapshot
-from astra_session.owner_config import load_owner_config_for
-from astra_session.project import (
+from counterfoil_session.cli import main, parser, shell
+from counterfoil_session.observer import snapshot as observer_snapshot
+from counterfoil_session.owner_config import load_owner_config_for
+from counterfoil_session.project import (
     initialize,
     primitive_store_for,
     project_context,
     project_context_for,
 )
-from astra_session.project_scope import ProjectRef, resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.review_cli import dispatch
-from astra_session.session_binding import RefusalKind, SessionBindingRefusal
-from astra_session.store import Store
+from counterfoil_session.project_scope import ProjectRef, resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.review_cli import dispatch
+from counterfoil_session.session_binding import RefusalKind, SessionBindingRefusal
+from counterfoil_session.store import Store
 
 
 class ProjectIsolationTests(unittest.TestCase):
@@ -54,7 +54,7 @@ class ProjectIsolationTests(unittest.TestCase):
             "00000000-0000-4000-8000-000000000000",
         )
         (self.repository / "main-context.md").write_text("MAIN_PRIVATE_SENTINEL\n")
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["context"] = ["main-context.md"]
         manifest["observation"] = {"records": ["content"]}
@@ -76,26 +76,26 @@ class ProjectIsolationTests(unittest.TestCase):
         (content / "work.json").write_text(
             json.dumps({"title": f"{slug} work", "work_id": "shared-work"})
         )
-        directory = self.repository / ".astra/projects" / slug
+        directory = self.repository / ".counterfoil/projects" / slug
         directory.mkdir(parents=True)
         (directory / "METHOD.md").write_text(f"{slug.upper()[0]}_SENTINEL\n")
         (directory / "method.json").write_bytes(
-            (self.repository / ".astra/method.json").read_bytes()
+            (self.repository / ".counterfoil/method.json").read_bytes()
         )
         (directory / "project.json").write_text(
             json.dumps(
                 {
-                    "schema": "astra-internal-project-v1",
+                    "schema": "counterfoil-internal-project-v1",
                     "project_id": f"project-{slug}",
                     "slug": slug,
                     "display_name": slug.title(),
                     "content_scope": [f"content/{slug}"],
-                    "method_file": f".astra/projects/{slug}/method.json",
-                    "guide_file": f".astra/projects/{slug}/METHOD.md",
+                    "method_file": f".counterfoil/projects/{slug}/method.json",
+                    "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                     "bindings": {
                         "work": {
                             "kind": "sqlite",
-                            "path": f".astra/state/projects/project-{slug}/work.db",
+                            "path": f".counterfoil/state/projects/project-{slug}/work.db",
                         },
                         "evidence": {"kind": "files", "path": f"content/{slug}"},
                     },
@@ -127,7 +127,7 @@ class ProjectIsolationTests(unittest.TestCase):
     def test_main_context_paths_inside_internal_scope_are_refused(self) -> None:
         path = self.repository / "content/alpha/leaked.md"
         path.write_text("A_PRIVATE_CONTEXT\n")
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["context"] = ["content/alpha/leaked.md"]
         manifest_path.write_text(json.dumps(manifest))
@@ -191,7 +191,7 @@ class ProjectIsolationTests(unittest.TestCase):
         session = store.create(self.ref_a, project_bound=True)
         output = StringIO()
         with (
-            patch("astra_session.cli.ensure_server", return_value={"port": 12345}),
+            patch("counterfoil_session.cli.ensure_server", return_value={"port": 12345}),
             patch("builtins.input", side_effect=["work list", "detach"]),
             redirect_stdout(output),
         ):
@@ -219,7 +219,7 @@ class ProjectIsolationTests(unittest.TestCase):
         self.assertEqual(state["project_id"], self.ref_a.project_id)
         self.assertEqual(
             state["primitive_owners"]["work"]["path"],
-            ".astra/state/projects/project-alpha/work.db",
+            ".counterfoil/state/projects/project-alpha/work.db",
         )
         rendered = json.dumps(state)
         self.assertIn("A_INSPECTOR_SENTINEL", rendered)
@@ -269,7 +269,7 @@ class ProjectIsolationTests(unittest.TestCase):
             ],
             ["native-a"],
         )
-        from astra_session.review_cli import selected_sources
+        from counterfoil_session.review_cli import selected_sources
 
         original_source = store.read(session["id"])["sources"][0]
         for field, value in (
@@ -344,9 +344,9 @@ class ProjectIsolationTests(unittest.TestCase):
         store = Store(self.root / "saved-sessions")
         session = store.create(self.ref_a, project_bound=True)
         with (
-            patch("astra_session.cli.ensure_server", return_value={"port": 12345}),
+            patch("counterfoil_session.cli.ensure_server", return_value={"port": 12345}),
             patch(
-                "astra_session.launch.provider_command",
+                "counterfoil_session.launch.provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
         ):
@@ -399,11 +399,14 @@ class ProjectIsolationTests(unittest.TestCase):
     def test_sqlite_owner_must_name_selected_private_database(self) -> None:
         self.assertEqual(
             load_owner_config_for(self.ref_a)["bindings"]["work"]["path"],
-            ".astra/state/projects/project-alpha/work.db",
+            ".counterfoil/state/projects/project-alpha/work.db",
         )
         declaration = self.ref_a.declaration_path
         manifest = json.loads(declaration.read_text())
-        for wrong in (".astra/state/work.db", ".astra/state/projects/project-beta/work.db"):
+        for wrong in (
+            ".counterfoil/state/work.db",
+            ".counterfoil/state/projects/project-beta/work.db",
+        ):
             with self.subTest(wrong=wrong):
                 manifest["bindings"]["work"]["path"] = wrong
                 declaration.write_text(json.dumps(manifest))
@@ -421,7 +424,7 @@ class ProjectIsolationTests(unittest.TestCase):
             bindings["work"],
             {
                 "kind": "sqlite",
-                "path": ".astra/state/projects/project-beta/work.db",
+                "path": ".counterfoil/state/projects/project-beta/work.db",
             },
         )
         self.assertNotEqual(primitive_store_for(ref).path, primitive_store_for(self.ref_a).path)
@@ -439,7 +442,7 @@ class ProjectIsolationTests(unittest.TestCase):
         variant = self.repository / "Content/alpha"
         variant.mkdir(parents=True, exist_ok=True)
         (variant / "variant.json").write_text('{"title":"CASE_VARIANT_SENTINEL"}')
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["observation"]["records"] = ["Content"]
         manifest_path.write_text(json.dumps(manifest))
@@ -472,7 +475,7 @@ class ProjectIsolationTests(unittest.TestCase):
         variant = self.repository / "Content/alpha"
         variant.mkdir(parents=True, exist_ok=True)
         (variant / "variant.json").write_text('{"title":"DISTINCT_CASE_SENTINEL"}')
-        manifest_path = self.repository / ".astra/project.json"
+        manifest_path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["observation"]["records"] = ["Content"]
         manifest_path.write_text(json.dumps(manifest))
@@ -627,11 +630,11 @@ class ProjectIsolationTests(unittest.TestCase):
     def test_assessment_inputs_are_selected_project_metadata(self) -> None:
         work_ref = "file:content/alpha/work.json"
         descriptor = assessment_input_template(self.ref_a, work_ref, sources=[])
-        directory = self.repository / ".astra/projects/alpha/review-inputs"
+        directory = self.repository / ".counterfoil/projects/alpha/review-inputs"
         directory.mkdir()
         path = directory / "review.json"
         path.write_text(json.dumps(descriptor))
-        relative = ".astra/projects/alpha/review-inputs/review.json"
+        relative = ".counterfoil/projects/alpha/review-inputs/review.json"
         snapshot = inspect_work(self.ref_a, work_ref, sources=[], input_file=relative)
         self.assertEqual(snapshot["input_file"], relative)
         self.assertEqual(list_assessment_inputs(self.ref_a, work_ref)[0]["path"], relative)

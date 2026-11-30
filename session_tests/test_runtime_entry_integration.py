@@ -9,15 +9,15 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from astra_session.runtime_facade import (
+from counterfoil_session.runtime_facade import (
     FacadeError,
     InvocationPrepareRequest,
     TerminalOpenRequest,
 )
-from astra_session.runtime_terminal import ExecutableObservation, TerminalLaunchResult
-from astra_session.runtime_tui_adapter import FacadeRuntimeTuiPort, runtime_tui_entry
-from astra_session.store import Store
-from astra_session.tui import run_tui
+from counterfoil_session.runtime_terminal import ExecutableObservation, TerminalLaunchResult
+from counterfoil_session.runtime_tui_adapter import FacadeRuntimeTuiPort, runtime_tui_entry
+from counterfoil_session.store import Store
+from counterfoil_session.tui import run_tui
 from session_tests.test_runtime_audit_repairs import ProductionFixture
 
 
@@ -28,7 +28,7 @@ class RuntimeEntryTests(ProductionFixture):
             InvocationPrepareRequest.from_dict(
                 self.auth,
                 {
-                    "schema": "astra-invocation-prepare-request-v1",
+                    "schema": "counterfoil-invocation-prepare-request-v1",
                     "project_id": self.auth.project_id,
                     "replica_id": self.auth.replica_id,
                     "target_runtime_id": self.runtime.runtime_id,
@@ -44,7 +44,7 @@ class RuntimeEntryTests(ProductionFixture):
 
     def open_data(self, **changes: object) -> dict[str, object]:
         return {
-            "schema": "astra-terminal-open-request-v1",
+            "schema": "counterfoil-terminal-open-request-v1",
             "project_id": self.auth.project_id,
             "replica_id": self.auth.replica_id,
             "invocation_id": "operator-1",
@@ -59,8 +59,8 @@ class RuntimeEntryTests(ProductionFixture):
         return TerminalOpenRequest.from_dict(self.auth, self.open_data(**changes))
 
     def test_actual_cli_open_accepted_exact_retry_and_no_provider_start(self) -> None:
-        from astra_session.cli import parser
-        from astra_session.project_cli import dispatch
+        from counterfoil_session.cli import parser
+        from counterfoil_session.project_cli import dispatch
 
         self.prepare()
         request_file = self.root / "open.json"
@@ -79,13 +79,13 @@ class RuntimeEntryTests(ProductionFixture):
         output = io.StringIO()
         with (
             patch(
-                "astra_session.runtime_terminal.LocalExecutableProbe.probe",
+                "counterfoil_session.runtime_terminal.LocalExecutableProbe.probe",
                 return_value=ExecutableObservation(
                     "/fixture/codex", "0.155.1", "2026-10-07T12:00:00+00:00"
                 ),
             ) as probe,
             patch(
-                "astra_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
+                "counterfoil_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
                 return_value=TerminalLaunchResult(True, "fixture-accepted", ("/usr/bin/open",)),
             ) as launcher,
             patch("subprocess.Popen") as provider,
@@ -115,20 +115,20 @@ class RuntimeEntryTests(ProductionFixture):
         self.assertEqual(probe.call_count, 1)
         provider.assert_not_called()
         self.assertEqual(
-            launcher.call_args.kwargs["environment"]["ASTRA_INVOCATION_ID"], "operator-1"
+            launcher.call_args.kwargs["environment"]["COUNTERFOIL_INVOCATION_ID"], "operator-1"
         )
 
     def test_uncertain_launch_never_reopens_automatically(self) -> None:
         self.prepare()
         with (
             patch(
-                "astra_session.runtime_terminal.LocalExecutableProbe.probe",
+                "counterfoil_session.runtime_terminal.LocalExecutableProbe.probe",
                 return_value=ExecutableObservation(
                     "/fixture/codex", "0.155.1", "2026-10-07T12:00:00+00:00"
                 ),
             ),
             patch(
-                "astra_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
+                "counterfoil_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
                 side_effect=OSError("fixture uncertain response"),
             ) as launcher,
         ):
@@ -147,10 +147,10 @@ class RuntimeEntryTests(ProductionFixture):
         self.prepare()
         with (
             patch(
-                "astra_session.runtime_terminal.MacOSTerminalLauncher.open_terminal"
+                "counterfoil_session.runtime_terminal.MacOSTerminalLauncher.open_terminal"
             ) as launcher,
             patch(
-                "astra_session.runtime_terminal.LocalExecutableProbe.probe",
+                "counterfoil_session.runtime_terminal.LocalExecutableProbe.probe",
                 return_value=ExecutableObservation(
                     "/fixture/codex", "different", "2026-10-07T12:00:00+00:00"
                 ),
@@ -181,7 +181,9 @@ class RuntimeEntryTests(ProductionFixture):
         database = self.facade.reads.store.path
         before = database.read_bytes()
         captured = []
-        with patch("astra_session.tui.AstraTui.run", lambda app: captured.append(app)):
+        with patch(
+            "counterfoil_session.tui.CounterfoilTui.run", lambda app: captured.append(app)
+        ):
             self.assertEqual(
                 run_tui(Store(self.root / "sessions"), self.root, invocation_id="operator-1"), 0
             )
@@ -191,7 +193,8 @@ class RuntimeEntryTests(ProductionFixture):
         self.assertEqual(app.runtime_state.visible_thread_id, "thread-1")
         self.assertEqual(app.runtime_state.active_runtime.address, self.runtime)
         self.assertEqual(
-            app.runtime_services.project_ref.private_state_root, self.root / ".astra/state"
+            app.runtime_services.project_ref.private_state_root,
+            self.root / ".counterfoil/state",
         )
         self.assertEqual(database.read_bytes(), before)
         self.assertFalse((self.root / ".git").exists())
@@ -199,7 +202,9 @@ class RuntimeEntryTests(ProductionFixture):
     def test_default_workspace_and_bad_runtime_identity_do_not_bootstrap(self) -> None:
         before = self.facade.reads.store.path.read_bytes()
         captured = []
-        with patch("astra_session.tui.AstraTui.run", lambda app: captured.append(app)):
+        with patch(
+            "counterfoil_session.tui.CounterfoilTui.run", lambda app: captured.append(app)
+        ):
             run_tui(Store(self.root / "sessions"), self.root)
             self.assertIsNone(captured[0].runtime_services)
             self.assertIsNone(captured[0].runtime_state)
@@ -209,14 +214,16 @@ class RuntimeEntryTests(ProductionFixture):
         self.assertEqual(self.facade.reads.store.path.read_bytes(), before)
 
     def test_tui_parser_supplies_explicit_identity_to_actual_entry(self) -> None:
-        from astra_session.cli import main
+        from counterfoil_session.cli import main
 
         self.prepare()
         captured = []
         with (
             patch("sys.stdin.isatty", return_value=True),
             patch("sys.stdout.isatty", return_value=True),
-            patch("astra_session.tui.AstraTui.run", lambda app: captured.append(app)),
+            patch(
+                "counterfoil_session.tui.CounterfoilTui.run", lambda app: captured.append(app)
+            ),
         ):
             self.assertEqual(
                 main(
@@ -245,7 +252,7 @@ class RuntimeEntryTests(ProductionFixture):
                 "operator-1",
             )
         with patch(
-            "astra_session.runtime_tui_adapter.load_replica",
+            "counterfoil_session.runtime_tui_adapter.load_replica",
             return_value=Mock(replica_id="foreign"),
         ):
             with self.assertRaises(ValueError):
@@ -275,7 +282,7 @@ class RuntimeRenderedEntryTests(unittest.IsolatedAsyncioTestCase):
     async def test_focus_after_accepted_terminal_uses_new_revision_and_preserves_thread(
         self,
     ) -> None:
-        from astra_session.tui_runtime import DisplayRow
+        from counterfoil_session.tui_runtime import DisplayRow
 
         fixture = RuntimeEntryTests()
         fixture.setUp()
@@ -283,19 +290,21 @@ class RuntimeRenderedEntryTests(unittest.IsolatedAsyncioTestCase):
         fixture.prepare()
         with (
             patch(
-                "astra_session.runtime_terminal.LocalExecutableProbe.probe",
+                "counterfoil_session.runtime_terminal.LocalExecutableProbe.probe",
                 return_value=ExecutableObservation(
                     "/fixture/codex", "0.155.1", "2026-10-07T12:00:00+00:00"
                 ),
             ),
             patch(
-                "astra_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
+                "counterfoil_session.runtime_terminal.MacOSTerminalLauncher.open_terminal",
                 return_value=TerminalLaunchResult(True, "fixture-accepted", ("/usr/bin/open",)),
             ),
         ):
             fixture.facade.terminal_open(fixture.open_request())
         captured = []
-        with patch("astra_session.tui.AstraTui.run", lambda app: captured.append(app)):
+        with patch(
+            "counterfoil_session.tui.CounterfoilTui.run", lambda app: captured.append(app)
+        ):
             run_tui(Store(fixture.root / "sessions"), fixture.root, invocation_id="operator-1")
         app = captured[0]
         self.assertGreater(app.runtime_state.active_invocation_revision, 0)
@@ -326,12 +335,14 @@ class RuntimeRenderedEntryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.prepare()
         captured = []
-        with patch("astra_session.tui.AstraTui.run", lambda app: captured.append(app)):
+        with patch(
+            "counterfoil_session.tui.CounterfoilTui.run", lambda app: captured.append(app)
+        ):
             run_tui(Store(fixture.root / "sessions"), fixture.root, invocation_id="operator-1")
         app = captured[0]
         with (
-            patch.dict("os.environ", {"ASTRA_TUI_GUIDE": "off"}),
-            patch("astra_session.tui.workspace_status") as workspace_read,
+            patch.dict("os.environ", {"COUNTERFOIL_TUI_GUIDE": "off"}),
+            patch("counterfoil_session.tui.workspace_status") as workspace_read,
         ):
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()

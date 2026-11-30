@@ -3,15 +3,15 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from astra_session.projection import ProjectionBuilder
-from astra_session.runtime import MessageHandlingOutcome
-from astra_session.runtime_contracts import RequirementBoundary
-from astra_session.runtime_facade import (
+from counterfoil_session.projection import ProjectionBuilder
+from counterfoil_session.runtime import MessageHandlingOutcome
+from counterfoil_session.runtime_contracts import RequirementBoundary
+from counterfoil_session.runtime_facade import (
     ExistingRuntimeReads,
     RuntimeAuthContext,
     UseGateRequest,
 )
-from astra_session.runtime_retrieval import RetrievalService
+from counterfoil_session.runtime_retrieval import RetrievalService
 from session_tests import test_projection as projection_cases
 from session_tests import test_runtime_scheduler as scheduler_cases
 
@@ -138,7 +138,7 @@ class CompletionTransactionTests(scheduler_cases.RuntimeFixture):
             ),
         )
         with patch(
-            "astra_session.runtime_messages._effect_checkpoint",
+            "counterfoil_session.runtime_messages._effect_checkpoint",
             side_effect=RuntimeError("publication crash"),
         ):
             with self.assertRaisesRegex(RuntimeError, "publication crash"):
@@ -159,10 +159,10 @@ class ProductionFixture(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from astra_session.project import initialize
-        from astra_session.replica import load_or_create_replica
-        from astra_session.runtime_facade import open_project_runtime_facade
-        from astra_session.runtime_migration import (
+        from counterfoil_session.project import initialize
+        from counterfoil_session.replica import load_or_create_replica
+        from counterfoil_session.runtime_facade import open_project_runtime_facade
+        from counterfoil_session.runtime_migration import (
             apply_runtime_migration,
             preview_runtime_migration,
         )
@@ -182,7 +182,7 @@ class ProductionFixture(unittest.TestCase):
 
     def build_data(self, **changes: object) -> dict[str, object]:
         return {
-            "schema": "astra-runtime-projection-build-request-v1",
+            "schema": "counterfoil-runtime-projection-build-request-v1",
             "runtime": self.runtime.as_dict(),
             "agent_id": None,
             "work_ref": None,
@@ -194,7 +194,7 @@ class ProductionFixture(unittest.TestCase):
 
     def message_data(self, **changes: object) -> dict[str, object]:
         return {
-            "schema": "astra-runtime-message-request-v1",
+            "schema": "counterfoil-runtime-message-request-v1",
             "project_id": self.auth.project_id,
             "replica_id": self.auth.replica_id,
             "invocation_id": "operator-1",
@@ -213,7 +213,7 @@ class ProductionFixture(unittest.TestCase):
         }
 
     def build(self) -> dict[str, object]:
-        from astra_session.runtime_facade import ProjectionBuildRequest
+        from counterfoil_session.runtime_facade import ProjectionBuildRequest
 
         return self.facade.projection_build(
             ProjectionBuildRequest.from_dict(self.auth, self.build_data())
@@ -228,9 +228,9 @@ class ProductionCompositionTests(ProductionFixture):
         import io
         import json
 
-        from astra_session.cli import parser
-        from astra_session.project_cli import dispatch
-        from astra_session.runtime_facade import (
+        from counterfoil_session.cli import parser
+        from counterfoil_session.project_cli import dispatch
+        from counterfoil_session.runtime_facade import (
             InvocationPrepareRequest,
             MessageSubmission,
             TerminalPrepareRequest,
@@ -251,7 +251,7 @@ class ProductionCompositionTests(ProductionFixture):
         )
         output = io.StringIO()
         with patch("subprocess.Popen") as provider, contextlib.redirect_stdout(output):
-            from astra_session.store import Store
+            from counterfoil_session.store import Store
 
             self.assertEqual(
                 dispatch(
@@ -264,7 +264,7 @@ class ProductionCompositionTests(ProductionFixture):
                 InvocationPrepareRequest.from_dict(
                     self.auth,
                     {
-                        "schema": "astra-invocation-prepare-request-v1",
+                        "schema": "counterfoil-invocation-prepare-request-v1",
                         "project_id": self.auth.project_id,
                         "replica_id": self.auth.replica_id,
                         "target_runtime_id": self.runtime.runtime_id,
@@ -282,7 +282,7 @@ class ProductionCompositionTests(ProductionFixture):
                 TerminalPrepareRequest.from_dict(
                     self.auth,
                     {
-                        "schema": "astra-terminal-prepare-request-v1",
+                        "schema": "counterfoil-terminal-prepare-request-v1",
                         "project_id": self.auth.project_id,
                         "replica_id": self.auth.replica_id,
                         "invocation_id": "operator-1",
@@ -294,7 +294,7 @@ class ProductionCompositionTests(ProductionFixture):
             self.assertEqual(terminal["delivery"], "unknown")
             self.assertEqual(terminal["state"], "prepared")
             self.assertEqual(terminal["reason_code"], "capability-selection-required")
-            self.assertEqual(terminal["environment"]["ASTRA_INVOCATION_ID"], "operator-1")
+            self.assertEqual(terminal["environment"]["COUNTERFOIL_INVOCATION_ID"], "operator-1")
             queued = self.facade.message_enqueue(
                 MessageSubmission.from_dict(self.auth, self.message_data())
             ).as_dict()
@@ -302,7 +302,7 @@ class ProductionCompositionTests(ProductionFixture):
             provider.assert_not_called()
 
     def test_bootstrap_cannot_add_agent_or_child_authority(self) -> None:
-        from astra_session.runtime_facade import FacadeError, ProjectionBuildRequest
+        from counterfoil_session.runtime_facade import FacadeError, ProjectionBuildRequest
 
         with self.assertRaises(FacadeError):
             self.facade.projection_build(
@@ -319,7 +319,7 @@ class ProductionCompositionTests(ProductionFixture):
             )
 
     def test_unsaved_message_source_and_foreign_project_are_refused(self) -> None:
-        from astra_session.runtime_facade import FacadeError, MessageSubmission
+        from counterfoil_session.runtime_facade import FacadeError, MessageSubmission
 
         with self.assertRaises(ValueError):
             self.facade.message_enqueue(
@@ -331,7 +331,7 @@ class ProductionCompositionTests(ProductionFixture):
             MessageSubmission.from_dict(self.auth, self.message_data(project_id="foreign"))
 
     def test_existing_principal_cannot_be_replaced_by_projection_request(self) -> None:
-        from astra_session.runtime_facade import ProjectionBuildRequest
+        from counterfoil_session.runtime_facade import ProjectionBuildRequest
 
         self.build()
         with self.assertRaises(ValueError):
@@ -345,8 +345,8 @@ class ProductionCompositionTests(ProductionFixture):
         import tempfile
         from pathlib import Path
 
-        from astra_session.project import initialize, load_project
-        from astra_session.runtime_facade import FacadeError, open_project_runtime_facade
+        from counterfoil_session.project import initialize, load_project
+        from counterfoil_session.runtime_facade import FacadeError, open_project_runtime_facade
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -357,7 +357,7 @@ class ProductionCompositionTests(ProductionFixture):
             with self.assertRaises(FacadeError):
                 open_project_runtime_facade(root, mutation=False)
             self.assertEqual(database.read_bytes(), before)
-            self.assertFalse((root / ".astra/state/runtime-v2.db").exists())
+            self.assertFalse((root / ".counterfoil/state/runtime-v2.db").exists())
 
 
 class BoundedProjectionPagesTests(projection_cases.ProjectionFixture):
@@ -366,7 +366,7 @@ class BoundedProjectionPagesTests(projection_cases.ProjectionFixture):
     ) -> None:
         import json
 
-        from astra_session.runtime_facade import OpaqueCursor, ProjectionLookupRequest
+        from counterfoil_session.runtime_facade import OpaqueCursor, ProjectionLookupRequest
 
         with self.store.transaction(write=True) as database:
             for index in range(1000):
@@ -412,8 +412,8 @@ class BoundedProjectionPagesTests(projection_cases.ProjectionFixture):
 
 class AdditionalRecoveryTests(scheduler_cases.RuntimeFixture):
     def scheduler(self, clock, handler, owner="worker-1"):
-        from astra_session.runtime import RuntimeManager
-        from astra_session.runtime_scheduler import RuntimeScheduler
+        from counterfoil_session.runtime import RuntimeManager
+        from counterfoil_session.runtime_scheduler import RuntimeScheduler
 
         return RuntimeScheduler(
             RuntimeManager(self.store, self.registry, self.messages, handler=handler),
@@ -479,7 +479,7 @@ class AdditionalRecoveryTests(scheduler_cases.RuntimeFixture):
     def test_local_record_effect_crossing_deadline_rolls_back(self) -> None:
         from dataclasses import replace
 
-        from astra_session.runtime_contracts import RuntimeAddress
+        from counterfoil_session.runtime_contracts import RuntimeAddress
 
         clock = scheduler_cases.MutableClock(100)
         template = self.enqueue_command(message_id="template")
@@ -497,7 +497,7 @@ class AdditionalRecoveryTests(scheduler_cases.RuntimeFixture):
                 clock.current = 131
 
         with patch(
-            "astra_session.runtime_messages._effect_checkpoint", side_effect=after_effect
+            "counterfoil_session.runtime_messages._effect_checkpoint", side_effect=after_effect
         ):
             with self.assertRaisesRegex(ValueError, "lease"):
                 self.scheduler(clock, lambda _receipt: MessageHandlingOutcome(result={})).drain(
@@ -523,8 +523,8 @@ class InspectorProductionTests(unittest.TestCase):
         import threading
         from urllib.request import Request, urlopen
 
-        from astra_session.app import make_server
-        from astra_session.store import Store
+        from counterfoil_session.app import make_server
+        from counterfoil_session.store import Store
 
         self.build()
         import tempfile
@@ -545,7 +545,7 @@ class InspectorProductionTests(unittest.TestCase):
                 method="POST",
                 headers={
                     "Content-Type": "application/json",
-                    "X-Astra-Token": server.astra_token,
+                    "X-Counterfoil-Token": server.counterfoil_token,
                 },
             )
             with patch("subprocess.Popen") as provider, urlopen(request) as response:
@@ -562,12 +562,12 @@ class ProductionFocusTests(ProductionFixture):
     def test_focus_preserves_grants_filters_unowned_records_and_replays_exact_receipt(
         self,
     ) -> None:
-        from astra_session.runtime_facade import (
+        from counterfoil_session.runtime_facade import (
             EntityRegistrationRequest,
             InvocationFocusRequest,
             InvocationPrepareRequest,
         )
-        from astra_session.runtime_store import RuntimeStore
+        from counterfoil_session.runtime_store import RuntimeStore
 
         preview = self.facade.entity_register(
             EntityRegistrationRequest(
@@ -586,7 +586,9 @@ class ProductionFocusTests(ProductionFixture):
         ).as_dict()
         target = self.facade.address(child["runtime"]["runtime_id"])
         store = RuntimeStore(
-            self.root / ".astra/state/runtime-v2.db", self.auth.project_id, self.auth.replica_id
+            self.root / ".counterfoil/state/runtime-v2.db",
+            self.auth.project_id,
+            self.auth.replica_id,
         )
         with store.transaction(write=True) as database:
             store.put_record_in_transaction(
@@ -613,7 +615,7 @@ class ProductionFocusTests(ProductionFixture):
             InvocationPrepareRequest.from_dict(
                 self.auth,
                 {
-                    "schema": "astra-invocation-prepare-request-v1",
+                    "schema": "counterfoil-invocation-prepare-request-v1",
                     "project_id": self.auth.project_id,
                     "replica_id": self.auth.replica_id,
                     "target_runtime_id": self.runtime.runtime_id,
@@ -629,7 +631,7 @@ class ProductionFocusTests(ProductionFixture):
         request = InvocationFocusRequest.from_dict(
             self.auth,
             {
-                "schema": "astra-runtime-focus-request-v1",
+                "schema": "counterfoil-runtime-focus-request-v1",
                 "project_id": self.auth.project_id,
                 "replica_id": self.auth.replica_id,
                 "invocation_id": "operator-1",

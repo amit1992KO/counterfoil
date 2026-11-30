@@ -14,11 +14,14 @@ from unittest.mock import patch
 
 from textual.widgets import OptionList, Static
 
-from astra_session.project import initialize
-from astra_session.store import Store
-from astra_session.tui import AstraTui
-from astra_session.workspace_registry import apply_registry_change, preview_registry_change
-from astra_session.workspace_status import WorkspaceProjectKey
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui
+from counterfoil_session.workspace_registry import (
+    apply_registry_change,
+    preview_registry_change,
+)
+from counterfoil_session.workspace_status import WorkspaceProjectKey
 
 
 def _git(repository: Path, *arguments: str) -> None:
@@ -44,7 +47,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_workspace_is_first_and_resume_keeps_exact_saved_id(self) -> None:
         saved = self.store.project_session(self.repository, "Continue exact work")
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
             await app.workers.wait_for_complete()
             self.assertEqual(app.view, "workspace")
@@ -55,8 +58,8 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(listing.get_option_at_index(0).id, saved["id"])
 
     def test_workspace_selection_reducer_uses_exact_keys_and_invalidates_draft(self) -> None:
-        self.assertIsNotNone(find_spec("astra_session.workspace_tui_state"))
-        from astra_session.workspace_tui_state import (
+        self.assertIsNotNone(find_spec("counterfoil_session.workspace_tui_state"))
+        from counterfoil_session.workspace_tui_state import (
             WorkspaceSelection,
             select_project,
             select_provider,
@@ -97,7 +100,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         for size in ((60, 20), (80, 24), (120, 32)):
             with self.subTest(size=size):
-                app = AstraTui(self.store, self.repository)
+                app = CounterfoilTui(self.store, self.repository)
                 async with app.run_test(size=size) as pilot:
                     await app.workers.wait_for_complete()
                     await pilot.pause()
@@ -135,7 +138,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         registry.write_text(json.dumps(value))
         before = registry.read_bytes()
 
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             listing = app.query_one("#workspace-list", OptionList)
@@ -162,7 +165,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         context = self.repository / "context/guide.md"
         context.parent.mkdir(exist_ok=True)
         context.write_text("Committed launch context\n")
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["bindings"]["work"] = {"kind": "files", "path": "work"}
         manifest["work_session"] = {
@@ -205,9 +208,9 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_session_picks_work_and_provider_then_refuses_stale_plan(self) -> None:
         work = self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             side_effect=AssertionError("provider must not start"),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
@@ -238,7 +241,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_refresh_discards_plan_after_source_change(self) -> None:
         work = self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
@@ -253,9 +256,9 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_session_displays_default_loadout_and_starts_exact_plan(self) -> None:
         self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(120, 32)) as pilot:
@@ -288,17 +291,17 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         import json
 
         self.prepare_managed()
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         for field in ("context_packages", "loadouts", "default_loadout_id"):
             manifest.pop(field)
         manifest["context"] = ["context/guide.md"]
         declaration.write_text(json.dumps(manifest) + "\n")
-        _git(self.repository, "add", ".astra/project.json")
+        _git(self.repository, "add", ".counterfoil/project.json")
         _git(self.repository, "commit", "-m", "virtual default")
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
@@ -321,7 +324,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         from xml.etree import ElementTree
 
         self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
@@ -339,15 +342,15 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         from xml.etree import ElementTree
 
         self.prepare_managed()
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["loadouts"]["default"]["requested_skill_ids"] = [
             f"review-{index}" for index in range(12)
         ]
         declaration.write_text(json.dumps(manifest) + "\n")
-        _git(self.repository, "add", ".astra/project.json")
+        _git(self.repository, "add", ".counterfoil/project.json")
         _git(self.repository, "commit", "-m", "many skills")
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
@@ -361,9 +364,9 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_custom_session_pins_ad_hoc_selection_without_saving_loadout(self) -> None:
         self.prepare_managed()
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         before = declaration.read_bytes()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("c")
@@ -393,11 +396,11 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_custom_apply_uses_c_and_n_resets_to_default(self) -> None:
         self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         from textual.widgets import Input
 
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
@@ -411,7 +414,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.workspace_plan.resolution.loadout_id, "default")
                 await pilot.press("c")
                 self.assertEqual(len(self.store.sessions()), 1)
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("c")
@@ -426,8 +429,8 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_project_create_requires_exact_preview_and_refuses_stale_bytes(self) -> None:
         (self.repository / "content/alpha").mkdir(parents=True)
-        declaration = self.repository / ".astra/projects/alpha/project.json"
-        app = AstraTui(self.store, self.repository)
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
+        app = CounterfoilTui(self.store, self.repository)
         from textual.widgets import Input
 
         async with app.run_test(size=(80, 24)) as pilot:
@@ -464,7 +467,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_project_create_apply_reports_pending_integration(self) -> None:
         (self.repository / "content/alpha").mkdir(parents=True)
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         from textual.widgets import Input
 
         async with app.run_test(size=(80, 24)) as pilot:
@@ -484,30 +487,32 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
                 "pending-integration",
                 str(app.query_one("#workspace-notice", Static).render()),
             )
-            self.assertTrue((self.repository / ".astra/projects/alpha/project.json").exists())
+            self.assertTrue(
+                (self.repository / ".counterfoil/projects/alpha/project.json").exists()
+            )
 
     async def test_runtime_v2_new_is_blocked_without_partial_start(self) -> None:
         import json
         import uuid
 
         self.prepare_managed()
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         replica_id = str(uuid.uuid4())
         manifest["runtime_contract"] = {
-            "schema": "astra-runtime-v2",
+            "schema": "counterfoil-runtime-v2",
             "record_schema": 2,
             "replica_id": replica_id,
             "runtime_id": f"runtime:{replica_id}",
-            "database": ".astra/state/runtime-v2.db",
+            "database": ".counterfoil/state/runtime-v2.db",
             "legacy_database": manifest["database"],
         }
         declaration.write_text(json.dumps(manifest) + "\n")
-        _git(self.repository, "add", ".astra/project.json")
+        _git(self.repository, "add", ".counterfoil/project.json")
         _git(self.repository, "commit", "-m", "runtime")
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             side_effect=AssertionError("provider must not start"),
         ):
             async with app.run_test(size=(80, 24)) as pilot:
@@ -526,7 +531,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_escape_returns_from_each_workspace_branch(self) -> None:
         self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(60, 20)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n")
@@ -549,7 +554,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_project_during_work_picker_is_contained(self) -> None:
         self.prepare_managed()
-        app = AstraTui(self.store, self.repository)
+        app = CounterfoilTui(self.store, self.repository)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n")

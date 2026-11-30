@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.project import initialize
-from astra_session.store import Store
-from astra_session.tui_state import (
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
+from counterfoil_session.tui_state import (
     create_multi_session,
     new_single_session,
     read_multi_session,
@@ -64,7 +64,7 @@ class TuiStateTests(unittest.TestCase):
 
     def test_changed_project_identity_refuses_resume(self) -> None:
         value = create_multi_session(self.store, [self.alpha, self.beta])
-        manifest = self.alpha / ".astra/project.json"
+        manifest = self.alpha / ".counterfoil/project.json"
         data = json.loads(manifest.read_text())
         data["project_id"] = "changed-project-id"
         manifest.write_text(json.dumps(data))

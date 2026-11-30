@@ -12,13 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
-from astra_session.lifecycle import apply_work_session_start, preview_work_session_start
-from astra_session.project import initialize
-from astra_session.project_scope import resolve_project
-from astra_session.store import Store
-from astra_session.tui import AstraTui
-from astra_session.work_session_finish import preview_work_session_finish
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.lifecycle import apply_work_session_start, preview_work_session_start
+from counterfoil_session.project import initialize
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui
+from counterfoil_session.work_session_finish import preview_work_session_finish
+from counterfoil_session.work_session_store import WorkSessionStore
 
 CAPTURES = (
     "17-work-session-start.svg",
@@ -39,7 +39,7 @@ def _git(repository: Path, *arguments: str) -> None:
 def _normalize(screenshot: Path) -> None:
     """Replace only variable IDs, times, paths, and hashes in a synthetic SVG."""
     clean = "\n".join(line.rstrip() for line in screenshot.read_text().splitlines())
-    clean = re.sub(r"terminal-\d+", f"terminal-astra-{screenshot.stem}", clean)
+    clean = re.sub(r"terminal-\d+", f"terminal-counterfoil-{screenshot.stem}", clean)
     clean = re.sub(r"\d{8}-[0-9a-f]{10}", "20260923-0123456789", clean)
     clean = re.sub(r"/private/tmp/as-[^/]+", "/private/tmp/as-demo", clean)
     clean = re.sub(
@@ -65,9 +65,9 @@ async def capture(output: Path) -> None:
         _git(atlas, "config", "user.name", "Synthetic Operator")
         _git(atlas, "config", "user.email", "synthetic@example.invalid")
         with (
-            patch("astra_session.project.now", return_value="2026-09-23T12:00:00+00:00"),
+            patch("counterfoil_session.project.now", return_value="2026-09-23T12:00:00+00:00"),
             patch(
-                "astra_session.project.uuid.uuid4",
+                "counterfoil_session.project.uuid.uuid4",
                 return_value=UUID("00000000-0000-4000-8000-000000000001"),
             ),
         ):
@@ -78,7 +78,7 @@ async def capture(output: Path) -> None:
         )
         (atlas / "context").mkdir()
         (atlas / "context/guide.md").write_text("Synthetic, non-secret context.\n")
-        declaration = atlas / ".astra/project.json"
+        declaration = atlas / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["bindings"]["work"] = {"kind": "files", "path": "work"}
         manifest["work_session"] = {
@@ -123,7 +123,7 @@ async def capture(output: Path) -> None:
         _git(atlas, "commit", "-m", "synthetic managed project")
 
         store = Store(root / "private-state")
-        app = AstraTui(store, atlas)
+        app = CounterfoilTui(store, atlas)
         async with app.run_test(size=(80, 24)) as pilot:
             await app.workers.wait_for_complete()
             await pilot.press("n", "enter")
@@ -178,7 +178,7 @@ async def capture(output: Path) -> None:
             retry_key="capture-blocked-finish-check",
             payload={"check_id": "synthetic-failing-check"},
         )
-        blocked_app = AstraTui(store, atlas)
+        blocked_app = CounterfoilTui(store, atlas)
         async with blocked_app.run_test(size=(60, 20)) as pilot:
             await blocked_app.workers.wait_for_complete()
             await pilot.pause()

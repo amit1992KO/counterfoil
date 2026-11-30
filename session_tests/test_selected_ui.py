@@ -14,15 +14,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from astra_session import workspace_status as status_module
-from astra_session.app import Inspector
-from astra_session.guide import GuideCancelled, _run_provider, guide_context
-from astra_session.lifecycle import context_inventory
-from astra_session.project_scope import resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.review_cli import selected_sources
-from astra_session.store import Store
-from astra_session.tui import AstraTui
+from counterfoil_session import workspace_status as status_module
+from counterfoil_session.app import Inspector
+from counterfoil_session.guide import GuideCancelled, _run_provider, guide_context
+from counterfoil_session.lifecycle import context_inventory
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.review_cli import selected_sources
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui
 from session_tests import test_internal_work_session as internal_fixture
 
 
@@ -54,11 +54,11 @@ class SelectedUiTests(unittest.TestCase):
             [row["work_ref"] for row in context["sources"]["work_list"]["items"]],
             [self.fixture.work_ref],
         )
-        AstraTui._refresh_home(self.fake)
+        CounterfoilTui._refresh_home(self.fake)
         self.assertEqual(
             [row["work_ref"] for row in self.fake.work_rows], [self.fixture.work_ref]
         )
-        budget = AstraTui._current_budget(self.fake)
+        budget = CounterfoilTui._current_budget(self.fake)
         self.assertEqual(budget["session"]["project_id"], self.ref.project_id)
 
     def test_inspector_status_does_not_enumerate_registered_repositories(self) -> None:
@@ -70,8 +70,8 @@ class SelectedUiTests(unittest.TestCase):
         counts = []
         for count in (0, 10):
             if count:
-                from astra_session.project import initialize
-                from astra_session.workspace_registry import (
+                from counterfoil_session.project import initialize
+                from counterfoil_session.workspace_registry import (
                     apply_registry_change,
                     preview_registry_change,
                 )
@@ -112,27 +112,27 @@ class SelectedUiTests(unittest.TestCase):
         saved = self.store.create(ref, "Keep alpha purpose", project_bound=True)
         self.store.select_work(saved["id"], self.fixture.work_ref)
         self.fake.session_id = saved["id"]
-        self.fake._refresh_home = lambda: AstraTui._refresh_home(self.fake)
+        self.fake._refresh_home = lambda: CounterfoilTui._refresh_home(self.fake)
         inventory = context_inventory(ref)
         self.assertEqual(inventory["project_id"], ref.project_id)
         self.assertEqual(len(inventory["sources"]), 3)
         self.assertTrue(
-            all(".astra/projects/alpha/" in row["path"] for row in inventory["sources"])
+            all(".counterfoil/projects/alpha/" in row["path"] for row in inventory["sources"])
         )
         self.assertEqual(selected_sources(saved, self.fixture.work_ref, project_ref=ref), [])
         with self.assertRaisesRegex(ValueError, "selected project replica"):
             selected_sources(saved, self.fixture.work_ref, project_ref=self.ref)
         with patch(
-            "astra_session.tui.assessment.assess",
+            "counterfoil_session.tui.assessment.assess",
             return_value={"id": "checked", "findings": []},
         ) as checked:
-            AstraTui.action_check_work(self.fake)
+            CounterfoilTui.action_check_work(self.fake)
         self.assertEqual(checked.call_args.args[0], ref)
         with patch(
-            "astra_session.tui.assessment.assessment_history", return_value=[]
+            "counterfoil_session.tui.assessment.assessment_history", return_value=[]
         ) as history:
-            AstraTui._evidence_text(self.fake)
-            AstraTui.action_review(self.fake)
+            CounterfoilTui._evidence_text(self.fake)
+            CounterfoilTui.action_review(self.fake)
         self.assertTrue(all(call.args[0] == ref for call in history.call_args_list))
         self.fake.review_target = ("assessment", "digest")
         self.fake.query_one = lambda selector, *_: SimpleNamespace(
@@ -146,12 +146,13 @@ class SelectedUiTests(unittest.TestCase):
         )
         self.fake._show = lambda _: None
         with patch(
-            "astra_session.tui.assessment.review_assessment", return_value={"id": "review"}
+            "counterfoil_session.tui.assessment.review_assessment",
+            return_value={"id": "review"},
         ) as reviewed:
-            AstraTui._save_review(self.fake)
+            CounterfoilTui._save_review(self.fake)
         self.assertEqual(reviewed.call_args.args[0], ref)
-        with patch("astra_session.tui.preview_handoff") as handoff:
-            AstraTui.action_handoff(self.fake)
+        with patch("counterfoil_session.tui.preview_handoff") as handoff:
+            CounterfoilTui.action_handoff(self.fake)
         handoff.assert_not_called()
         self.assertIn("project-scoped handoff service", self.notices[-1])
         self.assertEqual(
@@ -182,11 +183,11 @@ class GuideConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace()
 
         fake = SimpleNamespace(store=None, session_id="different", _guide_lock=asyncio.Lock())
-        with patch("astra_session.tui.ask_guide", side_effect=guide):
-            first = asyncio.create_task(AstraTui._ask_async(fake, "session", "first"))
+        with patch("counterfoil_session.tui.ask_guide", side_effect=guide):
+            first = asyncio.create_task(CounterfoilTui._ask_async(fake, "session", "first"))
             await asyncio.to_thread(started.wait, 1)
             first.cancel()
-            second = asyncio.create_task(AstraTui._ask_async(fake, "session", "second"))
+            second = asyncio.create_task(CounterfoilTui._ask_async(fake, "session", "second"))
             await asyncio.gather(first, second, return_exceptions=True)
             await asyncio.sleep(0.35)
         self.assertEqual(peak, 1)
@@ -218,8 +219,8 @@ class GuideConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 return process
 
             with (
-                patch("astra_session.guide.shutil.which", return_value=str(executable)),
-                patch("astra_session.guide.subprocess.Popen", side_effect=start),
+                patch("counterfoil_session.guide.shutil.which", return_value=str(executable)),
+                patch("counterfoil_session.guide.subprocess.Popen", side_effect=start),
             ):
                 job = asyncio.create_task(
                     asyncio.to_thread(_run_provider, "claude", "fixture only", cancellation)
@@ -262,7 +263,7 @@ class GuideConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             )
             executable.chmod(0o700)
             cancellation = threading.Event()
-            with patch("astra_session.guide.shutil.which", return_value=str(executable)):
+            with patch("counterfoil_session.guide.shutil.which", return_value=str(executable)):
                 job = asyncio.create_task(
                     asyncio.to_thread(_run_provider, "claude", "fixture only", cancellation)
                 )
@@ -286,7 +287,7 @@ class SelectedWorkspaceRefreshTests(unittest.IsolatedAsyncioTestCase):
 
         from textual.widgets import OptionList, Static
 
-        from astra_session.project import initialize
+        from counterfoil_session.project import initialize
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -295,7 +296,7 @@ class SelectedWorkspaceRefreshTests(unittest.IsolatedAsyncioTestCase):
             initialize(project)
             store = Store(root / "sessions")
             saved = store.create(project, "Exact saved purpose", project_bound=True)
-            app = AstraTui(store, project)
+            app = CounterfoilTui(store, project)
             started, release = threading.Event(), threading.Event()
             calls = 0
 
@@ -307,7 +308,7 @@ class SelectedWorkspaceRefreshTests(unittest.IsolatedAsyncioTestCase):
                     raise ValueError("fixture initial read timed out")
                 return status_module.WorkspaceView((), ())
 
-            with patch("astra_session.tui.workspace_status", side_effect=blocked_status):
+            with patch("counterfoil_session.tui.workspace_status", side_effect=blocked_status):
                 try:
                     async with app.run_test(size=(60, 20)) as pilot:
                         self.assertTrue(await asyncio.to_thread(started.wait, 1))
@@ -335,7 +336,7 @@ class SelectedWorkspaceRefreshTests(unittest.IsolatedAsyncioTestCase):
         fixture = internal_fixture.InternalStartTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        app = AstraTui(Store(fixture.state_root), fixture.repository)
+        app = CounterfoilTui(Store(fixture.state_root), fixture.repository)
         started = threading.Event()
         release = threading.Event()
         calls = 0
@@ -358,7 +359,7 @@ class SelectedWorkspaceRefreshTests(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             cached = app.workspace_view
             app.workspace_observed_at = time.monotonic() - 5
-            with patch("astra_session.tui.workspace_status", side_effect=slow_status):
+            with patch("counterfoil_session.tui.workspace_status", side_effect=slow_status):
                 app._refresh_workspace()
                 self.assertTrue(await asyncio.to_thread(started.wait, 1))
                 for _ in range(12):

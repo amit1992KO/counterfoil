@@ -10,10 +10,10 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.project import initialize
-from astra_session.store import Store
-from astra_session.tui_state import new_single_session
+from counterfoil_session.cli import main
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
+from counterfoil_session.tui_state import new_single_session
 
 
 class Tty(io.StringIO):
@@ -25,7 +25,9 @@ class TuiCliTests(unittest.TestCase):
     def capture(self, *args: object, environment: dict[str, str], **kwargs: object) -> int:
         """Record only the session variable: the live mapping is restored after the call."""
         self.seen = {
-            name: value for name, value in environment.items() if name == "ASTRA_SESSION_ID"
+            name: value
+            for name, value in environment.items()
+            if name == "COUNTERFOIL_SESSION_ID"
         }
         return 0
 
@@ -35,9 +37,9 @@ class TuiCliTests(unittest.TestCase):
             with (
                 patch("sys.stdin", Tty()),
                 patch("sys.stdout", Tty()),
-                patch("astra_session.project.discover_project", return_value=root),
-                patch("astra_session.tui.run_tui", return_value=23) as run_tui,
-                patch("astra_session.project_cli.enter") as plain,
+                patch("counterfoil_session.project.discover_project", return_value=root),
+                patch("counterfoil_session.tui.run_tui", return_value=23) as run_tui,
+                patch("counterfoil_session.project_cli.enter") as plain,
             ):
                 code = main(["--state-dir", str(root / "state")])
             self.assertEqual(code, 23)
@@ -50,13 +52,13 @@ class TuiCliTests(unittest.TestCase):
             with (
                 patch("sys.stdin", Tty()),
                 patch("sys.stdout", Tty()),
-                patch.dict(os.environ, {"ASTRA_SESSION_ID": "20261109-abc"}),
-                patch("astra_session.project.discover_project", return_value=root),
-                patch("astra_session.tui.run_tui", side_effect=self.capture) as run_tui,
+                patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "20261109-abc"}),
+                patch("counterfoil_session.project.discover_project", return_value=root),
+                patch("counterfoil_session.tui.run_tui", side_effect=self.capture) as run_tui,
             ):
                 main(["--state-dir", str(root / "state")])
             run_tui.assert_called_once()
-            self.assertEqual(self.seen, {"ASTRA_SESSION_ID": "20261109-abc"})
+            self.assertEqual(self.seen, {"COUNTERFOIL_SESSION_ID": "20261109-abc"})
 
     def test_tui_subcommand_passes_the_launch_environment_to_the_tui(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -64,12 +66,12 @@ class TuiCliTests(unittest.TestCase):
             with (
                 patch("sys.stdin", Tty()),
                 patch("sys.stdout", Tty()),
-                patch.dict(os.environ, {"ASTRA_SESSION_ID": "20261109-abc"}),
-                patch("astra_session.tui.run_tui", side_effect=self.capture) as run_tui,
+                patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "20261109-abc"}),
+                patch("counterfoil_session.tui.run_tui", side_effect=self.capture) as run_tui,
             ):
                 main(["--state-dir", str(root / "state"), "tui", "--project", str(root)])
             run_tui.assert_called_once()
-            self.assertEqual(self.seen, {"ASTRA_SESSION_ID": "20261109-abc"})
+            self.assertEqual(self.seen, {"COUNTERFOIL_SESSION_ID": "20261109-abc"})
 
     def test_environment_naming_a_foreign_session_refuses_before_the_app_renders(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -86,17 +88,17 @@ class TuiCliTests(unittest.TestCase):
                     self.subTest(argv=argv),
                     patch("sys.stdin", Tty()),
                     patch("sys.stdout", Tty()),
-                    patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign["id"]}),
-                    patch("astra_session.project.discover_project", return_value=atlas),
-                    patch("astra_session.tui.AstraTui.run") as render,
+                    patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": foreign["id"]}),
+                    patch("counterfoil_session.project.discover_project", return_value=atlas),
+                    patch("counterfoil_session.tui.CounterfoilTui.run") as render,
                     redirect_stderr(io.StringIO()) as stderr,
                 ):
                     code = main(["--state-dir", str(root / "state"), *argv])
                 self.assertEqual(code, 1)
                 self.assertRegex(
                     stderr.getvalue(),
-                    r"^Astra: Session belongs to a different project: "
-                    r"ASTRA_SESSION_ID .*env -u ASTRA_SESSION_ID",
+                    r"^Counterfoil: Session belongs to a different project: "
+                    r"COUNTERFOIL_SESSION_ID .*env -u COUNTERFOIL_SESSION_ID",
                 )
                 render.assert_not_called()
 
@@ -106,9 +108,9 @@ class TuiCliTests(unittest.TestCase):
             with (
                 patch("sys.stdin", Tty()),
                 patch("sys.stdout", Tty()),
-                patch("astra_session.project.discover_project", return_value=root),
-                patch("astra_session.tui.run_tui") as run_tui,
-                patch("astra_session.project_cli.enter", return_value=7) as plain,
+                patch("counterfoil_session.project.discover_project", return_value=root),
+                patch("counterfoil_session.tui.run_tui") as run_tui,
+                patch("counterfoil_session.project_cli.enter", return_value=7) as plain,
             ):
                 code = main(["--state-dir", str(root / "state"), "--plain"])
             self.assertEqual(code, 7)

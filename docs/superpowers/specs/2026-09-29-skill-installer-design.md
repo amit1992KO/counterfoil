@@ -6,18 +6,18 @@ Status: approved 2026-09-29. This is build 2 of 3 adopted from a review of an ex
 
 ## Problem
 
-The bundled `astra-work-session` skill reaches a model only when Astra launches that model
-and supplies the skill text (`session_orchestration.py:442`). A worker started outside Astra
+The bundled `counterfoil-work-session` skill reaches a model only when Counterfoil launches that model
+and supplies the skill text (`session_orchestration.py:442`). A worker started outside Counterfoil
 never sees the skill. That includes a multiplexer pane, a headless `claude -p`, or any worker
-that binds itself with `astra worker register --self`. Each provider already discovers skills
-natively from its own skills directory. Astra should deliver the skill there, so discovery
+that binds itself with `counterfoil worker register --self`. Each provider already discovers skills
+natively from its own skills directory. Counterfoil should deliver the skill there, so discovery
 stays with the provider (the `docs/PROVIDER-CAPABILITIES.md` boundary: instruction and
-configuration discovery is delegated, never recreated). Astra must also never clobber a skill
+configuration discovery is delegated, never recreated). Counterfoil must also never clobber a skill
 the user owns.
 
 ## Goals
 
-1. Every `astra install` places the exact bundled skill bytes in each installed provider's
+1. Every `counterfoil install` places the exact bundled skill bytes in each installed provider's
    user-level skills directory.
 2. A user-owned or locally edited skill with the same name is never overwritten; it is
    reported instead.
@@ -26,9 +26,9 @@ the user owns.
 
 ## Non-goals
 
-- Project-level installs, or installing skills other than `astra-work-session`.
+- Project-level installs, or installing skills other than `counterfoil-work-session`.
 - Gemini: its executable is not installed.
-- An uninstall command, and legacy-name cleanup (Astra has no earlier skill names).
+- An uninstall command, and legacy-name cleanup (Counterfoil has no earlier skill names).
 - Any claim that a provider loaded or followed the skill. Placement is not activation.
 
 ## Targets
@@ -38,7 +38,7 @@ the user owns.
 | claude | `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills` | the parent config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`) exists |
 | codex | `$CODEX_HOME/skills`, else `~/.codex/skills` | the parent config dir (`$CODEX_HOME` or `~/.codex`) exists |
 
-The skill lives at `<root>/astra-work-session/`. A missing `skills` directory is created with
+The skill lives at `<root>/counterfoil-work-session/`. A missing `skills` directory is created with
 mode 0755 when its parent config dir exists. A missing config dir means the provider is
 reported as `provider-absent`, and nothing is created. A relative `CODEX_HOME` or
 `CLAUDE_CONFIG_DIR` is refused and reported as `provider-absent`, because the install has no
@@ -46,10 +46,10 @@ project to resolve it from.
 
 ## Ownership marker
 
-`<root>/astra-work-session/.astra-managed.json` holds:
+`<root>/counterfoil-work-session/.counterfoil-managed.json` holds:
 
 ```json
-{"schema": "astra-managed-skill-v1", "name": "astra-work-session", "version": "1", "sha256": "<hex of SKILL.md bytes>"}
+{"schema": "counterfoil-managed-skill-v1", "name": "counterfoil-work-session", "version": "1", "sha256": "<hex of SKILL.md bytes>"}
 ```
 
 `SKILL.md` stays byte-identical to the bundled file, so its digest equals the value
@@ -59,7 +59,7 @@ project to resolve it from.
 
 The installer checks these in order; the first match wins.
 
-| State at `<root>/astra-work-session` | Outcome | Writes |
+| State at `<root>/counterfoil-work-session` | Outcome | Writes |
 |---|---|---|
 | Absent | `installed` | yes |
 | Symlink, or not a directory | `conflict` | no |
@@ -74,20 +74,20 @@ writing becomes `error` with a one-line reason. It never aborts the app install.
 
 ## Writes
 
-- **Install:** create a temp dir `<root>/.astra-work-session-XXXX` (mkdtemp, same
+- **Install:** create a temp dir `<root>/.counterfoil-work-session-XXXX` (mkdtemp, same
   filesystem). Write `SKILL.md` (0644) and the marker (0644), fsync both, then `os.rename`
-  the temp dir to `<root>/astra-work-session`. If the target appeared in the meantime,
+  the temp dir to `<root>/counterfoil-work-session`. If the target appeared in the meantime,
   remove the temp dir and report `conflict`.
 - **Update:** re-check the marker and digest just before writing. Rename the old directory
-  to `<root>/.astra-work-session-old-XXXX`, rename the staged directory into place, then
+  to `<root>/.counterfoil-work-session-old-XXXX`, rename the staged directory into place, then
   remove the old one. A crash leaves either the old or the new directory at the target,
   plus at most one dot-prefixed leftover.
 - **Leftovers:** a later run removes stale staging or old directories only when they carry
-  a valid Astra marker. Other dot-prefixed entries are left alone.
+  a valid Counterfoil marker. Other dot-prefixed entries are left alone.
 
 ## Units
 
-### `astra_session/skill_install.py`
+### `counterfoil_session/skill_install.py`
 
 - `SkillTarget` (frozen): `provider`, `root: Path | None`, `reason: str | None`.
 - `skill_targets(environ: Mapping[str, str] | None = None) -> tuple[SkillTarget, ...]`:
@@ -98,7 +98,7 @@ writing becomes `error` with a one-line reason. It never aborts the app install.
   tuple[SkillInstall, ...]`: plans and applies one target at a time. It never raises for a
   per-target problem.
 
-### `astra_session/install.py`
+### `counterfoil_session/install.py`
 
 - `install(prefix, *, allow_dirty=False, skill_targets=None)`: when `skill_targets` is not
   `None`, the skill is installed after the app is renamed into place. The app's
@@ -107,9 +107,9 @@ writing becomes `error` with a one-line reason. It never aborts the app install.
   `skill_installs: null` ("not attempted"). Direct callers such as the existing tests
   therefore never touch provider directories.
 - `main()` passes `skill_targets()` unless `--no-skills` is given. It prints one line per
-  provider after the install line: `skill claude: installed ~/.claude/skills/astra-work-session`.
+  provider after the install line: `skill claude: installed ~/.claude/skills/counterfoil-work-session`.
   A `conflict` or `locally-modified` line adds: `left in place; remove it or rename it to let
-  Astra install its copy`.
+  Counterfoil install its copy`.
 
 ## Error handling
 
@@ -127,7 +127,7 @@ New `session_tests/test_skill_install.py` (unittest style, synthetic homes via
 
 - each outcome row, including `provider-absent` for a missing config dir and a relative env
   path;
-- the installed `SKILL.md` bytes equal `builtin_skill.load("astra-work-session").data`, and
+- the installed `SKILL.md` bytes equal `builtin_skill.load("counterfoil-work-session").data`, and
   the marker sha256 equals the receipt sha256;
 - the update path swaps atomically: simulate a crash after the old directory is renamed
   aside, and check that a rerun recovers to `updated` or `unchanged` with no user data lost;
@@ -141,6 +141,6 @@ New `session_tests/test_skill_install.py` (unittest style, synthetic homes via
 
 ## Docs
 
-- `docs/ASTRA-SESSION.md`, "Install and verify": the skill placement, the outcome table in
+- `docs/COUNTERFOIL-SESSION.md`, "Install and verify": the skill placement, the outcome table in
   short form, `--no-skills`, and the statement that placement is not activation.
 - `AGENTS.md` architecture list: `skill_install.py` and its tests.

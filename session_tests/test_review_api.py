@@ -17,13 +17,13 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from astra_session import __version__, assessment, cli, handoff
-from astra_session.app import make_server
-from astra_session.project import initialize, primitive_store_for
-from astra_session.project_scope import resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.store import Store, atomic_json
-from astra_session.workspace_status import workspace_status
+from counterfoil_session import __version__, assessment, cli, handoff
+from counterfoil_session.app import make_server
+from counterfoil_session.project import initialize, primitive_store_for
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.store import Store, atomic_json
+from counterfoil_session.workspace_status import workspace_status
 from session_tests import test_session as api_fixtures
 
 FIXTURE = Path(__file__).parent / "fixtures/assessment/structural.json"
@@ -43,15 +43,15 @@ class ReviewAPITests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "documents/nested"}},
                 }
             )
         )
         initialize(self.project, owners=owners)
-        self.owner = self.project / "documents/nested/work.astra.json"
+        self.owner = self.project / "documents/nested/work.counterfoil.json"
         self.owner.write_bytes(FIXTURE.read_bytes())
-        self.ref = "file:documents/nested/work.astra.json"
+        self.ref = "file:documents/nested/work.counterfoil.json"
         self.store = Store(self.root / "state")
         self.sid = self.store.project_session(self.project)["id"]
         self.pid = self.store.for_launch(self.sid)["project_id"]
@@ -132,7 +132,7 @@ class ReviewAPITests(unittest.TestCase):
         ):
             with self.subTest(bad=bad[:100]):
                 self.assertEqual(self.request(bad)[0], 400)
-        with patch("astra_session.app.project_workstreams") as projection:
+        with patch("counterfoil_session.app.project_workstreams") as projection:
             for bad in (
                 self.projection_path(project_id="other-project"),
                 self.projection_path(replica_id="00000000-0000-4000-8000-000000000032"),
@@ -144,7 +144,7 @@ class ReviewAPITests(unittest.TestCase):
         saved = self.store.read(self.sid)
         saved["work_session_id"] = "missing-work-session"
         atomic_json(self.store.directory(self.sid) / "session.json", saved)
-        with patch("astra_session.app.project_workstreams") as projection:
+        with patch("counterfoil_session.app.project_workstreams") as projection:
             self.assertEqual(self.request(path), (400, {"error": "identity-mismatch"}))
             projection.assert_not_called()
 
@@ -164,7 +164,7 @@ class ReviewAPITests(unittest.TestCase):
         ):
             status, page = self.request(self.projection_path(limit="1"))
         self.assertEqual(status, 200)
-        self.assertEqual(page["schema"], "astra-workstream-page-v1")
+        self.assertEqual(page["schema"], "counterfoil-workstream-page-v1")
         self.assertEqual(page["scope"]["scope"], "work")
         self.assertEqual(page["scope"]["work_ref"], self.ref)
         self.assertEqual(page["project_id"], self.pid)
@@ -190,7 +190,7 @@ class ReviewAPITests(unittest.TestCase):
         self.prepare_projection()
         request = urllib.request.Request(
             self.url + self.projection_path(),
-            headers={"X-Astra-Token": self.server.astra_token},
+            headers={"X-Counterfoil-Token": self.server.counterfoil_token},
         )
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
             request
@@ -216,7 +216,7 @@ class ReviewAPITests(unittest.TestCase):
             (self.owner.parent / f"other-{index}.json").write_text(
                 json.dumps(
                     {
-                        "schema": "astra-work-v1",
+                        "schema": "counterfoil-work-v1",
                         "title": f"Other {index}",
                         "outcome": "Another result",
                         "acceptance": ["done"],
@@ -251,7 +251,7 @@ class ReviewAPITests(unittest.TestCase):
             ),
         )
         with patch(
-            "astra_session.review_cli.launch_source_binding",
+            "counterfoil_session.review_cli.launch_source_binding",
             side_effect=AssertionError("legacy native source opened before preflight"),
         ):
             status, page = self.request(self.projection_path())
@@ -263,7 +263,7 @@ class ReviewAPITests(unittest.TestCase):
             self.sid,
             lambda saved: saved["sources"][0].update(project_id="another-project"),
         )
-        with patch("astra_session.app.project_workstreams") as projection:
+        with patch("counterfoil_session.app.project_workstreams") as projection:
             self.assertEqual(
                 self.request(self.projection_path()),
                 (400, {"error": "identity-mismatch"}),
@@ -294,17 +294,20 @@ class ReviewAPITests(unittest.TestCase):
         self.assertEqual(assessment.assessment_history(self.project, self.ref), [])
 
     def test_reads_never_assess_persist_or_reassign_launch(self) -> None:
-        other = self.project / "documents/nested/other.astra.json"
+        other = self.project / "documents/nested/other.counterfoil.json"
         other.write_text('{"title":"Other work"}')
         self.store.select_work(self.sid, self.ref, lane="launch-lane", worker="launch-worker")
         before = self.store.read(self.sid)
-        with patch("astra_session.app.assessment.assess", wraps=assessment.assess) as check:
+        with patch(
+            "counterfoil_session.app.assessment.assess", wraps=assessment.assess
+        ) as check:
             status, index = self.request("/api/works")
             self.assertEqual(status, 200)
             self.assertEqual(len(index["works"]), 2)
             self.assertEqual(index["assignment"]["work_ref"], self.ref)
             status, detail = self.request(
-                "/api/work?" + urlencode({"work_ref": "file:documents/nested/other.astra.json"})
+                "/api/work?"
+                + urlencode({"work_ref": "file:documents/nested/other.counterfoil.json"})
             )
             self.assertEqual(status, 200)
             self.assertEqual(detail["history"], [])
@@ -335,7 +338,9 @@ class ReviewAPITests(unittest.TestCase):
 
     def test_check_review_and_preview_call_the_same_engines(self) -> None:
         before = self.owner.read_bytes()
-        with patch("astra_session.app.assessment.assess", wraps=assessment.assess) as check:
+        with patch(
+            "counterfoil_session.app.assessment.assess", wraps=assessment.assess
+        ) as check:
             status, receipt = self.request("/api/check", self.payload())
             self.assertEqual(status, 200)
             check.assert_called_once_with(
@@ -356,7 +361,8 @@ class ReviewAPITests(unittest.TestCase):
             self.request("/api/review", self.review(receipt, reviewer=" "))[0], 400
         )
         with patch(
-            "astra_session.app.assessment.review_assessment", wraps=assessment.review_assessment
+            "counterfoil_session.app.assessment.review_assessment",
+            wraps=assessment.review_assessment,
         ) as review:
             status, decision = self.request("/api/review", self.review(receipt))
             self.assertEqual(status, 200)
@@ -365,7 +371,7 @@ class ReviewAPITests(unittest.TestCase):
         self.assertTrue(decision["unresolved_findings"])
         self.assertEqual(self.request("/api/review", self.review(receipt))[0], 400)
         with patch(
-            "astra_session.app.handoff.preview_handoff", wraps=handoff.preview_handoff
+            "counterfoil_session.app.handoff.preview_handoff", wraps=handoff.preview_handoff
         ) as preview:
             status, value = self.request(
                 "/api/handoff/preview",
@@ -383,12 +389,12 @@ class ReviewAPITests(unittest.TestCase):
         self.assertEqual(
             self.request("/api/review", self.review(receipt, expected_digest="0" * 64))[0], 409
         )
-        other = self.project / "documents/nested/other.astra.json"
+        other = self.project / "documents/nested/other.counterfoil.json"
         other.write_text('{"title":"Other work"}')
         self.assertEqual(
             self.request(
                 "/api/review",
-                self.review(receipt, work_ref="file:documents/nested/other.astra.json"),
+                self.review(receipt, work_ref="file:documents/nested/other.counterfoil.json"),
             )[0],
             400,
         )
@@ -453,7 +459,7 @@ class ReviewAPITests(unittest.TestCase):
         descriptor = assessment.assessment_input_template(
             self.project, self.ref, sources=[], checks=json.loads(FIXTURE.read_text())["checks"]
         )
-        relative = ".astra/review-inputs/fixture.json"
+        relative = ".counterfoil/review-inputs/fixture.json"
         path = self.project / relative
         path.parent.mkdir()
         path.write_text(json.dumps(descriptor))
@@ -477,7 +483,8 @@ class ReviewAPITests(unittest.TestCase):
         )
         self.assertEqual(
             self.request(
-                "/api/check", self.payload(input_file=".astra/review-inputs/../project.json")
+                "/api/check",
+                self.payload(input_file=".counterfoil/review-inputs/../project.json"),
             )[0],
             400,
         )
@@ -510,7 +517,7 @@ class ReviewAPITests(unittest.TestCase):
             self.path("/api/work") + "&work_ref=other",
             "/api/works?execute=1",
             "/api/work?work_ref=" + "x" * 8300,
-            "/api/work?work_ref=file%3A..%2Fescape.astra.json",
+            "/api/work?work_ref=file%3A..%2Fescape.counterfoil.json",
         ]:
             self.assertEqual(self.request(route)[0], 400)
         self.assertEqual(assessment.assessment_history(self.project, self.ref), [])
@@ -527,7 +534,7 @@ class ReviewAPITests(unittest.TestCase):
                 self.url + "/api/check",
                 data=raw,
                 headers={
-                    "X-Astra-Token": self.server.astra_token,
+                    "X-Counterfoil-Token": self.server.counterfoil_token,
                     "Content-Type": "application/json",
                 },
             )
@@ -556,18 +563,20 @@ class ReviewAPITests(unittest.TestCase):
             value["sources"] = [associated, unassigned]
 
         self.store.update(self.sid, add)
-        # The saved Astra run alias has no receipt/native identity in this fixture.
+        # The saved Counterfoil run alias has no receipt/native identity in this fixture.
         # It stays historically linked but cannot assign any native event.
         mapped = {**associated, "launch_id": "bound-run", "provider_session_id": None}
         with patch(
-            "astra_session.app.assessment.inspect_work", wraps=assessment.inspect_work
+            "counterfoil_session.app.assessment.inspect_work", wraps=assessment.inspect_work
         ) as inspect:
             self.assertEqual(self.request(self.path("/api/work"))[0], 200)
             self.assertEqual(inspect.call_args_list[0].args, (self.project, self.ref))
             self.assertEqual(inspect.call_args_list[0].kwargs, {"sources": [mapped]})
             # History validates the owner separately with discovery explicitly off.
             self.assertEqual(inspect.call_args_list[1].kwargs, {"sources": []})
-        with patch("astra_session.app.assessment.assess", wraps=assessment.assess) as assess:
+        with patch(
+            "counterfoil_session.app.assessment.assess", wraps=assessment.assess
+        ) as assess:
             self.assertEqual(self.request("/api/check", self.payload())[0], 200)
             assess.assert_called_once_with(
                 self.project, self.ref, sources=[mapped], persist=True, input_file=None
@@ -580,12 +589,12 @@ class ReviewAPITests(unittest.TestCase):
         other.mkdir()
         initialize(other)
         (other / "documents/nested").mkdir(parents=True)
-        (other / "documents/nested/work.astra.json").write_bytes(FIXTURE.read_bytes())
+        (other / "documents/nested/work.counterfoil.json").write_bytes(FIXTURE.read_bytes())
         foreign = assessment.assess(other, self.ref, sources=[])
         self.assertEqual(
             self.request(self.path("/api/assessment", assessment_id=foreign["id"]))[0], 400
         )
-        manifest = self.project / ".astra/project.json"
+        manifest = self.project / ".counterfoil/project.json"
         data = json.loads(manifest.read_text())
         data["project_id"] = "replaced-project-id"
         manifest.write_text(json.dumps(data))
@@ -599,7 +608,9 @@ class ReviewAPITests(unittest.TestCase):
         self.project = self.root / "unadopted"
         self.project.mkdir()
         (self.project / "documents/nested").mkdir(parents=True)
-        (self.project / "documents/nested/work.astra.json").write_bytes(FIXTURE.read_bytes())
+        (self.project / "documents/nested/work.counterfoil.json").write_bytes(
+            FIXTURE.read_bytes()
+        )
         self.sid = self.store.create(self.project)["id"]
         self.start_server()
         before = {
@@ -624,7 +635,7 @@ class ReviewAPITests(unittest.TestCase):
             if p.is_file()
         }
         self.assertEqual(before, after)
-        self.assertFalse((self.project / ".astra").exists())
+        self.assertFalse((self.project / ".counterfoil").exists())
         self.assertEqual(self.request("/api/state")[0], 200)
 
 
@@ -654,7 +665,7 @@ class InspectorLifecycleTests(unittest.TestCase):
                 self.wfile.write(raw)
 
             def do_GET(self) -> None:
-                if self.headers.get("X-Astra-Token") != token:
+                if self.headers.get("X-Counterfoil-Token") != token:
                     self.send_error(401)
                     return
                 data = {"session": sid, "status": "ready"}
@@ -663,7 +674,7 @@ class InspectorLifecycleTests(unittest.TestCase):
                 self.reply(data)
 
             def do_POST(self) -> None:
-                if self.path != "/api/stop" or self.headers.get("X-Astra-Token") != token:
+                if self.path != "/api/stop" or self.headers.get("X-Counterfoil-Token") != token:
                     self.send_error(403)
                     return
                 assert self.rfile.read(int(self.headers["Content-Length"])) == b"{}"
@@ -706,7 +717,9 @@ class InspectorLifecycleTests(unittest.TestCase):
             children.append(child)
             return child
 
-        with patch("astra_session.cli.subprocess.Popen", side_effect=spawn_server) as spawn:
+        with patch(
+            "counterfoil_session.cli.subprocess.Popen", side_effect=spawn_server
+        ) as spawn:
             info = cli.ensure_server(self.store, self.sid)
             self.assertEqual(spawn.call_count, 1)
         self.addCleanup(children[0].wait, 5)
@@ -715,7 +728,7 @@ class InspectorLifecycleTests(unittest.TestCase):
         self.assertEqual(info["app_version"], __version__)
         self.assertNotEqual(info["token"], old["token"])
         self.assertEqual(self.store.read(self.sid), before)
-        with patch("astra_session.cli.subprocess.Popen") as spawn:
+        with patch("counterfoil_session.cli.subprocess.Popen") as spawn:
             self.assertEqual(cli.ensure_server(self.store, self.sid)["token"], info["token"])
             spawn.assert_not_called()
         cli.stop_inspector(self.store, self.sid)
@@ -736,9 +749,11 @@ class InspectorLifecycleTests(unittest.TestCase):
     def test_newer_unknown_and_wrong_session_servers_are_not_stopped(self) -> None:
         for version in ["99.0.0", "unknown", 42]:
             with (
-                patch("astra_session.cli.server_info", return_value={"app_version": version}),
-                patch("astra_session.cli._stop_server") as stop,
-                patch("astra_session.cli.subprocess.Popen") as spawn,
+                patch(
+                    "counterfoil_session.cli.server_info", return_value={"app_version": version}
+                ),
+                patch("counterfoil_session.cli._stop_server") as stop,
+                patch("counterfoil_session.cli.subprocess.Popen") as spawn,
             ):
                 with self.assertRaisesRegex(RuntimeError, "newer or unknown"):
                     cli.ensure_server(self.store, self.sid)
@@ -752,9 +767,12 @@ class InspectorLifecycleTests(unittest.TestCase):
 
     def test_failed_old_shutdown_never_spawns_a_replacement(self) -> None:
         with (
-            patch("astra_session.cli.server_info", return_value={"app_version": None}),
-            patch("astra_session.cli._stop_server", side_effect=RuntimeError("not confirmed")),
-            patch("astra_session.cli.subprocess.Popen") as spawn,
+            patch("counterfoil_session.cli.server_info", return_value={"app_version": None}),
+            patch(
+                "counterfoil_session.cli._stop_server",
+                side_effect=RuntimeError("not confirmed"),
+            ),
+            patch("counterfoil_session.cli.subprocess.Popen") as spawn,
         ):
             with self.assertRaisesRegex(RuntimeError, "not confirmed"):
                 cli.ensure_server(self.store, self.sid)
@@ -774,22 +792,22 @@ class InternalWorkstreamAPITests(unittest.TestCase):
         initialize(repository)
         for slug in ("alpha", "beta"):
             (repository / "content" / slug).mkdir(parents=True)
-            directory = repository / ".astra/projects" / slug
+            directory = repository / ".counterfoil/projects" / slug
             directory.mkdir(parents=True)
             (directory / "METHOD.md").write_text(slug)
             (directory / "method.json").write_bytes(
-                (repository / ".astra/method.json").read_bytes()
+                (repository / ".counterfoil/method.json").read_bytes()
             )
             (directory / "project.json").write_text(
                 json.dumps(
                     {
-                        "schema": "astra-internal-project-v1",
+                        "schema": "counterfoil-internal-project-v1",
                         "project_id": f"project-{slug}",
                         "slug": slug,
                         "display_name": slug,
                         "content_scope": [f"content/{slug}"],
-                        "method_file": f".astra/projects/{slug}/method.json",
-                        "guide_file": f".astra/projects/{slug}/METHOD.md",
+                        "method_file": f".counterfoil/projects/{slug}/method.json",
+                        "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                         "bindings": {},
                         "context_packages": {},
                         "loadouts": {},
@@ -858,7 +876,7 @@ class InternalWorkstreamAPITests(unittest.TestCase):
                     "limit": "1",
                 }
             )
-            with patch("astra_session.app.project_workstreams") as projection:
+            with patch("counterfoil_session.app.project_workstreams") as projection:
                 wrong = path.replace(ref.project_id, "wrong-project")
                 self.assertEqual(self.request(wrong), (400, {"error": "identity-mismatch"}))
                 projection.assert_not_called()

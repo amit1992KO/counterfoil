@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.invocations import (
+from counterfoil_session.invocations import (
     FocusChangeRequest,
     InvocationService,
     InvocationState,
@@ -22,17 +22,17 @@ from astra_session.invocations import (
     ProjectionReference,
     RuntimeStoreInvocationLedger,
 )
-from astra_session.projection import ProjectionBuilder
-from astra_session.provider_capabilities import ProviderCapabilities, capabilities_for
-from astra_session.runtime_contracts import (
+from counterfoil_session.projection import ProjectionBuilder
+from counterfoil_session.provider_capabilities import ProviderCapabilities, capabilities_for
+from counterfoil_session.runtime_contracts import (
     InvocationPrincipal,
     ProjectionRequest,
     RecordScope,
     RuntimeAddress,
 )
-from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeStore
-from astra_session.runtime_terminal import (
+from counterfoil_session.runtime_registry import RuntimeRegistry
+from counterfoil_session.runtime_store import RuntimeStore
+from counterfoil_session.runtime_terminal import (
     ExecutableObservation,
     LocalExecutableProbe,
     MacOSTerminalLauncher,
@@ -48,7 +48,7 @@ class FakeExecutableProbe:
     def probe(self, executable: str, expected_version: str) -> ExecutableObservation:
         self.calls.append((executable, expected_version))
         return ExecutableObservation(
-            f"/opt/astra-test/bin/{executable}",
+            f"/opt/counterfoil-test/bin/{executable}",
             expected_version,
             "2026-09-22T08:00:30+00:00",
         )
@@ -160,7 +160,7 @@ class RuntimeTerminalTests(unittest.TestCase):
         )
         return ProjectionReference.materialize(
             built,
-            self.root / ".astra" / "projections" / f"{invocation_id}.txt",
+            self.root / ".counterfoil" / "projections" / f"{invocation_id}.txt",
         )
 
     def opened_invocation(self) -> object:
@@ -186,7 +186,7 @@ class RuntimeTerminalTests(unittest.TestCase):
         self.assertEqual(handoff.projection_identity.mode, 0o600)
         self.assertEqual(
             [choice.argv for choice in handoff.command_choices],
-            [("/opt/astra-test/bin/codex",), ("/opt/astra-test/bin/claude",)],
+            [("/opt/counterfoil-test/bin/codex",), ("/opt/counterfoil-test/bin/claude",)],
         )
         persisted = self.invocations.get("invocation-a1")
         self.assertEqual(persisted.state, InvocationState.TERMINAL_LAUNCH_ACCEPTED)
@@ -308,7 +308,7 @@ class RuntimeTerminalTests(unittest.TestCase):
             project_cwd=self.root,
             capabilities=self.capabilities(),
         )
-        self.assertEqual(dict(handoff.environment)["ASTRA_RUNTIME_ID"], "runtime-b")
+        self.assertEqual(dict(handoff.environment)["COUNTERFOIL_RUNTIME_ID"], "runtime-b")
         self.assertNotIn("invocation-a1.txt", repr(handoff.as_dict()))
 
     def test_focus_handoff_always_uses_new_invocations_scoped_freshness_guard(self) -> None:
@@ -392,20 +392,20 @@ class MacOSTerminalLauncherTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, b"", b"")
 
             environment = {
-                "ASTRA_PROJECT_ID": "project",
-                "ASTRA_REPLICA_ID": "replica",
-                "ASTRA_RUNTIME_ID": "runtime-a",
-                "ASTRA_INVOCATION_ID": "invocation-a1",
-                "ASTRA_PROJECTION_PATH": str(project / "projection with spaces;$().txt"),
-                "ASTRA_PROJECTION_DIGEST": hashlib.sha256(b"context").hexdigest(),
+                "COUNTERFOIL_PROJECT_ID": "project",
+                "COUNTERFOIL_REPLICA_ID": "replica",
+                "COUNTERFOIL_RUNTIME_ID": "runtime-a",
+                "COUNTERFOIL_INVOCATION_ID": "invocation-a1",
+                "COUNTERFOIL_PROJECTION_PATH": str(project / "projection with spaces;$().txt"),
+                "COUNTERFOIL_PROJECTION_DIGEST": hashlib.sha256(b"context").hexdigest(),
             }
             inherited = {
-                "ASTRA_SESSION_ID": "parent-session",
-                "ASTRA_LAUNCH_ID": "parent-launch",
-                "ASTRA_PROJECT_ID": "parent-project",
-                "ASTRA_WORK_REF": "file:parent-work",
-                "ASTRA_METHOD_REVISION": "9",
-                "ASTRA_INVOCATION_ID": "parent-invocation",
+                "COUNTERFOIL_SESSION_ID": "parent-session",
+                "COUNTERFOIL_LAUNCH_ID": "parent-launch",
+                "COUNTERFOIL_PROJECT_ID": "parent-project",
+                "COUNTERFOIL_WORK_REF": "file:parent-work",
+                "COUNTERFOIL_METHOD_REVISION": "9",
+                "COUNTERFOIL_INVOCATION_ID": "parent-invocation",
                 "CLAUDE_CODE_SESSION_ID": "provider-owned",
             }
             with patch.dict(os.environ, inherited):
@@ -418,7 +418,10 @@ class MacOSTerminalLauncherTests(unittest.TestCase):
         self.assertNotIn("codex", result.argv)
         self.assertNotIn("claude", result.argv)
         self.assertFalse(
-            any(key.startswith("ASTRA_") and key in inherited for key in calls[0][1]["env"])
+            any(
+                key.startswith("COUNTERFOIL_") and key in inherited
+                for key in calls[0][1]["env"]
+            )
         )
         self.assertEqual(calls[0][1]["env"]["CLAUDE_CODE_SESSION_ID"], "provider-owned")
         for key, value in environment.items():

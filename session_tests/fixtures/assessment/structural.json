@@ -1,5 +1,5 @@
 {
-  "schema": "astra-check-fixture-v1",
+  "schema": "counterfoil-check-fixture-v1",
   "work_id": "sample",
   "title": "Sanitized comparison and quota correction",
   "lane": "alpha",

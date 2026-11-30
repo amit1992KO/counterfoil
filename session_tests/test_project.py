@@ -8,8 +8,8 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-import astra_session.project as project_module
-from astra_session.project import (
+import counterfoil_session.project as project_module
+from counterfoil_session.project import (
     discover_project,
     initialize,
     load_project,
@@ -20,7 +20,7 @@ from astra_session.project import (
 
 class ProjectTests(unittest.TestCase):
     def _write_work_session_policy(self, policy: object) -> None:
-        path = self.project / ".astra/project.json"
+        path = self.project / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["work_session"] = policy
         path.write_text(json.dumps(manifest))
@@ -162,7 +162,7 @@ class ProjectTests(unittest.TestCase):
 
     def test_pending_setup_blocks_project_loading(self) -> None:
         initialize(self.project)
-        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+        (self.project / ".counterfoil/state/.setup-apply.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "setup"):
             load_project(self.project)
 
@@ -196,7 +196,7 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue((self.project / first["database"]).exists())
         for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             self.assertEqual(
-                (self.project / name).read_text().count("<!-- ASTRA PROJECT START -->"), 1
+                (self.project / name).read_text().count("<!-- COUNTERFOIL PROJECT START -->"), 1
             )
 
     def test_concurrent_initialization_commits_one_identity(self) -> None:
@@ -211,7 +211,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(discover_project(sub), self.project)
         inner = sub / "other"
         inner.mkdir()
-        (inner / ".git").write_text("gitdir: /not-read-by-astra\n")
+        (inner / ".git").write_text("gitdir: /not-read-by-counterfoil\n")
         leaf = inner / "lib"
         leaf.mkdir()
         self.assertEqual(discover_project(leaf), inner)
@@ -233,7 +233,7 @@ class ProjectTests(unittest.TestCase):
     def test_lookalike_directories_do_not_assign_owners(self) -> None:
         for name in ("registry", "lanes", "wiki", "department"):
             (self.project / name).mkdir()
-        (self.project / "department/astra-method.md").write_text("DO NOT INJECT")
+        (self.project / "department/counterfoil-method.md").write_text("DO NOT INJECT")
         manifest = initialize(self.project)
         self.assertTrue(all(b["kind"] == "sqlite" for b in manifest["bindings"].values()))
         self.assertNotIn("DO NOT INJECT", project_context(self.project)["context"])
@@ -241,13 +241,13 @@ class ProjectTests(unittest.TestCase):
     def test_symlinks_and_unsafe_manifest_paths_refuse_without_external_writes(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()
-        (self.project / ".astra").symlink_to(outside, target_is_directory=True)
+        (self.project / ".counterfoil").symlink_to(outside, target_is_directory=True)
         with self.assertRaises(ValueError):
             initialize(self.project)
         self.assertEqual(list(outside.iterdir()), [])
-        (self.project / ".astra").unlink()
+        (self.project / ".counterfoil").unlink()
         initialize(self.project)
-        path = self.project / ".astra/project.json"
+        path = self.project / ".counterfoil/project.json"
         data = json.loads(path.read_text())
         data["database"] = "../outside/escape.db"
         path.write_text(json.dumps(data))
@@ -261,7 +261,7 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             initialize(self.project)
         self.assertEqual(outside.read_text(), "keep")
-        self.assertFalse((self.project / ".astra/project.json").exists())
+        self.assertFalse((self.project / ".counterfoil/project.json").exists())
 
     def test_nearer_package_root_wins_but_instruction_cards_do_not_split(self) -> None:
         initialize(self.project)
@@ -273,19 +273,19 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(discover_project(child), child)
 
     def test_state_directory_collision_has_no_managed_writes(self) -> None:
-        (self.project / ".astra").mkdir()
-        state = self.project / ".astra/state"
+        (self.project / ".counterfoil").mkdir()
+        state = self.project / ".counterfoil/state"
         state.write_text("preserve")
         with self.assertRaisesRegex(ValueError, "must be a directory"):
             initialize(self.project)
-        self.assertFalse((self.project / ".astra/method.json").exists())
-        self.assertFalse((self.project / ".astra/.adoption.json").exists())
+        self.assertFalse((self.project / ".counterfoil/method.json").exists())
+        self.assertFalse((self.project / ".counterfoil/.adoption.json").exists())
         self.assertEqual(state.read_text(), "preserve")
         state.unlink()
         initialize(self.project)
 
     def test_interrupted_adoption_resumes_and_preserves_crlf(self) -> None:
-        import astra_session.project as project_module
+        import counterfoil_session.project as project_module
 
         original = b"# Rules\r\nKeep these bytes.\r\n"
         (self.project / "AGENTS.md").write_bytes(original)
@@ -299,42 +299,42 @@ class ProjectTests(unittest.TestCase):
         with patch.object(project_module, "_write_text", side_effect=interrupted):
             with self.assertRaises(OSError):
                 initialize(self.project)
-        pending = json.loads((self.project / ".astra/.adoption.json").read_text())
+        pending = json.loads((self.project / ".counterfoil/.adoption.json").read_text())
         recovered = initialize(self.project)
         self.assertEqual(recovered["project_id"], pending["manifest"]["project_id"])
         self.assertTrue((self.project / "AGENTS.md").read_bytes().startswith(original))
-        self.assertFalse((self.project / ".astra/.adoption.json").exists())
+        self.assertFalse((self.project / ".counterfoil/.adoption.json").exists())
         self.assertEqual(initialize(self.project), recovered)
 
     def test_interrupted_adoption_refuses_user_changes(self) -> None:
-        import astra_session.project as project_module
+        import counterfoil_session.project as project_module
 
         with patch.object(project_module, "_write_text", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
                 initialize(self.project)
-        guide = self.project / ".astra/METHOD.md"
+        guide = self.project / ".counterfoil/METHOD.md"
         guide.write_text("User replacement")
         with self.assertRaisesRegex(ValueError, "user changes preserved"):
             initialize(self.project)
         self.assertEqual(guide.read_text(), "User replacement")
-        self.assertFalse((self.project / ".astra/project.json").exists())
+        self.assertFalse((self.project / ".counterfoil/project.json").exists())
 
     def test_existing_legacy_database_is_referenced_without_opening(self) -> None:
-        (self.project / ".astra").mkdir()
-        legacy = self.project / ".astra/work.db"
+        (self.project / ".counterfoil").mkdir()
+        legacy = self.project / ".counterfoil/work.db"
         original = b"Unknown application database, do not import"
         legacy.write_bytes(original)
         with self.assertRaisesRegex(ValueError, "explicit"):
             initialize(self.project)
-        from astra_session.primitives import FIELDS
+        from counterfoil_session.primitives import FIELDS
 
         config = self.project / "owners.json"
         config.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {
-                        kind: {"kind": "files", "path": ".astra/work.db"}
+                        kind: {"kind": "files", "path": ".counterfoil/work.db"}
                         for kind in (*FIELDS, "graph")
                     },
                 }
@@ -343,7 +343,7 @@ class ProjectTests(unittest.TestCase):
         manifest = initialize(self.project, owners=config)
         self.assertTrue(
             all(
-                owner == {"kind": "files", "path": ".astra/work.db"}
+                owner == {"kind": "files", "path": ".counterfoil/work.db"}
                 for owner in manifest["bindings"].values()
             )
         )
@@ -364,7 +364,7 @@ class ProjectTests(unittest.TestCase):
             entry.write_bytes(original)
 
     def test_new_entry_cards_link_each_other_and_preserve_existing_bytes(self) -> None:
-        from astra_session.project import ENTRY_FILES
+        from counterfoil_session.project import ENTRY_FILES
 
         originals = {
             name: f"# Existing {name}\r\nKeep these bytes.\r\n".encode() for name in ENTRY_FILES
@@ -380,22 +380,24 @@ class ProjectTests(unittest.TestCase):
                     self.assertIn(f"[{peer}]({peer})".encode(), content)
 
     def test_existing_adopted_cards_without_navigation_are_not_migrated(self) -> None:
-        from astra_session.project import BRIDGE, ENTRY_FILES
+        from counterfoil_session.project import BRIDGE, ENTRY_FILES
 
         manifest = initialize(self.project)
         originals = {}
         for name in ENTRY_FILES:
             originals[name] = (f"# Existing {name}\r\n" + BRIDGE).encode()
             (self.project / name).write_bytes(originals[name])
-        method_before = (self.project / ".astra/method.json").read_bytes()
+        method_before = (self.project / ".counterfoil/method.json").read_bytes()
         self.assertEqual(initialize(self.project), manifest)
-        self.assertEqual((self.project / ".astra/method.json").read_bytes(), method_before)
+        self.assertEqual(
+            (self.project / ".counterfoil/method.json").read_bytes(), method_before
+        )
         for name, original in originals.items():
             self.assertEqual((self.project / name).read_bytes(), original)
 
     def test_malformed_method_history_and_manifest_header_are_rejected(self) -> None:
         initialize(self.project)
-        path = self.project / ".astra/method.json"
+        path = self.project / ".counterfoil/method.json"
         original = json.loads(path.read_text())
         for history in (
             None,
@@ -409,7 +411,7 @@ class ProjectTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 revise_method(self.project, 1, original["method"], "Should fail")
         path.write_text(json.dumps(original))
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         del manifest["method_version"]
         manifest_path.write_text(json.dumps(manifest))
@@ -419,7 +421,7 @@ class ProjectTests(unittest.TestCase):
     def test_expected_digest_is_checked_after_project_lock_acquisition(self) -> None:
         from contextlib import contextmanager
 
-        import astra_session.project as project_module
+        import counterfoil_session.project as project_module
 
         initialize(self.project)
         current = project_context(self.project)
@@ -428,7 +430,7 @@ class ProjectTests(unittest.TestCase):
         @contextmanager
         def changed_before_lock(project, *, write=True):
             if write:
-                guide = project / ".astra/METHOD.md"
+                guide = project / ".counterfoil/METHOD.md"
                 guide.write_text(guide.read_text() + "\nConcurrent owner edit\n")
             with real_lock(project, write=write):
                 yield

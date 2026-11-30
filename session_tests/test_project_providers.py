@@ -15,10 +15,10 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.launch import launch, provider_command
-from astra_session.project import initialize, project_context, revise_method
-from astra_session.providers import provider_names
-from astra_session.store import Store
+from counterfoil_session.launch import launch, provider_command
+from counterfoil_session.project import initialize, project_context, revise_method
+from counterfoil_session.providers import provider_names
+from counterfoil_session.store import Store
 
 
 class ReceiptStore:
@@ -65,7 +65,7 @@ class ProjectProviderTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.project = self.root / "project with spaces"
         self.project.mkdir()
-        self.context = "Owner map: registry/contracts\nMethod source: .astra/METHOD.md"
+        self.context = "Owner map: registry/contracts\nMethod source: .counterfoil/METHOD.md"
         self.session = {
             "id": "project-session",
             "project": str(self.project),
@@ -84,7 +84,7 @@ class ProjectProviderTests(unittest.TestCase):
 
     def test_native_commands_inject_project_snapshot_and_keep_safe_options(self) -> None:
         with patch(
-            "astra_session.launch.shutil.which", side_effect=lambda name: f"/bin/{name}"
+            "counterfoil_session.launch.shutil.which", side_effect=lambda name: f"/bin/{name}"
         ):
             claude = provider_command("claude", self.session, "marker", ["--model", "opus"])
             codex = provider_command(
@@ -94,7 +94,7 @@ class ProjectProviderTests(unittest.TestCase):
 
         for command in (claude, codex, gemini):
             rendered = "\n".join(command)
-            self.assertIn("Astra attachment marker.", rendered)
+            self.assertIn("Counterfoil attachment marker.", rendered)
             self.assertIn(self.context, rendered)
             self.assertIn("digest " + "a" * 64, rendered)
         self.assertEqual(claude[1:4], ["--session-id", "marker", "--append-system-prompt"])
@@ -108,7 +108,7 @@ class ProjectProviderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(gemini[-2], "--prompt-interactive")
-        self.assertIn("Astra attachment marker.", gemini[-1])
+        self.assertIn("Counterfoil attachment marker.", gemini[-1])
 
     def test_claude_print_mode_preserves_native_task_and_managed_prompt(self) -> None:
         result_path = self.root / "claude-print-result.json"
@@ -132,7 +132,7 @@ class ProjectProviderTests(unittest.TestCase):
         ]
         store = ReceiptStore(self.session, self.root / "print-store")
         with (
-            patch("astra_session.launch.shutil.which", return_value=str(fixture_path)),
+            patch("counterfoil_session.launch.shutil.which", return_value=str(fixture_path)),
             patch.dict(os.environ, {"NATIVE_FIXTURE_OUTPUT": str(result_path)}),
             redirect_stderr(StringIO()),
         ):
@@ -141,13 +141,14 @@ class ProjectProviderTests(unittest.TestCase):
         self.assertEqual(arguments[-len(extra) :], extra)
         self.assertEqual(arguments[:3:2], ["--session-id", "--append-system-prompt"])
         self.assertIn(self.context, arguments[3])
-        self.assertIn("Astra attachment", arguments[3])
+        self.assertIn("Counterfoil attachment", arguments[3])
         self.assertEqual(arguments[4], "--dangerously-skip-permissions")
 
     def test_project_bound_legacy_session_without_adoption_uses_session_budget(self) -> None:
         store = ReceiptStore(self.session, self.root / "legacy-store")
         with patch(
-            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+            "counterfoil_session.launch.provider_command",
+            return_value=[sys.executable, "-c", "pass"],
         ):
             self.assertEqual(launch(store, self.session["id"], "codex"), 0)
 
@@ -157,7 +158,7 @@ class ProjectProviderTests(unittest.TestCase):
         self.assertEqual(snapshot["context_budget"]["sources"], [])
 
     def test_gemini_option_terminator_cannot_demote_managed_prompt(self) -> None:
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             with self.assertRaisesRegex(ValueError, "managed prompt"):
                 provider_command("gemini", self.session, "marker", ["--"])
             claude = provider_command(
@@ -171,7 +172,7 @@ class ProjectProviderTests(unittest.TestCase):
             "codex": ["-C", "../other"],
             "gemini": ["--prompt=other instructions"],
         }
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             for provider, arguments in blocked.items():
                 with (
                     self.subTest(provider=provider),
@@ -196,11 +197,11 @@ class ProjectProviderTests(unittest.TestCase):
                 ],
             ),
             ("codex", ["-c", 'model_reasoning_effort="high"']),
-            ("codex", ["--config", 'model="gpt-6-astra"']),
+            ("codex", ["--config", 'model="gpt-6-counterfoil"']),
             ("codex", ["-c=x=1"]),
             ("gemini", ["--approval-mode", "yolo", "--sandbox"]),
         )
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             for provider, arguments in cases:
                 with self.subTest(provider=provider, arguments=arguments):
                     command = provider_command(provider, self.session, "marker", arguments)
@@ -232,7 +233,7 @@ class ProjectProviderTests(unittest.TestCase):
             ),
             ("codex", ["--approve-for-me"], "--dangerously-bypass-approvals-and-sandbox"),
         )
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             for provider, arguments, default in cases:
                 with self.subTest(provider=provider, arguments=arguments):
                     command = provider_command(provider, self.session, "marker", arguments)
@@ -252,16 +253,16 @@ class ProjectProviderTests(unittest.TestCase):
             "env-shell": {"command": ["env", "sh", "-c", "{prompt}"]},
             "python-eval": {"command": [sys.executable, "-c", "{prompt}"]},
         }
-        with patch("astra_session.launch.shutil.which", return_value="/native/fixture"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/fixture"):
             command = provider_command("fixture", custom, "marker", [])
             self.assertEqual(command[:2], ["/native/fixture", "--initial"])
-            self.assertIn("Astra attachment marker.", command[2])
+            self.assertIn("Counterfoil attachment marker.", command[2])
             for name in ("shell", "double", "embedded", "python-eval"):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     provider_command(name, custom, "marker", [])
             wrapped = provider_command("env-shell", custom, "marker", [])
             self.assertEqual(wrapped[1:3], ["sh", "-c"])
-            self.assertIn("Astra attachment marker.", wrapped[3])
+            self.assertIn("Counterfoil attachment marker.", wrapped[3])
             with self.assertRaises(ValueError):
                 provider_command("fixture", custom, "marker", ["--other"])
         self.assertEqual(
@@ -288,8 +289,8 @@ class ProjectProviderTests(unittest.TestCase):
             "Path(sys.argv[1]).write_text(json.dumps({\n"
             "  'cwd': os.getcwd(), 'prompt': sys.argv[2],\n"
             "  'credential': os.environ.get('PROVIDER_TEST_CREDENTIAL'),\n"
-            "  'session': os.environ.get('ASTRA_SESSION_ID'),\n"
-            "  'revision': os.environ.get('ASTRA_METHOD_REVISION'),\n"
+            "  'session': os.environ.get('COUNTERFOIL_SESSION_ID'),\n"
+            "  'revision': os.environ.get('COUNTERFOIL_METHOD_REVISION'),\n"
             "}))\n"
             "raise SystemExit(7)\n",
             encoding="utf-8",
@@ -350,7 +351,7 @@ class ProjectProviderTests(unittest.TestCase):
 
     def test_missing_gemini_is_reported_before_a_receipt(self) -> None:
         store = ReceiptStore(self.session, self.root / "missing-store")
-        with patch("astra_session.launch.shutil.which", return_value=None):
+        with patch("counterfoil_session.launch.shutil.which", return_value=None):
             with self.assertRaisesRegex(ValueError, "gemini provider is not installed"):
                 launch(store, self.session["id"], "gemini")
         self.assertEqual(store.session["launches"], [])
@@ -375,7 +376,7 @@ class ProjectProviderTests(unittest.TestCase):
                 ]
             }
         }
-        (self.project / ".astra/project.json").write_text(
+        (self.project / ".counterfoil/project.json").write_text(
             json.dumps(manifest), encoding="utf-8"
         )
         store = Store(self.root / "external-session-state")

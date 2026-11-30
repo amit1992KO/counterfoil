@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.project import initialize
-from astra_session.replica import load_or_create_replica
-from astra_session.runtime_contracts import RuntimeAddress
-from astra_session.runtime_facade import (
+from counterfoil_session.project import initialize
+from counterfoil_session.replica import load_or_create_replica
+from counterfoil_session.runtime_contracts import RuntimeAddress
+from counterfoil_session.runtime_facade import (
     EntityRegistrationRequest,
     FacadeError,
     InvocationFocusRequest,
@@ -24,7 +24,10 @@ from astra_session.runtime_facade import (
     map_facade_error,
     open_project_runtime_facade,
 )
-from astra_session.runtime_migration import apply_runtime_migration, preview_runtime_migration
+from counterfoil_session.runtime_migration import (
+    apply_runtime_migration,
+    preview_runtime_migration,
+)
 
 PROJECT_ID = "project-1"
 REPLICA_ID = "replica-1"
@@ -39,7 +42,7 @@ class ReadServices:
     def entity_resolve(self, request: object) -> dict[str, object]:
         self.calls.append(("entity_resolve", request))
         return {
-            "schema": "astra-runtime-detail-v1",
+            "schema": "counterfoil-runtime-detail-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "runtime": CHILD.as_dict(),
@@ -48,7 +51,7 @@ class ReadServices:
     def entity_children(self, request: object) -> dict[str, object]:
         self.calls.append(("entity_children", request))
         return {
-            "schema": "astra-runtime-page-v1",
+            "schema": "counterfoil-runtime-page-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "items": [],
@@ -59,7 +62,7 @@ class ReadServices:
     def entity_registration_preview(self, request: object) -> dict[str, object]:
         self.calls.append(("entity_registration_preview", request))
         return {
-            "schema": "astra-entity-registration-preview-v1",
+            "schema": "counterfoil-entity-registration-preview-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "ready": True,
@@ -68,7 +71,7 @@ class ReadServices:
     def runtime_status(self, request: object) -> dict[str, object]:
         self.calls.append(("runtime_status", request))
         return {
-            "schema": "astra-runtime-status-v1",
+            "schema": "counterfoil-runtime-status-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "active": False,
@@ -108,7 +111,7 @@ class ReadServices:
 
     def migration_preview(self) -> dict[str, object]:
         self.calls.append(("migration_preview", None))
-        return {"schema": "astra-runtime-migration-v2", "ready": True}
+        return {"schema": "counterfoil-runtime-migration-v2", "ready": True}
 
 
 class MutationServices:
@@ -117,12 +120,12 @@ class MutationServices:
 
     def migration_apply(self, request: object) -> dict[str, object]:
         self.calls.append(("migration_apply", request))
-        return {"schema": "astra-runtime-migration-v2", "applied": True}
+        return {"schema": "counterfoil-runtime-migration-v2", "applied": True}
 
     def entity_register(self, request: object) -> dict[str, object]:
         self.calls.append(("entity_register", request))
         return {
-            "schema": "astra-entity-registration-preview-v1",
+            "schema": "counterfoil-entity-registration-preview-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "ready": True,
@@ -208,7 +211,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
             apply_runtime_migration(
                 project, preview["expected_digest"], session_root=session_root
             )
-            database = project / ".astra/state/runtime-v2.db"
+            database = project / ".counterfoil/state/runtime-v2.db"
             before = database.read_bytes()
 
             facade = open_project_runtime_facade(
@@ -236,7 +239,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
         response = facade.entity_children(PageRequest(ROOT, None, 100))
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.as_dict()["schema"], "astra-runtime-page-v1")
+        self.assertEqual(response.as_dict()["schema"], "counterfoil-runtime-page-v1")
         self.assertEqual([name for name, _ in reads.calls], ["entity_children"])
         with self.assertRaises(FacadeError) as raised:
             facade.runtime_activate(CHILD)
@@ -313,7 +316,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
 
     def test_message_request_has_exact_fields_and_no_provider_authority(self) -> None:
         body = {
-            "schema": "astra-runtime-message-request-v1",
+            "schema": "counterfoil-runtime-message-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",
@@ -338,7 +341,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
 
     def test_projection_build_request_is_identity_pinned_before_service_use(self) -> None:
         body = {
-            "schema": "astra-runtime-projection-build-request-v1",
+            "schema": "counterfoil-runtime-projection-build-request-v1",
             "runtime": CHILD.as_dict(),
             "agent_id": "agent-1",
             "work_ref": "work-1",
@@ -362,7 +365,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
 
     def test_prepare_and_import_dtos_exclude_provider_owned_controls(self) -> None:
         invocation = {
-            "schema": "astra-invocation-prepare-request-v1",
+            "schema": "counterfoil-invocation-prepare-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "target_runtime_id": CHILD.runtime_id,
@@ -381,7 +384,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
             )
 
         terminal = {
-            "schema": "astra-terminal-prepare-request-v1",
+            "schema": "counterfoil-terminal-prepare-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",
@@ -393,7 +396,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
             TerminalPrepareRequest.from_dict(auth(), {**terminal, "provider": "codex"})
 
         imported = {
-            "schema": "astra-runtime-message-import-v1",
+            "schema": "counterfoil-runtime-message-import-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "envelope": {},
@@ -405,7 +408,7 @@ class RuntimeFacadeBoundaryTests(unittest.TestCase):
 
     def test_focus_request_is_identity_pinned_and_only_prepares_manual_handoff(self) -> None:
         body = {
-            "schema": "astra-runtime-focus-request-v1",
+            "schema": "counterfoil-runtime-focus-request-v1",
             "project_id": PROJECT_ID,
             "replica_id": REPLICA_ID,
             "invocation_id": "invocation-1",

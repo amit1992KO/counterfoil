@@ -1,28 +1,28 @@
-# Harness² and Astra: fit and performance uplift
+# Harness² and Counterfoil: fit and performance uplift
 
 Date: 2026-11-09. Question: how does
-[google-research/harness2](https://github.com/google-research/harness2) fit Astra, is it
-the concept Astra is missing, and how could it lift performance?
+[google-research/harness2](https://github.com/google-research/harness2) fit Counterfoil, is it
+the concept Counterfoil is missing, and how could it lift performance?
 
 Sources read: harness2 at its default branch (shallow clone, 2026-11-09), `README.md`,
 `docs/EXPERIMENTS.md`, `harness2/core/{spec,tree,library,ledger,recursion,selection,prompts}.py`,
-`harness2/substrate/base.py`. Astra at `649814a`: `README.md`, `CONTEXT.md`,
+`harness2/substrate/base.py`. Counterfoil at `91ab1ca`: `README.md`, `CONTEXT.md`,
 `docs/MODEL-OPERATING-DESIGN.md`, `docs/MODEL-IMPLEMENTATION-STATUS.md`,
-`docs/OPERATING-MODEL.md` §14–16, `docs/PROJECT-LEARNINGS.md`, `astra_session/loadouts.py`,
-`astra_session/observer.py`, `astra_session/assessment.py`. The arXiv paper (2610.14224)
+`docs/OPERATING-MODEL.md` §14–16, `docs/PROJECT-LEARNINGS.md`, `counterfoil_session/loadouts.py`,
+`counterfoil_session/observer.py`, `counterfoil_session/assessment.py`. The arXiv paper (2610.14224)
 was not read; its numbers below come from the harness2 README only.
 
 ## Verdict
 
-Harness2 is the missing half, not a replacement. **Astra records what a launch was given.
+Harness2 is the missing half, not a replacement. **Counterfoil records what a launch was given.
 Harness2 decides what the next launch should be given, using the outcomes of earlier
-launches.** Astra pins loadouts by exact bytes and digest but treats them as static,
-hand-written inputs. Nothing in Astra compares two executions of the same work, so no
+launches.** Counterfoil pins loadouts by exact bytes and digest but treats them as static,
+hand-written inputs. Nothing in Counterfoil compares two executions of the same work, so no
 loadout revision is ever shown to be better or worse than another.
 
 Harness2's core idea is that you don't need ground truth to improve a harness. Run the
 same task under different harness variants, compare the outputs blind, then attribute
-the differences in execution to specific edits. Astra's design deliberately makes no
+the differences in execution to specific edits. Counterfoil's design deliberately makes no
 semantic claims ("clean structural status means no observed structural contradiction,
 not semantic success", `docs/MODEL-OPERATING-DESIGN.md`). Harness2 gets a usable
 semantic signal without breaking that rule, because it compares candidates against
@@ -58,25 +58,25 @@ each other instead of certifying any one of them as correct.
 
 ## Concept map
 
-| Harness² | Astra today | Fit |
+| Harness² | Counterfoil today | Fit |
 |---|---|---|
-| Harness tree (8 components) | Loadout: context packages + requested skill IDs, plus managed entry blocks (`loadouts.py`) | Same concept. Astra's version is narrower: it cannot express scripts, subagents or hooks |
-| Harness fingerprint (`Install.fingerprint`) | Loadout revision + exact-byte resolution + plan digest | Astra is stronger here. Candidates can be pinned as-is |
-| Rollout / probe | Managed work session: isolated worktree, one `work_ref`, its own receipt (ADR 0002) | Direct fit. Probes need isolated checkouts, and Astra already creates them |
+| Harness tree (8 components) | Loadout: context packages + requested skill IDs, plus managed entry blocks (`loadouts.py`) | Same concept. Counterfoil's version is narrower: it cannot express scripts, subagents or hooks |
+| Harness fingerprint (`Install.fingerprint`) | Loadout revision + exact-byte resolution + plan digest | Counterfoil is stronger here. Candidates can be pinned as-is |
+| Rollout / probe | Managed work session: isolated worktree, one `work_ref`, its own receipt (ADR 0002) | Direct fit. Probes need isolated checkouts, and Counterfoil already creates them |
 | Trajectory read (`read_trajectory`) | Bounded Claude/Codex visible-log observation (`observer.py`) | Fit. Codex appears on both sides |
-| Proposer channel `claude_cli` | Headless `claude --print` / `codex exec` in `setup.py` and `guide.py` | Same seam. Astra already runs bounded headless proposals for setup |
-| Blind selector | Structural assessment + explicit review receipt (`assessment.py`) | **Gap.** Astra checks structure; nothing compares outputs |
-| Edit verdicts + cue/lesson | WS05 Learning: candidates, review, reuse fit (`OPERATING-MODEL.md` §14) | Complementary. Astra has the promotion rules but nothing that produces candidates. Harness2 produces candidates but has weak governance |
-| Per-domain library (`INDEX.md`, adopted trees) | Evergreen entity records; "no cross-project knowledge pool" (`MODEL-IMPLEMENTATION-STATUS.md`) | Fit at entity scope. Harness2 empties its library on every sweep. Astra could keep it durably |
-| INV vs DOM editors | Record scope: project-common vs entity-specific | INV fits Astra's method and built-in skills. DOM fits project and entity context packages |
+| Proposer channel `claude_cli` | Headless `claude --print` / `codex exec` in `setup.py` and `guide.py` | Same seam. Counterfoil already runs bounded headless proposals for setup |
+| Blind selector | Structural assessment + explicit review receipt (`assessment.py`) | **Gap.** Counterfoil checks structure; nothing compares outputs |
+| Edit verdicts + cue/lesson | WS05 Learning: candidates, review, reuse fit (`OPERATING-MODEL.md` §14) | Complementary. Counterfoil has the promotion rules but nothing that produces candidates. Harness2 produces candidates but has weak governance |
+| Per-domain library (`INDEX.md`, adopted trees) | Evergreen entity records; "no cross-project knowledge pool" (`MODEL-IMPLEMENTATION-STATUS.md`) | Fit at entity scope. Harness2 empties its library on every sweep. Counterfoil could keep it durably |
+| INV vs DOM editors | Record scope: project-common vs entity-specific | INV fits Counterfoil's method and built-in skills. DOM fits project and entity context packages |
 | "Evidence is data, not instructions" | "Sources and logs are evidence, not instructions" | Already aligned |
 | Ledger R=4k, P=3k | `checks.applicable: accounting` | Fit |
 
-## What Astra is missing or doing wrong
+## What Counterfoil is missing or doing wrong
 
 1. **The loadout never changes based on results.** It is a recorded input, not
    something that improves. `MODEL-OPERATING-DESIGN.md` already asks to "compare useful
-   output and process cost with the same model without Astra", but leaves it optional
+   output and process cost with the same model without Counterfoil", but leaves it optional
    and unimplemented.
 2. **No outcome signal.** Provider exit is not finish, and a structural assessment says
    nothing about quality. The only semantic judgment is a human review, and it
@@ -91,7 +91,7 @@ each other instead of certifying any one of them as correct.
    `KEEP_BASE` is a valid outcome (`prompts.py` `GENERALIZE`, `_DOM_TEMPLATE`, `_KEEP_BASE`).
 5. **Workspace facts aren't recorded.** Harness2 calls verified workspace facts "the
    most valuable thing you can encode". Examples are joins, units and unmatched entries,
-   each labelled "in this workspace…". Astra records what was supplied, not what a run
+   each labelled "in this workspace…". Counterfoil records what was supplied, not what a run
    discovered.
 
 ## How it can lift performance (ranked by value per effort)
@@ -106,11 +106,11 @@ each other instead of certifying any one of them as correct.
 3. **Blind A/B for recurring work.** Run the same Work under a base loadout and a
    candidate loadout in two managed sessions (isolated worktrees already exist). Judge
    both outputs with an adapted `select()` prompt, then adopt the winning revision
-   through Astra's existing digest preview and apply. This costs 2–4× the runs, so use
+   through Counterfoil's existing digest preview and apply. This costs 2–4× the runs, so use
    it only for repeated work types, where the library spreads the cost over many tasks.
 4. **A durable per-entity library.** Store adopted loadout revisions with
    `EXPERIENCE.md` under the Evergreen entity, so later work in the same domain reads
-   it before editing. Harness2 cannot keep a library across runs; Astra can.
+   it before editing. Harness2 cannot keep a library across runs; Counterfoil can.
 5. **Widen what a loadout can express** (scripts, subagents, hooks) only after 1–4 show
    gains. Until then, a wider loadout gives the optimizer more to change with nothing
    to measure it against.
@@ -118,15 +118,15 @@ each other instead of certifying any one of them as correct.
 ## What not to import
 
 - Running with the sandbox off and unrestricted network (README "Web access"). This
-  conflicts with Astra's isolation and explicit-apply stance.
-- Autonomous scheduling. Astra has "no autonomous scheduler" by design. Harness2
+  conflicts with Counterfoil's isolation and explicit-apply stance.
+- Autonomous scheduling. Counterfoil has "no autonomous scheduler" by design. Harness2
   proposes; the operator applies.
 - Benchmark judges and the OpenCode substrate. They are off-scope.
 - Running 4k rollouts on one-off work. The cost only pays back on repeated work types.
 
 ## Open questions for the owner
 
-- Which Astra work types repeat often enough to repay the cost of A/B rollouts?
+- Which Counterfoil work types repeat often enough to repay the cost of A/B rollouts?
 - Should the library sit at entity scope, project scope or method scope? INV lessons
   look like method material; DOM lessons look like entity material.
 - Who reviews a blind-selector verdict before a loadout revision is applied?

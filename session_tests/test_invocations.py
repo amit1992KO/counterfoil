@@ -10,7 +10,7 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from astra_session.invocations import (
+from counterfoil_session.invocations import (
     FocusChangeRequest,
     InvocationService,
     InvocationState,
@@ -20,15 +20,15 @@ from astra_session.invocations import (
     RuntimeStoreInvocationLedger,
     TerminalReconciliationOutcome,
 )
-from astra_session.projection import ProjectionBuilder
-from astra_session.runtime_contracts import (
+from counterfoil_session.projection import ProjectionBuilder
+from counterfoil_session.runtime_contracts import (
     InvocationPrincipal,
     ProjectionRequest,
     RecordScope,
     RuntimeAddress,
 )
-from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeStore
+from counterfoil_session.runtime_registry import RuntimeRegistry
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 def _reserve_terminal_process(
@@ -420,7 +420,7 @@ class DurableInvocationTests(unittest.TestCase):
                 input_byte_budget=10_000,
             ),
         )
-        path = self.root / ".astra" / "projections" / f"{invocation_id}.txt"
+        path = self.root / ".counterfoil" / "projections" / f"{invocation_id}.txt"
         reference = ProjectionReference.materialize(built, path)
         return reference, view
 

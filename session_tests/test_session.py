@@ -14,18 +14,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.app import make_server
-from astra_session.cli import terminal_command
-from astra_session.launch import launch, matching_codex_log, provider_command
-from astra_session.project import initialize, project_context
-from astra_session.store import (
+from counterfoil_session.app import make_server
+from counterfoil_session.cli import terminal_command
+from counterfoil_session.launch import launch, matching_codex_log, provider_command
+from counterfoil_session.project import initialize, project_context
+from counterfoil_session.store import (
     DEFAULT_METHOD,
     RevisionConflict,
     Store,
     session_root_generation,
 )
-from astra_session.work_session import WorkSessionIdentity
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.work_session import WorkSessionIdentity
+from counterfoil_session.work_session_store import WorkSessionStore
 
 
 class SessionTests(unittest.TestCase):
@@ -180,34 +180,34 @@ class SessionTests(unittest.TestCase):
             "import os,sys,json\n"
             "from pathlib import Path\n"
             f"Path({str(receipt)!r}).write_text(json.dumps({{'cwd':os.getcwd(),"
-            "'args':sys.argv[1:],'session':os.environ['ASTRA_SESSION_ID'],"
-            "'revision':os.environ['ASTRA_METHOD_REVISION'],"
-            "'launch':os.environ['ASTRA_LAUNCH_ID'],"
-            "'project':os.environ.get('ASTRA_PROJECT_ID'),"
-            "'work':os.environ.get('ASTRA_WORK_REF'),"
+            "'args':sys.argv[1:],'session':os.environ['COUNTERFOIL_SESSION_ID'],"
+            "'revision':os.environ['COUNTERFOIL_METHOD_REVISION'],"
+            "'launch':os.environ['COUNTERFOIL_LAUNCH_ID'],"
+            "'project':os.environ.get('COUNTERFOIL_PROJECT_ID'),"
+            "'work':os.environ.get('COUNTERFOIL_WORK_REF'),"
             "'runtime':{k:os.environ.get(k) for k in "
-            "['ASTRA_REPLICA_ID','ASTRA_RUNTIME_ID','ASTRA_INVOCATION_ID',"
-            "'ASTRA_PROJECTION_PATH','ASTRA_PROJECTION_DIGEST']},"
-            "'inherited':os.environ['ASTRA_TEST_SENTINEL']}))\n"
+            "['COUNTERFOIL_REPLICA_ID','COUNTERFOIL_RUNTIME_ID','COUNTERFOIL_INVOCATION_ID',"
+            "'COUNTERFOIL_PROJECTION_PATH','COUNTERFOIL_PROJECTION_DIGEST']},"
+            "'inherited':os.environ['COUNTERFOIL_TEST_SENTINEL']}))\n"
             "sys.exit(7)\n"
         )
         with (
             patch(
-                "astra_session.launch.provider_command",
+                "counterfoil_session.launch.provider_command",
                 return_value=[sys.executable, str(fixture), "a b", "$(not-shell)"],
             ),
             patch.dict(
                 os.environ,
                 {
-                    "ASTRA_TEST_SENTINEL": "preserved",
-                    "ASTRA_LAUNCH_ID": "parent-launch",
-                    "ASTRA_PROJECT_ID": "parent-project",
-                    "ASTRA_WORK_REF": "file:parent/work.json",
-                    "ASTRA_REPLICA_ID": "parent-replica",
-                    "ASTRA_RUNTIME_ID": "parent-runtime",
-                    "ASTRA_INVOCATION_ID": "parent-invocation",
-                    "ASTRA_PROJECTION_PATH": "/parent/projection.txt",
-                    "ASTRA_PROJECTION_DIGEST": "0" * 64,
+                    "COUNTERFOIL_TEST_SENTINEL": "preserved",
+                    "COUNTERFOIL_LAUNCH_ID": "parent-launch",
+                    "COUNTERFOIL_PROJECT_ID": "parent-project",
+                    "COUNTERFOIL_WORK_REF": "file:parent/work.json",
+                    "COUNTERFOIL_REPLICA_ID": "parent-replica",
+                    "COUNTERFOIL_RUNTIME_ID": "parent-runtime",
+                    "COUNTERFOIL_INVOCATION_ID": "parent-invocation",
+                    "COUNTERFOIL_PROJECTION_PATH": "/parent/projection.txt",
+                    "COUNTERFOIL_PROJECTION_DIGEST": "0" * 64,
                 },
             ),
         ):
@@ -233,7 +233,7 @@ class SessionTests(unittest.TestCase):
             self.sid, 1, dict(DEFAULT_METHOD, WS01="Test revised work contract"), "Test"
         )
         with patch(
-            "astra_session.launch.shutil.which", side_effect=lambda name: f"/bin/{name}"
+            "counterfoil_session.launch.shutil.which", side_effect=lambda name: f"/bin/{name}"
         ):
             for provider in ("claude", "codex"):
                 command = provider_command(
@@ -242,7 +242,7 @@ class SessionTests(unittest.TestCase):
                 text = " ".join(command)
                 self.assertIn("method revision 2", text)
                 self.assertIn("Test revised work contract", text)
-                self.assertIn("Astra attachment unique-marker.", text)
+                self.assertIn("Counterfoil attachment unique-marker.", text)
                 expected = (
                     "--dangerously-skip-permissions"
                     if provider == "claude"
@@ -254,7 +254,9 @@ class SessionTests(unittest.TestCase):
                 provider_command("claude", self.session, "id", ["--resume", "old"])
 
     def test_multiplexer_argv_handles_spaces(self) -> None:
-        with patch("astra_session.cli.shutil.which", side_effect=lambda name: f"/bin/{name}"):
+        with patch(
+            "counterfoil_session.cli.shutil.which", side_effect=lambda name: f"/bin/{name}"
+        ):
             tmux = terminal_command(self.store, self.sid, "tmux")
             cmux = terminal_command(self.store, self.sid, "cmux")
         self.assertEqual(tmux[tmux.index("-c") + 1], str(self.project))
@@ -273,16 +275,18 @@ class SessionTests(unittest.TestCase):
             "type": "response_item",
             "payload": {
                 "role": "user",
-                "content": [{"type": "input_text", "text": "Astra attachment unique."}],
+                "content": [{"type": "input_text", "text": "Counterfoil attachment unique."}],
             },
         }
         path.write_text(json.dumps(meta) + "\n" + json.dumps(prompt) + "\n")
-        with patch("astra_session.launch.Path.home", return_value=home):
+        with patch("counterfoil_session.launch.Path.home", return_value=home):
             self.assertEqual(
-                matching_codex_log(self.project, "Astra attachment unique.", 0), path
+                matching_codex_log(self.project, "Counterfoil attachment unique.", 0), path
             )
             self.assertIsNone(matching_codex_log(self.project, "different", 0))
-            self.assertIsNone(matching_codex_log(self.root, "Astra attachment unique.", 0))
+            self.assertIsNone(
+                matching_codex_log(self.root, "Counterfoil attachment unique.", 0)
+            )
 
 
 class APITests(unittest.TestCase):
@@ -306,7 +310,7 @@ class APITests(unittest.TestCase):
         headers: dict | None = None,
         auth: bool = True,
     ) -> tuple[int, dict]:
-        fields = {"X-Astra-Token": self.server.astra_token} if auth else {}
+        fields = {"X-Counterfoil-Token": self.server.counterfoil_token} if auth else {}
         if payload is not None:
             fields["Content-Type"] = "application/json"
         fields.update(headers or {})

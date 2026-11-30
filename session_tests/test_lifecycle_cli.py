@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.project import (
+from counterfoil_session.cli import main
+from counterfoil_session.project import (
     RUNTIME_MIGRATION_PENDING,
     SETUP_PENDING,
     UPGRADE_PENDING,
@@ -23,12 +23,12 @@ from astra_session.project import (
     project_context,
     revise_method,
 )
-from astra_session.store import Store
+from counterfoil_session.store import Store
 
 
 def refusal_object(kind: str) -> dict[str, str]:
     """The JSON error object a --json entry prints for a Session binding refusal."""
-    return {"schema": "astra-cli-error-v1", "error": kind}
+    return {"schema": "counterfoil-cli-error-v1", "error": kind}
 
 
 class LifecycleCliTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class LifecycleCliTests(unittest.TestCase):
         store = Store(self.state)
         bound = store.create(self.project, "Elsewhere", project_bound=True)
 
-        with patch.dict("os.environ", {"ASTRA_SESSION_ID": bound["id"]}):
+        with patch.dict("os.environ", {"COUNTERFOIL_SESSION_ID": bound["id"]}):
             code, output, errors = self.invoke("open", str(self.project), "--no-shell")
 
         self.assertEqual(code, 0, errors)
@@ -80,13 +80,13 @@ class LifecycleCliTests(unittest.TestCase):
         store = Store(self.state)
         foreign = store.project_session(other)
 
-        with patch.dict("os.environ", {"ASTRA_SESSION_ID": foreign["id"]}):
+        with patch.dict("os.environ", {"COUNTERFOIL_SESSION_ID": foreign["id"]}):
             code, output, errors = self.invoke("open", str(self.project), "--no-shell")
 
         self.assertEqual(code, 1)
         self.assertEqual(output, "")
         self.assertIn("Session belongs to a different project", errors)
-        self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID", errors)
         self.assertEqual([entry["id"] for entry in store.sessions()], [foreign["id"]])
 
     def test_open_without_a_purpose_reuses_the_standing_session(self) -> None:
@@ -111,7 +111,7 @@ class LifecycleCliTests(unittest.TestCase):
 
         created = []
         for environment in (foreign["id"], elsewhere["id"], "no-such-session"):
-            with patch.dict("os.environ", {"ASTRA_SESSION_ID": environment}):
+            with patch.dict("os.environ", {"COUNTERFOIL_SESSION_ID": environment}):
                 code, output, errors = self.invoke(
                     "open", str(self.project), "--purpose", "Release", "--no-shell"
                 )
@@ -132,7 +132,7 @@ class LifecycleCliTests(unittest.TestCase):
         store = Store(self.state)
         existing = store.project_session(self.project)
 
-        with patch.dict("os.environ", {"ASTRA_SESSION_ID": existing["id"]}):
+        with patch.dict("os.environ", {"COUNTERFOIL_SESSION_ID": existing["id"]}):
             code, output, errors = self.invoke(
                 "open",
                 str(self.project),
@@ -156,7 +156,7 @@ class LifecycleCliTests(unittest.TestCase):
         foreign = store.project_session(other)
 
         for environment in (standing["id"], foreign["id"], "no-such-session"):
-            with patch.dict("os.environ", {"ASTRA_SESSION_ID": environment}):
+            with patch.dict("os.environ", {"COUNTERFOIL_SESSION_ID": environment}):
                 code, output, errors = self.invoke("new", str(self.project))
             self.assertEqual(code, 0, errors)
             created = json.loads(output)
@@ -202,17 +202,17 @@ class LifecycleCliTests(unittest.TestCase):
         mismatched = store.create(other, project_bound=True)
         budget = ("context", str(self.project), "--budget", "--json")
 
-        with patch.dict(os.environ, {"ASTRA_SESSION_ID": matching["id"]}):
+        with patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": matching["id"]}):
             code, output, errors = self.invoke(*budget)
         self.assertEqual(code, 0, errors)
         self.assertEqual(json.loads(output)["session"]["id"], matching["id"])
 
-        with patch.dict(os.environ, {"ASTRA_SESSION_ID": mismatched["id"]}):
+        with patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": mismatched["id"]}):
             code, output, errors = self.invoke(*budget)
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(output), refusal_object("foreign-project"))
         self.assertIn("Session belongs to a different project", errors)
-        self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID", errors)
 
     def test_session_start_cli_prints_retry_key_and_requires_exact_apply_digest(self) -> None:
         project = self.root / "managed"
@@ -230,13 +230,13 @@ class LifecycleCliTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
         )
         initialize(project, owners=owners)
-        manifest_path = project / ".astra/project.json"
+        manifest_path = project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["work_session"] = {
             "integration_ref": "refs/heads/main",
@@ -306,7 +306,7 @@ class LifecycleCliTests(unittest.TestCase):
         created = json.loads(output)
         destination = home / "Projects" / "first-project"
         self.assertEqual(created["project"], str(destination))
-        self.assertTrue((destination / ".astra/project.json").is_file())
+        self.assertTrue((destination / ".counterfoil/project.json").is_file())
         self.assertEqual(
             created["manifest"]["project_id"], initialize(destination)["project_id"]
         )
@@ -334,7 +334,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("already exists", errors)
         self.assertEqual(marker.read_text(), "preserve")
-        self.assertFalse((target / ".astra").exists())
+        self.assertFalse((target / ".counterfoil").exists())
 
     def test_bootstrap_refuses_a_target_swapped_to_a_symlink_after_creation(self) -> None:
         parent = self.root / "parent"
@@ -360,7 +360,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_concurrent_bootstrap_has_one_winner_and_preserves_one_adoption(self) -> None:
-        from astra_session.lifecycle import bootstrap_project
+        from counterfoil_session.lifecycle import bootstrap_project
 
         parent = self.root / "parent"
         parent.mkdir()
@@ -386,11 +386,11 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("already exists", str(errors[0]))
         target = parent / "shared"
-        self.assertTrue((target / ".astra/project.json").is_file())
+        self.assertTrue((target / ".counterfoil/project.json").is_file())
         self.assertEqual(results[0]["project"], str(target))
 
     def test_bootstrap_refuses_a_target_replaced_before_initialization(self) -> None:
-        import astra_session.lifecycle as lifecycle
+        import counterfoil_session.lifecycle as lifecycle
 
         parent = self.root / "parent"
         parent.mkdir()
@@ -422,7 +422,7 @@ class LifecycleCliTests(unittest.TestCase):
         local_context.write_text("Use the dated conversion report as the baseline.\n")
         local_owners = configured / "owners.json"
         local_owners.write_text(
-            json.dumps({"schema": "astra-owners-v1", "context": ["decision.md"]})
+            json.dumps({"schema": "counterfoil-owners-v1", "context": ["decision.md"]})
         )
         manifest = initialize(configured, owners=local_owners)
 
@@ -465,8 +465,8 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(
             by_path.get(str(self.project / "CLAUDE.md"), {}).get("availability"), "unavailable"
         )
-        self.assertIn(str(self.project / ".astra/project.json"), by_path)
-        self.assertIn(str(self.project / ".astra/METHOD.md"), by_path)
+        self.assertIn(str(self.project / ".counterfoil/project.json"), by_path)
+        self.assertIn(str(self.project / ".counterfoil/METHOD.md"), by_path)
 
     def test_context_inventory_pins_sizes_and_transport_without_additive_claims(self) -> None:
         code, output, errors = self.invoke("context", str(self.project), "--json")
@@ -488,10 +488,10 @@ class LifecycleCliTests(unittest.TestCase):
             by_path[str(self.project / "AGENTS.md")]["transport"], "provider-discovery"
         )
         self.assertEqual(
-            by_path[str(self.project / ".astra/project.json")]["transport"], "represented"
+            by_path[str(self.project / ".counterfoil/project.json")]["transport"], "represented"
         )
         self.assertEqual(
-            by_path[str(self.project / ".astra/METHOD.md")]["transport"], "embedded"
+            by_path[str(self.project / ".counterfoil/METHOD.md")]["transport"], "embedded"
         )
 
     def test_declared_root_card_has_embedded_and_provider_discovery_rows(self) -> None:
@@ -499,7 +499,9 @@ class LifecycleCliTests(unittest.TestCase):
         configured.mkdir()
         (configured / "AGENTS.md").write_text("# Existing root card\n")
         owners = self.root / "root-card-owners.json"
-        owners.write_text(json.dumps({"schema": "astra-owners-v1", "context": ["AGENTS.md"]}))
+        owners.write_text(
+            json.dumps({"schema": "counterfoil-owners-v1", "context": ["AGENTS.md"]})
+        )
         initialize(configured, owners=owners)
         session = Store(self.state).create(configured, project_bound=True)
 
@@ -561,7 +563,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(report["session"]["id"], matching["id"])
         self.assertEqual(report["prompt"]["allocation_status"], "within-estimate")
         self.assertNotIn("model_window", report)
-        from astra_session.launch import prompt_for
+        from counterfoil_session.launch import prompt_for
 
         preflight_marker = "00000000-0000-0000-0000-000000000000"
         session = store.for_launch(matching["id"])
@@ -574,10 +576,10 @@ class LifecycleCliTests(unittest.TestCase):
         )
 
     def test_context_inventory_refuses_method_update_between_metadata_and_sources(self) -> None:
-        import astra_session.lifecycle as lifecycle
+        import counterfoil_session.lifecycle as lifecycle
 
         before = project_context(self.project)
-        method_path = self.project / ".astra/method.json"
+        method_path = self.project / ".counterfoil/method.json"
         before_bytes = method_path.read_bytes()
         updated = False
 
@@ -611,7 +613,7 @@ class LifecycleCliTests(unittest.TestCase):
         )
 
     def test_context_source_refuses_a_symlink_without_hashing_its_target(self) -> None:
-        from astra_session.lifecycle import _source
+        from counterfoil_session.lifecycle import _source
 
         target = self.root / "target.md"
         target.write_text("target bytes must not become inventory evidence\n")
@@ -627,7 +629,7 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertTrue(source["declared_context"])
 
     def test_context_source_refuses_a_descriptor_changed_during_read(self) -> None:
-        import astra_session.lifecycle as lifecycle
+        import counterfoil_session.lifecycle as lifecycle
 
         source_path = self.root / "source.md"
         source_path.write_text("original evidence\n")
@@ -667,7 +669,9 @@ class LifecycleCliTests(unittest.TestCase):
     ) -> None:
         fixed = type("FixedUuid", (), {"hex": "a" * 32})()
         replacement = type("ReplacementUuid", (), {"hex": "b" * 32})()
-        with patch("astra_session.store.uuid.uuid4", side_effect=[fixed, fixed, replacement]):
+        with patch(
+            "counterfoil_session.store.uuid.uuid4", side_effect=[fixed, fixed, replacement]
+        ):
             existing = Store(self.state).create(self.project, "first")
             path = Store(self.state).directory(existing["id"]) / "session.json"
             before = path.read_bytes()

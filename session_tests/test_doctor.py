@@ -1,4 +1,4 @@
-"""astra doctor checks: each row, the no-write guarantee, the plan digest and output."""
+"""counterfoil doctor checks: each row, the no-write guarantee, the plan digest and output."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import __version__, doctor
-from astra_session.builtin_skill import BuiltinSkill
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.doctor import (
+from counterfoil_session import __version__, doctor
+from counterfoil_session.builtin_skill import BuiltinSkill
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.doctor import (
     ACCESS_NOTE,
     INSTALL_FIX,
     RUNNING_FROM_SOURCE,
@@ -36,13 +36,19 @@ from astra_session.doctor import (
     to_json,
     user_state_path,
 )
-from astra_session.install import MARKER
-from astra_session.project import MANIFEST, METHOD_VERSION, PENDING, SETUP_PENDING, initialize
-from astra_session.repo_fingerprint import KEY_NAME, fingerprint_key, user_state_dir
-from astra_session.skill_install import SkillTarget, install_skill
-from astra_session.store import state_root
+from counterfoil_session.install import MARKER
+from counterfoil_session.project import (
+    MANIFEST,
+    METHOD_VERSION,
+    PENDING,
+    SETUP_PENDING,
+    initialize,
+)
+from counterfoil_session.repo_fingerprint import KEY_NAME, fingerprint_key, user_state_dir
+from counterfoil_session.skill_install import SkillTarget, install_skill
+from counterfoil_session.store import state_root
 
-SKILL = "astra-work-session"
+SKILL = "counterfoil-work-session"
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
@@ -98,18 +104,18 @@ class DoctorCase(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.executable("git")
-        self.user_state = self.root / "xdg" / "astra"
-        self.project_state = self.root / "astra-state"
+        self.user_state = self.root / "xdg" / "counterfoil"
+        self.project_state = self.root / "counterfoil-state"
         self.environ = {
             "PATH": str(self.bin),
             "XDG_STATE_HOME": str(self.root / "xdg"),
-            "ASTRA_STATE_DIR": str(self.project_state),
+            "COUNTERFOIL_STATE_DIR": str(self.project_state),
         }
         self.cwd = self.root / "work"
         self.cwd.mkdir()
         self.prefix = self.root / "prefix"
         self.package_root = self.root / "checkout"  # a source checkout: no receipt
-        (self.package_root / "astra_session").mkdir(parents=True)
+        (self.package_root / "counterfoil_session").mkdir(parents=True)
 
     def executable(self, name: str, directory: Path | None = None) -> Path:
         path = (directory or self.bin) / name
@@ -143,8 +149,8 @@ class DoctorCase(unittest.TestCase):
 
     def install_layout(self, **receipt: object) -> Path:
         prefix = self.prefix
-        app = prefix / "share" / "astra" / "app"
-        (app / "astra_session").mkdir(parents=True)
+        app = prefix / "share" / "counterfoil" / "app"
+        (app / "counterfoil_session").mkdir(parents=True)
         value: dict[str, object] = {
             "version": __version__,
             "format": 2,
@@ -155,9 +161,9 @@ class DoctorCase(unittest.TestCase):
         }
         value.update(receipt)
         (app / "install-receipt.json").write_text(json.dumps(value))
-        shim = prefix / "bin" / "astra"
+        shim = prefix / "bin" / "counterfoil"
         shim.parent.mkdir(parents=True)
-        run_py = shlex.quote(str(app / "astra_session" / "run.py"))
+        run_py = shlex.quote(str(app / "counterfoil_session" / "run.py"))
         shim.write_text(
             f'#!/bin/sh\n{MARKER}\nexec {shlex.quote(sys.executable)} {run_py} "$@"\n'
         )
@@ -175,14 +181,14 @@ class StatePathTests(DoctorCase):
     def test_paths_match_store_and_fingerprint_resolution(self) -> None:
         values = {
             "XDG_STATE_HOME": str(self.root / "x"),
-            "ASTRA_STATE_DIR": str(self.root / "s"),
+            "COUNTERFOIL_STATE_DIR": str(self.root / "s"),
         }
         with patch.dict(os.environ, values):
             self.assertEqual(user_state_path(os.environ), user_state_dir())
             self.assertEqual(project_state_path(os.environ).resolve(), state_root())
 
     def test_defaults_follow_the_home_directory_and_the_override_wins(self) -> None:
-        default = self.home / ".local" / "state" / "astra"
+        default = self.home / ".local" / "state" / "counterfoil"
         self.assertEqual(user_state_path({}), default)
         self.assertEqual(project_state_path({}), default)
         self.assertEqual(project_state_path({}, self.root / "other"), self.root / "other")
@@ -290,18 +296,18 @@ class InstallTests(DoctorCase):
 
     def test_shim_without_the_marker_fails(self) -> None:
         self.install_layout()
-        (self.root / "prefix" / "bin" / "astra").write_text("#!/bin/sh\nexec other\n")
+        (self.root / "prefix" / "bin" / "counterfoil").write_text("#!/bin/sh\nexec other\n")
         check = self.check(self.report(), "install")
         self.assertEqual(check.status, "fail")
         self.assertIn("marker", check.summary)
 
-    def test_astra_on_path_elsewhere_fails(self) -> None:
+    def test_counterfoil_on_path_elsewhere_fails(self) -> None:
         self.install_layout()
-        self.executable("astra")
+        self.executable("counterfoil")
         self.environ["PATH"] = f"{self.bin}{os.pathsep}{self.root / 'prefix' / 'bin'}"
         check = self.check(self.report(), "install")
         self.assertEqual(check.status, "fail")
-        self.assertIn("astra on PATH", check.summary)
+        self.assertIn("counterfoil on PATH", check.summary)
 
 
 class WrapperTests(DoctorCase):
@@ -309,13 +315,13 @@ class WrapperTests(DoctorCase):
         super().setUp()
         self.prefix = self.home / ".local"
         self.install_layout()
-        self.shim = self.prefix / "bin" / "astra"
+        self.shim = self.prefix / "bin" / "counterfoil"
         self.wrapper_dir = self.root / "launcher"
         self.wrapper_dir.mkdir()
         self.environ["PATH"] = f"{self.wrapper_dir}{os.pathsep}{self.bin}"
 
     def wrapper(self, text: str) -> Path:
-        path = self.wrapper_dir / "astra"
+        path = self.wrapper_dir / "counterfoil"
         path.write_text(text)
         path.chmod(0o755)
         return path
@@ -324,11 +330,13 @@ class WrapperTests(DoctorCase):
         return self.check(self.report(), "install")
 
     def test_wrapper_using_home_variable_is_ok(self) -> None:
-        wrapper = self.wrapper('#!/bin/sh\nREAL="$HOME/.local/bin/astra"\nexec "$REAL" "$@"\n')
+        wrapper = self.wrapper(
+            '#!/bin/sh\nREAL="$HOME/.local/bin/counterfoil"\nexec "$REAL" "$@"\n'
+        )
         report = self.report()
         install = self.check(report, "install")
         self.assertEqual(install.status, "ok")
-        expected = f"astra on PATH is a wrapper that references the shim: {wrapper}"
+        expected = f"counterfoil on PATH is a wrapper that references the shim: {wrapper}"
         self.assertIn(expected, install.detail)
         self.assertNotEqual(self.check(report, "skills").status, "skip")
 
@@ -339,7 +347,7 @@ class WrapperTests(DoctorCase):
     def test_wrapper_home_spellings_are_ok(self) -> None:
         for spelling in ("${HOME}", "~", "$HOME"):
             with self.subTest(spelling=spelling):
-                self.wrapper(f'#!/bin/sh\nexec {spelling}/.local/bin/astra "$@"\n')
+                self.wrapper(f'#!/bin/sh\nexec {spelling}/.local/bin/counterfoil "$@"\n')
                 self.assertEqual(self.install_check().status, "ok")
 
     def test_script_that_does_not_reference_the_shim_fails(self) -> None:
@@ -347,11 +355,12 @@ class WrapperTests(DoctorCase):
         check = self.install_check()
         self.assertEqual((check.status, check.fix), ("fail", INSTALL_FIX))
         self.assertEqual(
-            check.summary, f"astra on PATH is {self.wrapper_dir / 'astra'}, not {self.shim}"
+            check.summary,
+            f"counterfoil on PATH is {self.wrapper_dir / 'counterfoil'}, not {self.shim}",
         )
 
     def test_symlink_to_the_shim_is_ok(self) -> None:
-        (self.wrapper_dir / "astra").symlink_to(self.shim)
+        (self.wrapper_dir / "counterfoil").symlink_to(self.shim)
         check = self.install_check()
         self.assertEqual(check.status, "ok")
         self.assertFalse(any("wrapper" in line for line in check.detail))
@@ -361,13 +370,13 @@ class WrapperTests(DoctorCase):
         self.assertEqual(self.install_check().status, "fail")
 
     def test_binary_wrapper_fails(self) -> None:
-        path = self.wrapper_dir / "astra"
+        path = self.wrapper_dir / "counterfoil"
         path.write_bytes(b"\xff\xfe\x00\x80" + str(self.shim).encode())
         path.chmod(0o755)
         self.assertEqual(self.install_check().status, "fail")
 
-    def test_fifo_named_astra_fails_without_hanging(self) -> None:
-        fifo = self.wrapper_dir / "astra"
+    def test_fifo_named_counterfoil_fails_without_hanging(self) -> None:
+        fifo = self.wrapper_dir / "counterfoil"
         os.mkfifo(fifo)
         fifo.chmod(0o755)
         result: list[CheckResult] = []
@@ -383,7 +392,7 @@ class WrapperTests(DoctorCase):
 class SourceDriftTests(DoctorCase):
     def repository(self) -> tuple[Path, str]:
         repo = self.root / "src"
-        (repo / "astra_session").mkdir(parents=True)
+        (repo / "counterfoil_session").mkdir(parents=True)
         git("init", "-q", cwd=repo)
         return repo, commit(repo, "one")
 
@@ -401,14 +410,18 @@ class SourceDriftTests(DoctorCase):
     def test_matching_head_is_ok(self) -> None:
         repo, head = self.repository()
         self.install_layout(
-            source=str(repo / "astra_session"), source_revision=head, source_status="clean"
+            source=str(repo / "counterfoil_session"),
+            source_revision=head,
+            source_status="clean",
         )
         self.assertEqual(self.check(self.report(), "source-drift").status, "ok")
 
     def test_moved_head_warns_with_the_installer(self) -> None:
         repo, head = self.repository()
         self.install_layout(
-            source=str(repo / "astra_session"), source_revision=head, source_status="clean"
+            source=str(repo / "counterfoil_session"),
+            source_revision=head,
+            source_status="clean",
         )
         commit(repo, "two")
         drift = self.check(self.report(), "source-drift")
@@ -417,7 +430,7 @@ class SourceDriftTests(DoctorCase):
     def test_dirty_install_warns(self) -> None:
         repo, head = self.repository()
         self.install_layout(
-            source=str(repo / "astra_session"),
+            source=str(repo / "counterfoil_session"),
             source_revision=head,
             source_status="dirty",
             installed_from_dirty_tree=True,
@@ -461,7 +474,7 @@ class SkillTests(DoctorCase):
 
     def test_older_copy_fails_with_an_update_step(self) -> None:
         skills = self.claude_skills()
-        data = b"---\nname: astra-work-session\n---\nOlder.\n"
+        data = b"---\nname: counterfoil-work-session\n---\nOlder.\n"
         older = BuiltinSkill(SKILL, "0", data, hashlib.sha256(data).hexdigest())
         install_skill(older, [SkillTarget("claude", skills)])
         (step,) = self.check(self.report(), "skills").repairs
@@ -524,7 +537,7 @@ class StateDirTests(DoctorCase):
         self.assertIn("symlink", check.summary)
 
     def test_one_path_for_both_roots_is_checked_once(self) -> None:
-        self.environ["ASTRA_STATE_DIR"] = str(self.user_state)
+        self.environ["COUNTERFOIL_STATE_DIR"] = str(self.user_state)
         self.private_dir(self.user_state, 0o755)
         check = self.check(self.report(), "state-dirs")
         self.assertEqual([step.id for step in check.repairs], ["chmod-dir:user-state"])
@@ -565,7 +578,7 @@ class StateDirTests(DoctorCase):
     def test_an_uninspectable_state_dir_is_unsafe_not_an_exception(self) -> None:
         blocker = self.root / "blocker"
         blocker.write_text("x")
-        state = doctor.dir_state(blocker / "astra")
+        state = doctor.dir_state(blocker / "counterfoil")
         self.assertEqual(state.kind, "unsafe")
         self.assertIn("NotADirectoryError", state.reason)
 
@@ -664,7 +677,7 @@ class ProjectTests(DoctorCase):
         project = self.adopt()
         (project / "AGENTS.md").write_text("edited\n")
         check = self.check(self.report(), "project")
-        self.assertEqual((check.status, check.fix), ("fail", "astra init ."))
+        self.assertEqual((check.status, check.fix), ("fail", "counterfoil init ."))
 
     def test_old_method_fails_with_method_upgrade(self) -> None:
         project = self.adopt()
@@ -672,7 +685,7 @@ class ProjectTests(DoctorCase):
         manifest["method_version"] = "2.0.0"
         (project / MANIFEST).write_text(json.dumps(manifest, indent=2))
         check = self.check(self.report(), "project")
-        self.assertEqual((check.status, check.fix), ("fail", "astra method upgrade"))
+        self.assertEqual((check.status, check.fix), ("fail", "counterfoil method upgrade"))
 
     def test_setup_journal_skips_project_and_warns_with_its_owner(self) -> None:
         project = self.adopt()
@@ -682,14 +695,14 @@ class ProjectTests(DoctorCase):
         self.assertEqual(self.check(report, "project").status, "skip")
         interrupted = self.check(report, "interrupted")
         self.assertEqual(interrupted.status, "warn")
-        self.assertIn("astra setup apply", str(interrupted.fix))
+        self.assertIn("counterfoil setup apply", str(interrupted.fix))
 
     def test_adoption_journal_warns_with_init_and_is_never_replayed(self) -> None:
         project = self.adopt()
         (project / PENDING).write_text("{}")
         before = (project / PENDING).read_bytes()
         check = self.check(self.report(), "interrupted")
-        self.assertEqual((check.status, check.fix), ("warn", "astra init ."))
+        self.assertEqual((check.status, check.fix), ("warn", "counterfoil init ."))
         self.assertTrue(any("never replays" in line for line in check.detail))
         self.assertEqual((project / PENDING).read_bytes(), before)
 
@@ -747,14 +760,16 @@ class RenderTests(DoctorCase):
             self.assertIn(check_id, text)
         self.assertIn(ACCESS_NOTE, text)
         self.assertIn(f"plan_digest: {report.plan_digest}", text)
-        self.assertIn(f"astra doctor --repair --expected-digest {report.plan_digest}", text)
+        self.assertIn(
+            f"counterfoil doctor --repair --expected-digest {report.plan_digest}", text
+        )
         self.assertLess(text.index("interrupted"), text.index("plan_digest"))
 
     def test_json_is_one_versioned_object_without_the_environment(self) -> None:
         self.private_dir(self.user_state, 0o755)
         report = self.report()
         value = to_json(report)
-        self.assertEqual(value["schema"], "astra-doctor-v1")
+        self.assertEqual(value["schema"], "counterfoil-doctor-v1")
         self.assertEqual([check["id"] for check in value["checks"]], list(doctor.CHECK_IDS))
         self.assertEqual((value["plan_digest"], value["exit_code"]), (report.plan_digest, 1))
         self.assertNotIn("inputs", value)
@@ -788,8 +803,8 @@ class RenderTests(DoctorCase):
         self.assertIn("place-skill:claude", text)
         self.assertIn("remaining: create-key", text)
         value = repair_to_json(result)
-        self.assertEqual(value["schema"], "astra-doctor-repair-result-v1")
-        self.assertEqual(value["report"]["schema"], "astra-doctor-v1")
+        self.assertEqual(value["schema"], "counterfoil-doctor-repair-result-v1")
+        self.assertEqual(value["report"]["schema"], "counterfoil-doctor-v1")
         refused = RepairResult(report=report, refused="digest mismatch")
         self.assertEqual(refused.exit_code, 2)
         self.assertIn("Repair refused: digest mismatch", render_repair_text(refused))

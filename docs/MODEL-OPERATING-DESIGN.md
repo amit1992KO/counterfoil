@@ -1,8 +1,8 @@
 # Model operation in the portable application
 
-Astra 0.3.1 gives a model current project instructions and a persistent place for work.
+Counterfoil 0.3.1 gives a model current project instructions and a persistent place for work.
 The project declares its owners, relevant evidence standards and available capabilities.
-Astra records supplied launch context, observes supported visible evidence and checks
+Counterfoil records supplied launch context, observes supported visible evidence and checks
 selected work on request. The native host owns tools, credentials and authority.
 
 WS00–WS05 are concurrent responsibilities over one body of work. A single session can
@@ -59,7 +59,7 @@ Evaluate whether a model recognizes conflicting sources, makes an informative co
 keeps an inconclusive result bounded, and preserves unaffected work after a source change.
 For continuity, give a fresh session the exact handoff and test what it can recover. For
 learning, test a fitting case and a superficially similar counterexample, recording the
-reuse outcome. Compare useful output and process cost with the same model without Astra.
+reuse outcome. Compare useful output and process cost with the same model without Counterfoil.
 
 These evaluations are optional task-specific acceptance work, not claims established by
 schema tests or prerequisites for starting the CLI. See [conformance](CONFORMANCE.md) for

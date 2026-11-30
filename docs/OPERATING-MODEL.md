@@ -4,7 +4,7 @@
 > portable model describes legacy v1 capsule behavior. The current runtime-v2 contract uses
 > classified primitives and has no generic promotion lifecycle.
 
-This general contract accompanies Astra 0.3.1 and its separate reference kernel.
+This general contract accompanies Counterfoil 0.3.1 and its separate reference kernel.
 Proposed scheduling, tool mediation and external execution capabilities below are not
 installed application features. “Must” describes a host contract, not instructions activated
 by reading this document. See [current status](MODEL-IMPLEMENTATION-STATUS.md).

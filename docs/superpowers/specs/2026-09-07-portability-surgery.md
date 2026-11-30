@@ -1,7 +1,7 @@
-# Astra 0.3.1 portability surgery
+# Counterfoil 0.3.1 portability surgery
 
 The portable application must not treat a pilot project's organization, filenames,
-record schema, company vocabulary, or judgments as universal Astra policy. Learning
+record schema, company vocabulary, or judgments as universal Counterfoil policy. Learning
 means retaining a reusable mechanism with declared inputs and limits. A renamed
 client preset is not a portable mechanism.
 

@@ -13,10 +13,10 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-import astra_session.replica as replica_module
-from astra_session.project import initialize
-from astra_session.replica import load_or_create_replica, rebind_replica
-from astra_session.runtime_store import RuntimeStore
+import counterfoil_session.replica as replica_module
+from counterfoil_session.project import initialize
+from counterfoil_session.replica import load_or_create_replica, rebind_replica
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 class ReplicaIdentityTests(unittest.TestCase):
@@ -30,12 +30,12 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_create_reload_and_directory_rename_retain_identity(self) -> None:
         created = load_or_create_replica(self.project)
-        identity_path = self.project / ".astra/state/replica.json"
+        identity_path = self.project / ".counterfoil/state/replica.json"
         payload = json.loads(identity_path.read_text())
         self.assertEqual(
             payload,
             {
-                "schema": "astra-replica-v1",
+                "schema": "counterfoil-replica-v1",
                 "project_id": self.manifest["project_id"],
                 "replica_id": created.replica_id,
                 "directory": {"device": created.device, "inode": created.inode},
@@ -71,9 +71,9 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_rebind_refuses_while_runtime_v2_database_exists(self) -> None:
         original = load_or_create_replica(self.project)
-        identity_path = self.project / ".astra/state/replica.json"
+        identity_path = self.project / ".counterfoil/state/replica.json"
         before = identity_path.read_bytes()
-        (self.project / ".astra/state/runtime-v2.db").write_bytes(b"owned by migration")
+        (self.project / ".counterfoil/state/runtime-v2.db").write_bytes(b"owned by migration")
 
         with self.assertRaisesRegex(ValueError, "runtime-v2.db|migration"):
             rebind_replica(self.project, expected_replica_id=original.replica_id)
@@ -83,7 +83,7 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_concurrent_rebind_and_initialization_cannot_diverge_identity(self) -> None:
         original = load_or_create_replica(self.project)
-        database_path = self.project / ".astra/state/runtime-v2.db"
+        database_path = self.project / ".counterfoil/state/runtime-v2.db"
         store = RuntimeStore(
             database_path,
             self.manifest["project_id"],
@@ -108,8 +108,8 @@ class ReplicaIdentityTests(unittest.TestCase):
             return real_write_identity(path, project_id, identity)
 
         with (
-            patch("astra_session.runtime_store.os.link", paused_link),
-            patch("astra_session.replica._write_identity", observed_identity_write),
+            patch("counterfoil_session.runtime_store.os.link", paused_link),
+            patch("counterfoil_session.replica._write_identity", observed_identity_write),
             concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool,
         ):
             initialize_future = pool.submit(store.initialize_empty_for_migration)
@@ -134,7 +134,7 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_stale_initializer_after_rebind_cannot_publish_old_identity(self) -> None:
         original = load_or_create_replica(self.project)
-        database_path = self.project / ".astra/state/runtime-v2.db"
+        database_path = self.project / ".counterfoil/state/runtime-v2.db"
         stale_store = RuntimeStore(
             database_path,
             self.manifest["project_id"],
@@ -153,7 +153,7 @@ class ReplicaIdentityTests(unittest.TestCase):
         replacement = self.root / "replacement"
         displaced = self.root / "displaced"
         shutil.copytree(self.project, replacement)
-        original_bytes = (self.project / ".astra/state/replica.json").read_bytes()
+        original_bytes = (self.project / ".counterfoil/state/replica.json").read_bytes()
 
         @contextmanager
         def replacing_lock(project: Path):
@@ -161,13 +161,15 @@ class ReplicaIdentityTests(unittest.TestCase):
             replacement.rename(project)
             yield
 
-        with patch("astra_session.replica.project_lock", replacing_lock):
+        with patch("counterfoil_session.replica.project_lock", replacing_lock):
             with self.assertRaisesRegex(ValueError, "directory identity changed"):
                 rebind_replica(self.project, expected_replica_id=original.replica_id)
 
-        self.assertEqual((displaced / ".astra/state/replica.json").read_bytes(), original_bytes)
         self.assertEqual(
-            (self.project / ".astra/state/replica.json").read_bytes(), original_bytes
+            (displaced / ".counterfoil/state/replica.json").read_bytes(), original_bytes
+        )
+        self.assertEqual(
+            (self.project / ".counterfoil/state/replica.json").read_bytes(), original_bytes
         )
 
     def test_symlink_project_and_replica_file_are_refused(self) -> None:
@@ -178,7 +180,7 @@ class ReplicaIdentityTests(unittest.TestCase):
 
         outside = self.root / "outside.json"
         outside.write_text("preserve")
-        replica_path = self.project / ".astra/state/replica.json"
+        replica_path = self.project / ".counterfoil/state/replica.json"
         replica_path.symlink_to(outside)
         with self.assertRaisesRegex(ValueError, "Symlink"):
             load_or_create_replica(self.project)
@@ -192,7 +194,7 @@ class ReplicaIdentityTests(unittest.TestCase):
             other,
             ignore=shutil.ignore_patterns("state"),
         )
-        (other / ".astra/state").mkdir(mode=0o700)
+        (other / ".counterfoil/state").mkdir(mode=0o700)
         second = load_or_create_replica(other)
         self.assertNotEqual(second.replica_id, first.replica_id)
         self.assertEqual(second.device, other.stat().st_dev)

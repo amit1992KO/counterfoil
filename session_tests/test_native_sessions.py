@@ -12,14 +12,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import native_sessions
-from astra_session.native_sessions import (
+from counterfoil_session import native_sessions
+from counterfoil_session.native_sessions import (
     AmbiguousIdentity,
     find_sessions,
     parse_since,
     resolve_self_identity,
 )
-from astra_session.observer import _encoded
+from counterfoil_session.observer import _encoded
 
 SENTINEL = "BODY_SENTINEL_NEVER_EMITTED"
 REMOTE = "https://github.com/example-org/example-repo.git"
@@ -292,7 +292,7 @@ class BoundaryTests(FinderCase):
         repo = repository(self.root / "repo")
         git("worktree", "add", "-q", str(self.root / "wt"), "-b", "wt", cwd=repo)
         self.claude_log("s-wt", self.root / "wt", folder=self.root / "wt")
-        from astra_session.repo_fingerprint import KEY_NAME, fingerprint_key
+        from counterfoil_session.repo_fingerprint import KEY_NAME, fingerprint_key
 
         fingerprint_key(self.state)
         (self.state / KEY_NAME).chmod(0o644)

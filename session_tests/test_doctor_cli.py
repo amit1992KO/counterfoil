@@ -1,4 +1,4 @@
-"""astra doctor CLI: flags, output and exit codes 0, 1 and 2."""
+"""counterfoil doctor CLI: flags, output and exit codes 0, 1 and 2."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import doctor
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.cli import main
-from astra_session.doctor import RepairResult, StepOutcome
-from astra_session.repo_fingerprint import KEY_NAME, fingerprint_key
-from astra_session.skill_install import SkillTarget, install_skill
+from counterfoil_session import doctor
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.cli import main
+from counterfoil_session.doctor import RepairResult, StepOutcome
+from counterfoil_session.repo_fingerprint import KEY_NAME, fingerprint_key
+from counterfoil_session.skill_install import SkillTarget, install_skill
 
-SKILL = "astra-work-session"
+SKILL = "counterfoil-work-session"
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
@@ -53,14 +53,14 @@ class DoctorCliTests(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "git").write_text("#!/bin/sh\nexit 0\n")
         (bin_dir / "git").chmod(0o755)
-        self.user_state = self.root / "xdg" / "astra"
-        self.project_state = self.root / "astra-state"
+        self.user_state = self.root / "xdg" / "counterfoil"
+        self.project_state = self.root / "counterfoil-state"
         environment = patch.dict(
             os.environ,
             {
                 "PATH": str(bin_dir),
                 "XDG_STATE_HOME": str(self.root / "xdg"),
-                "ASTRA_STATE_DIR": str(self.project_state),
+                "COUNTERFOIL_STATE_DIR": str(self.project_state),
             },
         )
         environment.start()
@@ -86,7 +86,7 @@ class DoctorCliTests(unittest.TestCase):
     def test_healthy_run_exits_0(self) -> None:
         code, out, _ = self.run_cli("doctor")
         self.assertEqual(code, 0)
-        self.assertIn("Astra doctor", out)
+        self.assertIn("Counterfoil doctor", out)
         self.assertIn(doctor.ACCESS_NOTE, out)
         self.assertNotIn("plan_digest", out)
 
@@ -95,13 +95,13 @@ class DoctorCliTests(unittest.TestCase):
         code, out, _ = self.run_cli("doctor")
         self.assertEqual(code, 1)
         self.assertIn("plan_digest:", out)
-        self.assertIn("astra doctor --repair --expected-digest", out)
+        self.assertIn("counterfoil doctor --repair --expected-digest", out)
 
     def test_json_is_one_doctor_object(self) -> None:
         (self.user_state / KEY_NAME).unlink()
         code, out, _ = self.run_cli("doctor", "--json")
         value = json.loads(out)
-        self.assertEqual(value["schema"], "astra-doctor-v1")
+        self.assertEqual(value["schema"], "counterfoil-doctor-v1")
         self.assertEqual((code, value["exit_code"]), (1, 1))
 
     def test_repair_without_a_digest_prints_the_plan_writes_nothing_and_exits_2(self) -> None:
@@ -150,7 +150,7 @@ class DoctorCliTests(unittest.TestCase):
             code, out, _ = self.run_cli(
                 "doctor", "--repair", "--expected-digest", "d" * 64, "--json"
             )
-        self.assertEqual(json.loads(out)["schema"], "astra-doctor-repair-result-v1")
+        self.assertEqual(json.loads(out)["schema"], "counterfoil-doctor-repair-result-v1")
         self.assertEqual(code, 0)
 
     def test_probe_reaches_run_checks(self) -> None:
@@ -179,7 +179,7 @@ class DoctorCliTests(unittest.TestCase):
         target = self.root / "victim"
         code, value = self.repair_with_blocked_lock(lambda lock: lock.symlink_to(target))
         self.assertEqual(code, 2)
-        self.assertEqual(value["schema"], "astra-doctor-repair-result-v1")
+        self.assertEqual(value["schema"], "counterfoil-doctor-repair-result-v1")
         self.assertTrue(value["refused"])
         self.assertFalse(target.exists())
         self.assertFalse((self.user_state / KEY_NAME).exists())
@@ -265,7 +265,7 @@ class DoctorCliTests(unittest.TestCase):
                 code, out = self.strict_cli(*argv)
                 self.assertIn(code, (0, 1))
                 if argv[-1] == "--json":
-                    self.assertEqual(json.loads(out)["schema"], "astra-doctor-v1")
+                    self.assertEqual(json.loads(out)["schema"], "counterfoil-doctor-v1")
                 else:
                     self.assertIn("xdg-", out)
 

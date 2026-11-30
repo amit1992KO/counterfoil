@@ -18,18 +18,18 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from astra_session import handoff, method_upgrade, project
-from astra_session.assessment import (
+from counterfoil_session import handoff, method_upgrade, project
+from counterfoil_session.assessment import (
     assess,
     assessment_history,
     inspect_work,
     read_assessment,
     review_assessment,
 )
-from astra_session.cli import main, parser, shell
-from astra_session.launch import ProcessProbe, launch, prompt_for
-from astra_session.review_cli import dispatch, selected_sources
-from astra_session.store import BASE_METHOD_2_0, Store
+from counterfoil_session.cli import main, parser, shell
+from counterfoil_session.launch import ProcessProbe, launch, prompt_for
+from counterfoil_session.review_cli import dispatch, selected_sources
+from counterfoil_session.store import BASE_METHOD_2_0, Store
 
 FIXTURE = Path(__file__).parent / "fixtures/assessment/structural.json"
 
@@ -42,10 +42,10 @@ class ReviewLoopTests(unittest.TestCase):
         self.project = self.root / "project"
         self.project.mkdir()
         project.initialize(self.project)
-        self.owner = self.project / "work.astra.json"
+        self.owner = self.project / "work.counterfoil.json"
         self.body = json.loads(FIXTURE.read_text())
         self.owner.write_text(json.dumps(self.body))
-        self.ref = "file:work.astra.json"
+        self.ref = "file:work.counterfoil.json"
         self.store = Store(self.root / "state")
         self.session = self.store.project_session(self.project)
 
@@ -85,7 +85,7 @@ class ReviewLoopTests(unittest.TestCase):
         self.command("work", "clear")
         self.assertIsNone(self.store.for_launch(self.session["id"])["work_ref"])
         with self.assertRaises(ValueError):
-            self.command("work", "select", "file:missing.astra.json")
+            self.command("work", "select", "file:missing.counterfoil.json")
         unbound = self.store.create(self.project)
         with self.assertRaisesRegex(ValueError, "project-bound"):
             self.store.select_work(unbound["id"], self.ref)
@@ -95,10 +95,10 @@ class ReviewLoopTests(unittest.TestCase):
         child = Mock(pid=12345)
         child.wait.return_value = 0
         with (
-            patch("astra_session.launch.provider_command", return_value=["fixture"]),
-            patch("astra_session.launch.subprocess.Popen", return_value=child),
+            patch("counterfoil_session.launch.provider_command", return_value=["fixture"]),
+            patch("counterfoil_session.launch.subprocess.Popen", return_value=child),
             patch(
-                "astra_session.launch.process_probe",
+                "counterfoil_session.launch.process_probe",
                 return_value=ProcessProbe("present", "fixture"),
             ),
             redirect_stdout(StringIO()),
@@ -135,7 +135,7 @@ class ReviewLoopTests(unittest.TestCase):
         ]
         before = other_session.copy()
         with (
-            patch("astra_session.cli.ensure_server", return_value={"port": 1234}),
+            patch("counterfoil_session.cli.ensure_server", return_value={"port": 1234}),
             patch("builtins.input", side_effect=commands),
             patch("pathlib.Path.cwd", return_value=other),
             redirect_stdout(StringIO()) as output,
@@ -163,8 +163,8 @@ class ReviewLoopTests(unittest.TestCase):
     def test_the_cli_edge_hands_the_process_environment_to_the_command(self) -> None:
         other = self.store.create(self.project, "second shell", project_bound=True)
         with (
-            patch("astra_session.project_cli.current_project", return_value=self.project),
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": other["id"]}),
+            patch("counterfoil_session.project_cli.current_project", return_value=self.project),
+            patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": other["id"]}),
             redirect_stdout(StringIO()),
         ):
             code = main(["--state-dir", str(self.store.root), "work", "select", self.ref])
@@ -172,7 +172,7 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertEqual(self.store.read(other["id"])["work_ref"], self.ref)
         self.assertIsNone(self.store.read(self.session["id"])["work_ref"])
 
-    def test_a_binding_refusal_is_an_astra_error_with_exit_code_one(self) -> None:
+    def test_a_binding_refusal_is_an_counterfoil_error_with_exit_code_one(self) -> None:
         foreign_project = self.root / "foreign"
         foreign_project.mkdir()
         project.initialize(foreign_project)
@@ -180,11 +180,13 @@ class ReviewLoopTests(unittest.TestCase):
         before = self.store.read(self.session["id"])
         for label, argv, environment in (
             ("--session", ["--session", foreign["id"]], {}),
-            ("ASTRA_SESSION_ID", [], {"ASTRA_SESSION_ID": foreign["id"]}),
+            ("COUNTERFOIL_SESSION_ID", [], {"COUNTERFOIL_SESSION_ID": foreign["id"]}),
         ):
             with (
                 self.subTest(source=label),
-                patch("astra_session.project_cli.current_project", return_value=self.project),
+                patch(
+                    "counterfoil_session.project_cli.current_project", return_value=self.project
+                ),
                 patch.dict(os.environ, environment),
                 redirect_stdout(StringIO()) as output,
                 redirect_stderr(StringIO()) as error,
@@ -194,7 +196,7 @@ class ReviewLoopTests(unittest.TestCase):
                 )
             self.assertEqual(code, 1)
             self.assertEqual(output.getvalue(), "")
-            self.assertIn("Astra: ", error.getvalue())
+            self.assertIn("Counterfoil: ", error.getvalue())
             self.assertIn("Session belongs to a different project", error.getvalue())
             self.assertIn(label, error.getvalue())
         self.assertEqual(self.store.read(self.session["id"]), before)
@@ -213,8 +215,10 @@ class ReviewLoopTests(unittest.TestCase):
         ):
             with (
                 self.subTest(argv=argv),
-                patch("astra_session.project_cli.current_project", return_value=self.project),
-                patch.dict(os.environ, {"ASTRA_SESSION_ID": foreign["id"]}),
+                patch(
+                    "counterfoil_session.project_cli.current_project", return_value=self.project
+                ),
+                patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": foreign["id"]}),
                 redirect_stdout(StringIO()) as output,
                 redirect_stderr(StringIO()) as error,
             ):
@@ -222,9 +226,9 @@ class ReviewLoopTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(
                 json.loads(output.getvalue()),
-                {"schema": "astra-cli-error-v1", "error": "foreign-project"},
+                {"schema": "counterfoil-cli-error-v1", "error": "foreign-project"},
             )
-            self.assertTrue(error.getvalue().startswith("Astra: "))
+            self.assertTrue(error.getvalue().startswith("Counterfoil: "))
             self.assertIn("Session belongs to a different project", error.getvalue())
         self.assertEqual(self.store.read(self.session["id"]), before)
 
@@ -246,19 +250,19 @@ class ReviewLoopTests(unittest.TestCase):
     def test_reads_in_an_unadopted_project_act_on_no_session(self) -> None:
         bare = self.root / "bare"
         (bare / "work").mkdir(parents=True)
-        (bare / "work/case.astra.json").write_text(json.dumps({"title": "Owned work"}))
+        (bare / "work/case.counterfoil.json").write_text(json.dumps({"title": "Owned work"}))
         before = self.store.sessions()
         with redirect_stdout(StringIO()):
             code = dispatch(
                 parser().parse_args(
-                    ["check", "--work", "file:work/case.astra.json", "--input-template"]
+                    ["check", "--work", "file:work/case.counterfoil.json", "--input-template"]
                 ),
                 self.store,
                 bare,
                 environment={},
             )
         self.assertEqual(code, 0)
-        self.assertFalse((bare / ".astra").exists())
+        self.assertFalse((bare / ".counterfoil").exists())
         self.assertEqual(self.store.sessions(), before)
         with self.assertRaisesRegex(ValueError, "not adopted"):
             dispatch(
@@ -384,10 +388,14 @@ class ReviewLoopTests(unittest.TestCase):
                     return Mock(pid=12345, wait=Mock(side_effect=wait_for_link))
 
                 with (
-                    patch("astra_session.launch.provider_command", return_value=["fixture"]),
-                    patch("astra_session.launch.subprocess.Popen", side_effect=start_process),
                     patch(
-                        "astra_session.launch.process_probe",
+                        "counterfoil_session.launch.provider_command", return_value=["fixture"]
+                    ),
+                    patch(
+                        "counterfoil_session.launch.subprocess.Popen", side_effect=start_process
+                    ),
+                    patch(
+                        "counterfoil_session.launch.process_probe",
                         return_value=ProcessProbe("present", "fixture"),
                     ),
                     patch("pathlib.Path.home", return_value=self.root),
@@ -486,7 +494,7 @@ class ReviewLoopTests(unittest.TestCase):
 
     def test_shell_keeps_a_prompt_after_policy_refresh_failure(self) -> None:
         with (
-            patch("astra_session.cli.ensure_server", return_value={"port": 1234}),
+            patch("counterfoil_session.cli.ensure_server", return_value={"port": 1234}),
             patch("builtins.input", return_value="exit") as user_input,
             patch.object(
                 self.store,
@@ -499,11 +507,13 @@ class ReviewLoopTests(unittest.TestCase):
         user_input.assert_called_once()
 
     def nested_record_work(self, required: str = "file:required.md") -> str:
-        (self.project / "child.astra.json").write_text(json.dumps({"dependencies": [required]}))
+        (self.project / "child.counterfoil.json").write_text(
+            json.dumps({"dependencies": [required]})
+        )
         (self.project / "required.md").write_text("Deciding evidence from the nested child.\n")
         fallback = project.primitive_store(self.project)
         for identifier, body, links in (
-            ("child", {"dependencies": ["file:child.astra.json"]}, []),
+            ("child", {"dependencies": ["file:child.counterfoil.json"]}, []),
             ("parent", {}, [{"relation": "depends_on", "target": "child"}]),
         ):
             fallback.put(
@@ -530,15 +540,23 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertTrue(all(edge["source"] in node_ids for edge in snapshot["graph"]["edges"]))
         self.assertEqual(
             {e["ref"] for e in snapshot["evidence"]},
-            {"record:parent", "record:child", "child.astra.json", "required.md"},
+            {"record:parent", "record:child", "child.counterfoil.json", "required.md"},
         )
         self.assertTrue(all(e["mandatory"] for e in snapshot["evidence"]))
         self.assertIn(
-            {"source": "record:child", "target": "child.astra.json", "relation": "depends_on"},
+            {
+                "source": "record:child",
+                "target": "child.counterfoil.json",
+                "relation": "depends_on",
+            },
             snapshot["graph"]["edges"],
         )
         self.assertIn(
-            {"source": "child.astra.json", "target": "required.md", "relation": "depends_on"},
+            {
+                "source": "child.counterfoil.json",
+                "target": "required.md",
+                "relation": "depends_on",
+            },
             snapshot["graph"]["edges"],
         )
         review_assessment(
@@ -565,7 +583,7 @@ class ReviewLoopTests(unittest.TestCase):
 
     def test_related_record_nested_missing_unsafe_and_redacted_files_fail_closed(self) -> None:
         ref = self.nested_record_work()
-        child = self.project / "child.astra.json"
+        child = self.project / "child.counterfoil.json"
         outside = self.root / "outside.md"
         outside.write_text("Outside the project")
         (self.project / "linked.md").symlink_to(outside)
@@ -627,7 +645,7 @@ class ReviewLoopTests(unittest.TestCase):
 
         before = tree()
         with (
-            patch("astra_session.project_cli.current_project", return_value=self.project),
+            patch("counterfoil_session.project_cli.current_project", return_value=self.project),
             redirect_stdout(StringIO()) as output,
         ):
             code = main(
@@ -650,11 +668,16 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertIn("Owner:", output)
         self.assertIn("Next:", output)
         self.assertEqual(tree(), before)
-        directory = self.project / ".astra/review-inputs"
+        directory = self.project / ".counterfoil/review-inputs"
         directory.mkdir()
         (directory / "case.json").write_text(json.dumps(template))
         self.command(
-            "check", "--work", self.ref, "--input", ".astra/review-inputs/case.json", "--json"
+            "check",
+            "--work",
+            self.ref,
+            "--input",
+            ".counterfoil/review-inputs/case.json",
+            "--json",
         )
         self.assertEqual(len(assessment_history(self.project, self.ref)), 1)
         self.assertEqual(self.owner.read_bytes(), before[str(self.owner)])
@@ -763,9 +786,9 @@ class ReviewLoopTests(unittest.TestCase):
         for name in (
             "link/out.json",
             ".env.json",
-            ".astra/state/x.json",
+            ".counterfoil/state/x.json",
             "AGENTS.md",
-            "work.astra.json",
+            "work.counterfoil.json",
             "../out.json",
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -782,7 +805,7 @@ class ReviewLoopTests(unittest.TestCase):
         original = json.loads(output.read_bytes())
         mutations = [
             lambda p: p.update(project_id="another"),
-            lambda p: p.update(work_ref="file:other.astra.json"),
+            lambda p: p.update(work_ref="file:other.counterfoil.json"),
             lambda p: p.update(method_digest="a" * 64),
             lambda p: p["source_versions"][0].update(sha256="b" * 64),
             lambda p: p["review"].update(verdict="accepted"),
@@ -809,7 +832,7 @@ class ReviewLoopTests(unittest.TestCase):
         other = self.root / "other"
         other.mkdir()
         project.initialize(other)
-        (other / "work.astra.json").write_bytes(self.owner.read_bytes())
+        (other / "work.counterfoil.json").write_bytes(self.owner.read_bytes())
         with self.assertRaises(ValueError):
             handoff.verify_handoff(other, output)
         assess(self.project, self.ref, sources=[])
@@ -819,7 +842,7 @@ class ReviewLoopTests(unittest.TestCase):
         self.owner.write_text(self.owner.read_text() + "\n")
         self.assertFalse(handoff.preview_handoff(self.project, self.ref)["ready"])
         self.reviewed()
-        guide = self.project / ".astra/METHOD.md"
+        guide = self.project / ".counterfoil/METHOD.md"
         guide.write_text(guide.read_text() + "\nChanged policy\n")
         self.assertFalse(handoff.preview_handoff(self.project, self.ref)["ready"])
 
@@ -838,22 +861,22 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertFalse((self.project / "no.json").exists())
 
     def test_method_projection_and_mandatory_dependency_cannot_be_omitted(self) -> None:
-        dependent = self.project / "dependencies/child.astra.json"
+        dependent = self.project / "dependencies/child.counterfoil.json"
         dependent.parent.mkdir()
         dependent.write_text(json.dumps({"id": "child", "evidence": [{"path": "proof.txt"}]}))
         (self.project / "proof.txt").write_text("Deciding dependency evidence\n" * 200)
-        self.body["dependencies"] = ["file:dependencies/child.astra.json"]
+        self.body["dependencies"] = ["file:dependencies/child.counterfoil.json"]
         self.save()
         self.reviewed()
         preview = handoff.preview_handoff(self.project, self.ref)
         self.assertTrue(preview["ready"], preview)
         retained = {item["ref"] for item in preview["packet"]["evidence"]}
-        self.assertIn("dependencies/child.astra.json", retained)
+        self.assertIn("dependencies/child.counterfoil.json", retained)
         self.assertIn("proof.txt", retained)
         self.assertFalse(handoff.preview_handoff(self.project, self.ref, 100)["ready"])
         schema = json.loads((FIXTURE.parent / "handoff.schema.json").read_text())
         self.assertEqual(set(preview["packet"]), set(schema["required"]))
-        guide = self.project / ".astra/METHOD.md"
+        guide = self.project / ".counterfoil/METHOD.md"
         guide.write_text(guide.read_text() + '\n{"api_key":"fixture-only-secret"}\n')
         self.reviewed()
         blocked = handoff.preview_handoff(self.project, self.ref)
@@ -907,11 +930,11 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertFalse(output.exists())
 
     def test_registry_step_resolved_dependency_closure_remains_mandatory(self) -> None:
-        self.registry_step(["file:child.astra.json"])
-        (self.project / "child.astra.json").write_text(
-            json.dumps({"id": "child", "dependencies": ["file:grandchild.astra.json"]})
+        self.registry_step(["file:child.counterfoil.json"])
+        (self.project / "child.counterfoil.json").write_text(
+            json.dumps({"id": "child", "dependencies": ["file:grandchild.counterfoil.json"]})
         )
-        (self.project / "grandchild.astra.json").write_text(
+        (self.project / "grandchild.counterfoil.json").write_text(
             json.dumps(
                 {"id": "grandchild", "evidence": [{"path": "proof.txt", "mandatory": False}]}
             )
@@ -923,8 +946,8 @@ class ReviewLoopTests(unittest.TestCase):
         self.assertTrue(preview["ready"], preview)
         required = {
             "registry/program.json",
-            "child.astra.json",
-            "grandchild.astra.json",
+            "child.counterfoil.json",
+            "grandchild.counterfoil.json",
             "proof.txt",
         }
         budget = preview["required_bytes"] + 10
@@ -977,7 +1000,7 @@ class UpgradeTests(unittest.TestCase):
         custom = dict(context["method"])
         custom["WS00"] += " Custom domain clause."
         project.revise_method(self.project, 1, custom, "Custom policy")
-        guide = self.project / ".astra/METHOD.md"
+        guide = self.project / ".counterfoil/METHOD.md"
         guide.write_text("Custom preface\n" + guide.read_text() + "\nCustom ending\n")
         before = guide.read_text()
         preview = method_upgrade.preview_upgrade(self.project)
@@ -1006,7 +1029,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("WS02", preview["conflicts"][0])
         with self.assertRaises(ValueError):
             self.apply(preview)
-        guide = self.project / ".astra/METHOD.md"
+        guide = self.project / ".counterfoil/METHOD.md"
         guide.write_text("Unknown guide")
         self.assertEqual(len(method_upgrade.preview_upgrade(self.project)["conflicts"]), 2)
 
@@ -1087,15 +1110,15 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual(observed["method_revision"], 2)
 
     def test_readonly_clone_without_ignored_lock_file_and_new_adoption(self) -> None:
-        (self.project / ".astra/.project.lock").unlink()
+        (self.project / ".counterfoil/.project.lock").unlink()
         self.assertEqual(project.project_context(self.project)["method_revision"], 1)
-        self.assertFalse((self.project / ".astra/.project.lock").exists())
+        self.assertFalse((self.project / ".counterfoil/.project.lock").exists())
         new = self.root / "new"
         new.mkdir()
         self.assertEqual(project.initialize(new)["method_version"], "2.1.0")
-        old = (self.project / ".astra/METHOD.md").read_bytes()
+        old = (self.project / ".counterfoil/METHOD.md").read_bytes()
         project.initialize(self.project)
-        self.assertEqual((self.project / ".astra/METHOD.md").read_bytes(), old)
+        self.assertEqual((self.project / ".counterfoil/METHOD.md").read_bytes(), old)
         self.assertEqual(project.load_project(self.project)["method_version"], "2.0.0")
 
 

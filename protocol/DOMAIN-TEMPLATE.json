@@ -1,6 +1,6 @@
 {
   "contract_version": "0.1",
-  "runtime_compatibility": "astra-runtime-v2-classified-primitives",
+  "runtime_compatibility": "counterfoil-runtime-v2-classified-primitives",
   "domain_id": "replace-with-domain-id",
   "revision": 1,
   "status": "template-requires-domain-assessment",

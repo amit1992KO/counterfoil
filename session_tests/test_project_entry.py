@@ -12,18 +12,23 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.observer import snapshot
-from astra_session.project import initialize, primitive_store, project_context, revise_method
-from astra_session.project_cli import enter
-from astra_session.project_creation import (
+from counterfoil_session.cli import main
+from counterfoil_session.observer import snapshot
+from counterfoil_session.project import (
+    initialize,
+    primitive_store,
+    project_context,
+    revise_method,
+)
+from counterfoil_session.project_cli import enter
+from counterfoil_session.project_creation import (
     InternalProjectRequest,
     apply_internal_project,
     preview_internal_project,
 )
-from astra_session.project_scope import ProjectRef, resolve_project
-from astra_session.replica import initialize_project_replica
-from astra_session.store import RevisionConflict, Store
+from counterfoil_session.project_scope import ProjectRef, resolve_project
+from counterfoil_session.replica import initialize_project_replica
+from counterfoil_session.store import RevisionConflict, Store
 
 
 @contextmanager
@@ -54,27 +59,27 @@ class EntryTests(unittest.TestCase):
 
     def test_bare_entry_adopts_the_current_directory_into_a_project_bound_session(self) -> None:
         # Which session it enters (and that a second entry reuses it) is specified at Seam 1.
-        with patch("astra_session.cli.shell", return_value=0):
+        with patch("counterfoil_session.cli.shell", return_value=0):
             self.assertEqual(self.cli()[0], 0)
-        self.assertTrue((self.project / ".astra/project.json").is_file())
+        self.assertTrue((self.project / ".counterfoil/project.json").is_file())
         (entry,) = self.store.sessions()
         self.assertEqual(self.store.read(entry["id"])["method_source"], "project")
 
     def test_provider_shortcut_activates_before_launch(self) -> None:
-        with patch("astra_session.launch.launch", return_value=0) as launch:
+        with patch("counterfoil_session.launch.launch", return_value=0) as launch:
             self.assertEqual(self.cli("gemini")[0], 0)
             self.assertEqual(launch.call_args.args[2], "gemini")
         self.assertTrue((self.project / "GEMINI.md").exists())
 
     def test_a_binding_refusal_prints_its_message_and_launches_nothing(self) -> None:
         for label, argv, target in (
-            ("provider shortcut", ("claude",), "astra_session.launch.launch"),
-            ("bare entry", (), "astra_session.cli.shell"),
+            ("provider shortcut", ("claude",), "counterfoil_session.launch.launch"),
+            ("bare entry", (), "counterfoil_session.cli.shell"),
         ):
             with self.subTest(entry=label):
                 stderr = io.StringIO()
                 with (
-                    patch.dict(os.environ, {"ASTRA_SESSION_ID": "20990101-0000000000"}),
+                    patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "20990101-0000000000"}),
                     patch(target, return_value=0) as launched,
                     redirect_stderr(stderr),
                 ):
@@ -82,8 +87,10 @@ class EntryTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 launched.assert_not_called()
                 message = stderr.getvalue()
-                self.assertIn("ASTRA_SESSION_ID 20990101-0000000000 is not saved in", message)
-                self.assertIn("env -u ASTRA_SESSION_ID", message)
+                self.assertIn(
+                    "COUNTERFOIL_SESSION_ID 20990101-0000000000 is not saved in", message
+                )
+                self.assertIn("env -u COUNTERFOIL_SESSION_ID", message)
         self.assertEqual(self.store.sessions(), [])
 
     def test_provider_shortcut_at_the_repository_root_refuses_an_internal_projects_session(
@@ -92,8 +99,8 @@ class EntryTests(unittest.TestCase):
         internal = self.store.create(self.adopt_internal_alpha(), "Alpha", project_bound=True)
         stderr = io.StringIO()
         with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": internal["id"]}),
-            patch("astra_session.launch.launch", return_value=0) as launch,
+            patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": internal["id"]}),
+            patch("counterfoil_session.launch.launch", return_value=0) as launch,
             redirect_stderr(stderr),
         ):
             code, _ = self.cli("claude")
@@ -110,12 +117,15 @@ class EntryTests(unittest.TestCase):
         initialize(self.project)
         bound = self.store.create(self.project, "Court seat", project_bound=True)["id"]
         with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": "20990101-0000000000"}),
-            patch("astra_session.launch.launch", return_value=0) as launch,
+            patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "20990101-0000000000"}),
+            patch("counterfoil_session.launch.launch", return_value=0) as launch,
             redirect_stderr(io.StringIO()),
         ):
             code = enter(
-                self.store, self.project, "claude", environment={"ASTRA_SESSION_ID": bound}
+                self.store,
+                self.project,
+                "claude",
+                environment={"COUNTERFOIL_SESSION_ID": bound},
             )
         self.assertEqual(code, 0)
         self.assertEqual(launch.call_args.args[1], bound)
@@ -131,12 +141,12 @@ class EntryTests(unittest.TestCase):
 
                 with (
                     redirect_stderr(stderr),
-                    patch("astra_session.launch.launch", side_effect=provider),
+                    patch("counterfoil_session.launch.launch", side_effect=provider),
                 ):
                     code, output = self.cli("codex", "--", "--json")
                 self.assertEqual(code, 0)
                 self.assertEqual(output, native_output)
-                self.assertIn("Astra project:", stderr.getvalue())
+                self.assertIn("Counterfoil project:", stderr.getvalue())
 
     def adopt_internal_alpha(self) -> ProjectRef:
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
@@ -147,7 +157,9 @@ class EntryTests(unittest.TestCase):
         )
         plan = preview_internal_project(self.project, request)
         apply_internal_project(self.project, request, plan.digest, request.retry_key)
-        (self.project / ".astra/projects/alpha/METHOD.md").write_text("ALPHA_ENTRY_SENTINEL\n")
+        (self.project / ".counterfoil/projects/alpha/METHOD.md").write_text(
+            "ALPHA_ENTRY_SENTINEL\n"
+        )
         return initialize_project_replica(
             resolve_project(self.project, "project-alpha"),
             "00000000-0000-4000-8000-000000000001",
@@ -157,9 +169,9 @@ class EntryTests(unittest.TestCase):
         selected = self.adopt_internal_alpha()
         session = self.store.create(selected, "Alpha", project_bound=True)
         launch = self.store.for_launch(session["id"], project_ref=selected)
-        self.assertEqual(launch["project_manifest"], ".astra/projects/alpha/project.json")
+        self.assertEqual(launch["project_manifest"], ".counterfoil/projects/alpha/project.json")
         self.assertIn("ALPHA_ENTRY_SENTINEL", launch["context"])
-        self.assertNotIn(".astra/METHOD.md\n", launch["context"])
+        self.assertNotIn(".counterfoil/METHOD.md\n", launch["context"])
 
     def test_observation_open_does_not_adopt_project(self) -> None:
         self.assertEqual(
@@ -174,7 +186,7 @@ class EntryTests(unittest.TestCase):
             )[0],
             0,
         )
-        self.assertFalse((self.project / ".astra").exists())
+        self.assertFalse((self.project / ".counterfoil").exists())
 
     def test_launch_refreshes_project_revision_but_draft_does_not_apply_it(self) -> None:
         initialize(self.project)
@@ -201,7 +213,7 @@ class EntryTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "registry"}},
                 }
             )
@@ -263,7 +275,7 @@ class EntryTests(unittest.TestCase):
         child = self.project / "child"
         child.mkdir()
         self.assertEqual(self.cli("init", str(child))[0], 0)
-        self.assertTrue((child / ".astra/project.json").is_file())
+        self.assertTrue((child / ".counterfoil/project.json").is_file())
         self.assertNotEqual(
             project_context(child)["project_id"], project_context(self.project)["project_id"]
         )

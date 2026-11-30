@@ -1,7 +1,7 @@
 # Portable design constraints
 
 A reusable mechanism names its inputs, deciding rule, owner and limits. A project name,
-directory layout, metric or tool is not a universal policy. Astra 0.3.1 retains these constraints:
+directory layout, metric or tool is not a universal policy. Counterfoil 0.3.1 retains these constraints:
 
 | Constraint | Application behavior | Limit |
 |---|---|---|

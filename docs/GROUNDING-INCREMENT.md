@@ -1,7 +1,7 @@
 # Optional claims and grounding contract
 
 The reference kernel includes an opt-in `claims-v1` contract in
-`astra_harness/grounding.py`. It is a generic, local evidence contract. It does not
+`counterfoil_harness/grounding.py`. It is a generic, local evidence contract. It does not
 encode a client, source checkout, lane vocabulary or business judgment.
 
 ## What it provides
@@ -28,8 +28,8 @@ Use the normal reference-kernel commands with a temporary database and explicitl
 source paths. The exact arguments and record fields are printed by:
 
 ```sh
-python3 -B -m astra_harness --help
-python3 -B -m astra_harness capture --help
+python3 -B -m counterfoil_harness --help
+python3 -B -m counterfoil_harness capture --help
 ```
 
 The adapter reads only the roots and paths supplied by the caller. It does not initialize,

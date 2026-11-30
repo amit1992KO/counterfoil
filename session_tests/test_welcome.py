@@ -8,13 +8,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main, welcome
-from astra_session.session_binding import RefusalKind, SessionBindingRefusal
-from astra_session.store import Store
+from counterfoil_session.cli import main, welcome
+from counterfoil_session.session_binding import RefusalKind, SessionBindingRefusal
+from counterfoil_session.store import Store
 
 
 class WelcomeTests(unittest.TestCase):
-    def test_bare_astra_can_resume_without_initializing_current_directory(self) -> None:
+    def test_bare_counterfoil_can_resume_without_initializing_current_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             project = root / "project with spaces"
@@ -23,7 +23,7 @@ class WelcomeTests(unittest.TestCase):
             session = store.create(project)
             with (
                 patch("builtins.input", return_value="1"),
-                patch("astra_session.cli.shell", return_value=0) as run_shell,
+                patch("counterfoil_session.cli.shell", return_value=0) as run_shell,
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(welcome(store, environment={}), 0)
@@ -48,10 +48,10 @@ class WelcomeTests(unittest.TestCase):
             named = store.create(project, "Named by launch")
             with (
                 patch("builtins.input", side_effect=AssertionError("prompt shown")),
-                patch("astra_session.cli.shell", return_value=5) as run_shell,
+                patch("counterfoil_session.cli.shell", return_value=5) as run_shell,
                 redirect_stdout(io.StringIO()) as output,
             ):
-                code = welcome(store, environment={"ASTRA_SESSION_ID": named["id"]})
+                code = welcome(store, environment={"COUNTERFOIL_SESSION_ID": named["id"]})
             self.assertEqual(code, 5)
             run_shell.assert_called_once_with(store, named["id"])
             self.assertNotIn("choose a session", output.getvalue())
@@ -65,13 +65,13 @@ class WelcomeTests(unittest.TestCase):
             store = Store(root / "state")
             with (
                 patch("builtins.input", side_effect=AssertionError("prompt shown")),
-                patch("astra_session.cli.shell") as run_shell,
+                patch("counterfoil_session.cli.shell") as run_shell,
                 redirect_stdout(io.StringIO()),
                 self.assertRaises(SessionBindingRefusal) as refused,
             ):
-                welcome(store, environment={"ASTRA_SESSION_ID": "20261109-missing"})
+                welcome(store, environment={"COUNTERFOIL_SESSION_ID": "20261109-missing"})
             self.assertIs(refused.exception.kind, RefusalKind.UNKNOWN_SESSION)
-            self.assertIn("env -u ASTRA_SESSION_ID", str(refused.exception))
+            self.assertIn("env -u COUNTERFOIL_SESSION_ID", str(refused.exception))
             run_shell.assert_not_called()
             self.assertFalse((root / "state").exists())
 
@@ -82,11 +82,11 @@ class WelcomeTests(unittest.TestCase):
             project.mkdir()
             store = Store(root / "state")
             store.create(project)
-            for environment in ({}, {"ASTRA_SESSION_ID": ""}):
+            for environment in ({}, {"COUNTERFOIL_SESSION_ID": ""}):
                 with (
                     self.subTest(environment=environment),
                     patch("builtins.input", return_value="exit") as prompt,
-                    patch("astra_session.cli.shell") as run_shell,
+                    patch("counterfoil_session.cli.shell") as run_shell,
                     redirect_stdout(io.StringIO()) as output,
                 ):
                     self.assertEqual(welcome(store, environment=environment), 0)
@@ -99,10 +99,10 @@ class WelcomeTests(unittest.TestCase):
             root = Path(temp).resolve()
             project = root / "project"
             project.mkdir()
-            environment = {"ASTRA_SESSION_ID": ""}
+            environment = {"COUNTERFOIL_SESSION_ID": ""}
             with (
                 patch("builtins.input", return_value=str(project)),
-                patch("astra_session.project_cli.enter", return_value=3) as enter,
+                patch("counterfoil_session.project_cli.enter", return_value=3) as enter,
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(welcome(Store(root / "state"), environment=environment), 3)
@@ -119,9 +119,9 @@ class WelcomeTests(unittest.TestCase):
             named = store.create(project, "Named by launch")
             store.create(project, "Another")
             with (
-                patch.dict(os.environ, {"ASTRA_SESSION_ID": named["id"]}),
-                patch("astra_session.project.discover_project", return_value=None),
-                patch("astra_session.cli.shell", return_value=0) as run_shell,
+                patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": named["id"]}),
+                patch("counterfoil_session.project.discover_project", return_value=None),
+                patch("counterfoil_session.cli.shell", return_value=0) as run_shell,
             ):
                 code = main(["--state-dir", str(root / "state"), "--plain"])
             self.assertEqual(code, 0)
@@ -132,15 +132,16 @@ class WelcomeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             with (
-                patch.dict(os.environ, {"ASTRA_SESSION_ID": "20261109-missing"}),
-                patch("astra_session.project.discover_project", return_value=None),
+                patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "20261109-missing"}),
+                patch("counterfoil_session.project.discover_project", return_value=None),
                 patch("builtins.input", side_effect=AssertionError("prompt shown")),
-                patch("astra_session.cli.shell") as run_shell,
+                patch("counterfoil_session.cli.shell") as run_shell,
                 redirect_stderr(io.StringIO()) as stderr,
             ):
                 code = main(["--state-dir", str(root / "state"), "--plain"])
             self.assertEqual(code, 1)
             self.assertRegex(
-                stderr.getvalue(), r"^Astra: ASTRA_SESSION_ID 20261109-missing is not saved in"
+                stderr.getvalue(),
+                r"^Counterfoil: COUNTERFOIL_SESSION_ID 20261109-missing is not saved in",
             )
             run_shell.assert_not_called()

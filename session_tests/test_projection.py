@@ -7,15 +7,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import projection as projection_module
-from astra_session import runtime_store as runtime_store_module
-from astra_session.launch import (
+from counterfoil_session import projection as projection_module
+from counterfoil_session import runtime_store as runtime_store_module
+from counterfoil_session.launch import (
     _assert_runtime_projection_fresh,
     _prompt_for_launch,
     prompt_for,
 )
-from astra_session.projection import ProjectionBlocked, ProjectionBuilder
-from astra_session.runtime_contracts import (
+from counterfoil_session.projection import ProjectionBlocked, ProjectionBuilder
+from counterfoil_session.runtime_contracts import (
     InvocationPrincipal,
     MessageEnvelope,
     MessageKind,
@@ -27,8 +27,8 @@ from astra_session.runtime_contracts import (
     RuntimeAddress,
     SemanticClass,
 )
-from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeReadView, RuntimeStore
+from counterfoil_session.runtime_registry import RuntimeRegistry
+from counterfoil_session.runtime_store import RuntimeReadView, RuntimeStore
 
 
 class ProjectionFixture(unittest.TestCase):
@@ -185,12 +185,12 @@ class ProjectionTests(ProjectionFixture):
         )
 
         with self.assertRaises(ProjectionBlocked) as below:
-            ProjectionBuilder().build(self.view, self.request(2_807))
-        exact = ProjectionBuilder().build(self.view, self.request(2_808))
+            ProjectionBuilder().build(self.view, self.request(2_837))
+        exact = ProjectionBuilder().build(self.view, self.request(2_838))
 
         self.assertEqual(below.exception.receipt.status, "blocked")
         self.assertEqual(exact.receipt.status, "ready")
-        self.assertEqual(exact.receipt.byte_count, 2_808)
+        self.assertEqual(exact.receipt.byte_count, 2_838)
         self.assertIn("required-must-fit", exact.prompt)
 
     def test_selection_renders_once_after_linear_candidate_fit_accounting(self) -> None:
@@ -206,11 +206,11 @@ class ProjectionTests(ProjectionFixture):
                 )
         with (
             patch(
-                "astra_session.projection._render",
+                "counterfoil_session.projection._render",
                 wraps=projection_module._render,
             ) as render,
             patch(
-                "astra_session.projection._encode_selected_block",
+                "counterfoil_session.projection._encode_selected_block",
                 wraps=projection_module._encode_selected_block,
             ) as encode,
         ):
@@ -607,7 +607,7 @@ class ProjectionTests(ProjectionFixture):
                 raise RuntimeError("injected v2 marker failure")
 
         with (
-            patch("astra_session.runtime_store._projection_checkpoint", side_effect=fail),
+            patch("counterfoil_session.runtime_store._projection_checkpoint", side_effect=fail),
             self.assertRaisesRegex(RuntimeError, "marker failure"),
         ):
             reopened.ensure_projection_schema()
@@ -841,7 +841,7 @@ class ProjectionTests(ProjectionFixture):
                 )
 
         with patch(
-            "astra_session.projection._exact_omission_summary",
+            "counterfoil_session.projection._exact_omission_summary",
             wraps=projection_module._exact_omission_summary,
         ) as summarize:
             built = ProjectionBuilder().build(self.view, self.request(12_000))
@@ -957,19 +957,19 @@ class ProjectionTests(ProjectionFixture):
         migrated = {
             **legacy,
             "runtime_contract": {
-                "schema": "astra-runtime-v2",
+                "schema": "counterfoil-runtime-v2",
                 "record_schema": 2,
                 "replica_id": "replica-one",
                 "runtime_id": self.runtime.runtime_id,
-                "database": ".astra/state/runtime-v2.db",
-                "legacy_database": ".astra/state/work.db",
+                "database": ".counterfoil/state/runtime-v2.db",
+                "legacy_database": ".counterfoil/state/work.db",
             },
             "runtime_invocation": self.principal.as_dict() | {"input_byte_budget": 100_000},
             "work_ref": "work-one",
             "purpose": "continue work",
         }
         registry = RuntimeRegistry(self.store)
-        with patch("astra_session.project.load_runtime_registry", return_value=registry):
+        with patch("counterfoil_session.project.load_runtime_registry", return_value=registry):
             prompt, built = _prompt_for_launch(migrated, "attachment")
 
         self.assertIsNotNone(built)
@@ -979,8 +979,8 @@ class ProjectionTests(ProjectionFixture):
             self.view.get_projection(built.receipt.projection_id, built.receipt.digest),
             built,
         )
-        (self.root / ".astra").mkdir()
-        with patch("astra_session.project.load_runtime_registry", return_value=registry):
+        (self.root / ".counterfoil").mkdir()
+        with patch("counterfoil_session.project.load_runtime_registry", return_value=registry):
             _assert_runtime_projection_fresh(migrated, built)
         self.store.save_projection_contract_source(
             self.runtime,
@@ -989,7 +989,7 @@ class ProjectionTests(ProjectionFixture):
             json.dumps({"revision": "changed-after-build"}),
         )
         with (
-            patch("astra_session.project.load_runtime_registry", return_value=registry),
+            patch("counterfoil_session.project.load_runtime_registry", return_value=registry),
             self.assertRaisesRegex(ValueError, "stale"),
         ):
             _assert_runtime_projection_fresh(migrated, built)
@@ -1005,12 +1005,12 @@ class ProjectionTests(ProjectionFixture):
             "work_ref": "work-one",
             "purpose": "continue work",
             "runtime_contract": {
-                "schema": "astra-runtime-v2",
+                "schema": "counterfoil-runtime-v2",
                 "record_schema": 2,
                 "replica_id": "replica-one",
                 "runtime_id": self.runtime.runtime_id,
-                "database": ".astra/state/runtime-v2.db",
-                "legacy_database": ".astra/state/work.db",
+                "database": ".counterfoil/state/runtime-v2.db",
+                "legacy_database": ".counterfoil/state/work.db",
             },
         }
         registry = RuntimeRegistry(self.store)
@@ -1021,7 +1021,7 @@ class ProjectionTests(ProjectionFixture):
             owner_refs=("owner:attacker",),
         )
         with (
-            patch("astra_session.project.load_runtime_registry", return_value=registry),
+            patch("counterfoil_session.project.load_runtime_registry", return_value=registry),
             self.assertRaisesRegex(ValueError, "not saved"),
         ):
             _prompt_for_launch(
@@ -1049,7 +1049,7 @@ class ProjectionTests(ProjectionFixture):
             owner_refs=("owner:one", "owner:attacker"),
         )
         with (
-            patch("astra_session.project.load_runtime_registry", return_value=registry),
+            patch("counterfoil_session.project.load_runtime_registry", return_value=registry),
             self.assertRaisesRegex(ValueError, "saved authority"),
         ):
             _prompt_for_launch(
@@ -1232,7 +1232,7 @@ class ProjectionTests(ProjectionFixture):
             self.runtime,
             ProjectionSourceKind.MANIFEST,
             "project-manifest",
-            json.dumps({"project_id": "project-one", "schema": "astra-project-v1"}),
+            json.dumps({"project_id": "project-one", "schema": "counterfoil-project-v1"}),
         )
         built = ProjectionBuilder().build(self.view, self.request())
 
@@ -1243,7 +1243,7 @@ class ProjectionTests(ProjectionFixture):
         }
         self.assertIn((ProjectionSourceKind.METHOD, "project-method"), selected)
         self.assertIn((ProjectionSourceKind.MANIFEST, "project-manifest"), selected)
-        self.assertIn("<<<ASTRA_PINNED_PROJECT_CONTRACT>>>", built.prompt)
+        self.assertIn("<<<COUNTERFOIL_PINNED_PROJECT_CONTRACT>>>", built.prompt)
         self.assertTrue(self.view.projection_is_fresh(built.receipt.projection_id))
 
         self.store.save_projection_contract_source(
@@ -1281,7 +1281,7 @@ class ProjectionTests(ProjectionFixture):
         self.put(self.record("evidence"))
         with (
             patch(
-                "astra_session.runtime_store._projection_checkpoint",
+                "counterfoil_session.runtime_store._projection_checkpoint",
                 side_effect=RuntimeError("crash"),
             ),
             self.assertRaisesRegex(RuntimeError, "crash"),

@@ -14,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.project import initialize
-from astra_session.store import Store
+from counterfoil_session.cli import main
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
 
 
 def _git(repository: Path, *arguments: str) -> None:
@@ -45,14 +45,14 @@ class WorkspaceCliTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
         )
         manifest = initialize(self.repository, owners=owners)
         self.project_id = manifest["project_id"]
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest["work_session"] = {
             "integration_ref": "refs/heads/main",
             "publication": "local-only",
@@ -110,7 +110,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "workspace", "status", "--entry", str(self.repository), "--json"
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(body["schema"], "astra-workspace-view-v1")
+        self.assertEqual(body["schema"], "counterfoil-workspace-view-v1")
         row = body["result"]["repositories"][0]["projects"][0]
         self.assertEqual(row["key"]["project_id"], self.project_id)
         self.assertEqual(row["provider_health"], "unknown")
@@ -134,7 +134,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "workspace", "repository", "register", str(other), "--json"
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(preview["schema"], "astra-workspace-registry-plan-v1")
+        self.assertEqual(preview["schema"], "counterfoil-workspace-registry-plan-v1")
         self.assertFalse(self.state.exists())
         code, error, _ = self.invoke(
             "workspace", "repository", "register", str(other), "--apply", "--json"
@@ -211,13 +211,13 @@ class WorkspaceCliTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(preview["schema"], "astra-project-create-plan-v1")
+        self.assertEqual(preview["schema"], "counterfoil-project-create-plan-v1")
         plan = preview["result"]
         self.assertEqual(plan["slug"], "holiday")
         self.assertEqual(
             json.loads(plan["files"]["project.json"])["project_id"], plan["project_id"]
         )
-        self.assertFalse((self.repository / ".astra/projects/holiday").exists())
+        self.assertFalse((self.repository / ".counterfoil/projects/holiday").exists())
         code, error, _ = self.invoke(
             "project",
             "create",
@@ -229,7 +229,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual((code, error["error"]), (1, "confirmation-required"))
-        self.assertFalse((self.repository / ".astra/projects/holiday").exists())
+        self.assertFalse((self.repository / ".counterfoil/projects/holiday").exists())
         code, error, _ = self.invoke(
             "project",
             "create",
@@ -247,7 +247,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual((code, error["error"]), (1, "stale-plan"))
-        self.assertFalse((self.repository / ".astra/projects/holiday").exists())
+        self.assertFalse((self.repository / ".counterfoil/projects/holiday").exists())
         code, receipt, errors = self.invoke(
             "project",
             "create",
@@ -266,7 +266,9 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, errors)
         self.assertEqual(receipt["result"]["integration_status"], "pending-integration")
-        self.assertTrue((self.repository / ".astra/projects/holiday/project.json").is_file())
+        self.assertTrue(
+            (self.repository / ".counterfoil/projects/holiday/project.json").is_file()
+        )
 
     def test_project_and_loadout_reads_preserve_exact_selection_and_redact_source(self) -> None:
         code, projects, errors = self.invoke(
@@ -314,7 +316,8 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         code, error, _ = self.invoke(*common, "--json")
         self.assertEqual(
-            (code, error["schema"], error["error"]), (1, "astra-cli-error-v1", "work-required")
+            (code, error["schema"], error["error"]),
+            (1, "counterfoil-cli-error-v1", "work-required"),
         )
         code, error, _ = self.invoke(*common, "--work", "file:work/item.json", "--json")
         self.assertEqual((code, error["error"]), (1, "provider-required"))
@@ -424,7 +427,7 @@ class WorkspaceCliTests(unittest.TestCase):
         code, preview, errors = self.invoke(*arguments, "--json")
         self.assertEqual(code, 0, errors)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             code, receipt, errors = self.invoke(
@@ -437,7 +440,7 @@ class WorkspaceCliTests(unittest.TestCase):
                 "--json",
             )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(receipt["schema"], "astra-managed-session-receipt-v1")
+        self.assertEqual(receipt["schema"], "counterfoil-managed-session-receipt-v1")
         self.assertEqual(receipt["result"]["project_id"], self.project_id)
         saved = Store(self.state).read(receipt["result"]["saved_session_id"])
         self.assertEqual(saved["managed_launch"]["work_ref"], "file:work/item.json")
@@ -504,7 +507,7 @@ class WorkspaceCliTests(unittest.TestCase):
         code, preview, errors = self.invoke(*arguments, "--json")
         self.assertEqual(code, 0, errors)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             code, receipt, errors = self.invoke(
@@ -534,7 +537,8 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         self.assertEqual(errors, "")
         self.assertEqual(
-            (code, error["schema"], error["error"]), (1, "astra-cli-error-v1", "stale-plan")
+            (code, error["schema"], error["error"]),
+            (1, "counterfoil-cli-error-v1", "stale-plan"),
         )
         self.assertEqual(Store(self.state).read(receipt["result"]["saved_session_id"]), before)
 
@@ -552,7 +556,7 @@ class WorkspaceCliTests(unittest.TestCase):
         code, preview, errors = self.invoke(*arguments, "--json")
         self.assertEqual(code, 0, errors)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             code, receipt, errors = self.invoke(
@@ -566,7 +570,7 @@ class WorkspaceCliTests(unittest.TestCase):
             )
         self.assertEqual(code, 0, errors)
         target = Path(preview["result"]["start"]["worktree_path"])
-        replica = target / ".astra/state/replica.json"
+        replica = target / ".counterfoil/state/replica.json"
         payload = json.loads(replica.read_text())
         payload["replica_id"] = "00000000-0000-4000-8000-000000000099"
         replica.write_text(json.dumps(payload) + "\n")
@@ -583,7 +587,8 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         self.assertEqual(errors, "")
         self.assertEqual(
-            (code, error["schema"], error["error"]), (1, "astra-cli-error-v1", "stale-plan")
+            (code, error["schema"], error["error"]),
+            (1, "counterfoil-cli-error-v1", "stale-plan"),
         )
         self.assertEqual(
             Store(self.state).read(receipt["result"]["saved_session_id"])["id"],
@@ -604,7 +609,7 @@ class WorkspaceCliTests(unittest.TestCase):
         code, preview, errors = self.invoke(*arguments, "--json")
         self.assertEqual(code, 0, errors)
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             return_value=SimpleNamespace(pid=os.getpid()),
         ):
             code, receipt, errors = self.invoke(
@@ -635,12 +640,13 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         self.assertEqual(errors, "")
         self.assertEqual(
-            (code, error["schema"], error["error"]), (1, "astra-cli-error-v1", "stale-plan")
+            (code, error["schema"], error["error"]),
+            (1, "counterfoil-cli-error-v1", "stale-plan"),
         )
         self.assertEqual(Store(self.state).read(receipt["result"]["saved_session_id"]), before)
 
     def test_new_uses_default_only_and_custom_accepts_saved_loadout(self) -> None:
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["loadouts"]["alternate"] = {
             "display_name": "Alternate",
@@ -650,7 +656,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "requested_skill_ids": [],
         }
         declaration.write_text(json.dumps(manifest) + "\n")
-        _git(self.repository, "add", ".astra/project.json")
+        _git(self.repository, "add", ".counterfoil/project.json")
         _git(self.repository, "commit", "-m", "alternate loadout")
         common = (
             "--repository",
@@ -667,7 +673,7 @@ class WorkspaceCliTests(unittest.TestCase):
         code, error, _ = self.invoke("session", "new", "--loadout", "alternate", *common)
         self.assertEqual(
             (code, error["schema"], error["error"]),
-            (2, "astra-cli-error-v1", "invalid-arguments"),
+            (2, "counterfoil-cli-error-v1", "invalid-arguments"),
         )
         code, selected, errors = self.invoke(
             "session", "custom", "--loadout", "alternate", *common
@@ -679,7 +685,7 @@ class WorkspaceCliTests(unittest.TestCase):
         )
         self.assertEqual(
             (code, error["schema"], error["error"]),
-            (1, "astra-cli-error-v1", "invalid-request"),
+            (1, "counterfoil-cli-error-v1", "invalid-request"),
         )
         self.assertFalse(self.state.exists())
 
@@ -717,20 +723,20 @@ class WorkspaceCliTests(unittest.TestCase):
                 self.assertEqual(errors, "")
                 self.assertEqual(
                     (code, error["schema"], error["error"]),
-                    (1, "astra-cli-error-v1", "invalid-request"),
+                    (1, "counterfoil-cli-error-v1", "invalid-request"),
                 )
                 self.assertEqual(intent.read_bytes(), before)
                 self.assertEqual(Store(self.state).sessions(), [])
 
     def test_session_new_refuses_runtime_v2_before_partial_start(self) -> None:
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["runtime_contract"] = {
-            "schema": "astra-runtime-v2",
+            "schema": "counterfoil-runtime-v2",
             "record_schema": 2,
             "replica_id": "00000000-0000-4000-8000-000000000000",
             "runtime_id": "runtime:00000000-0000-4000-8000-000000000000",
-            "database": ".astra/state/runtime-v2.db",
+            "database": ".counterfoil/state/runtime-v2.db",
             "legacy_database": manifest["database"],
         }
         declaration.write_text(json.dumps(manifest) + "\n")
@@ -793,7 +799,7 @@ class WorkspaceCliTests(unittest.TestCase):
         self.assertEqual(Store(self.state).sessions(), [])
 
     def test_session_new_unready_preview_returns_nonzero_with_findings(self) -> None:
-        declaration = self.repository / ".astra/project.json"
+        declaration = self.repository / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["display_name"] = "Changed but not committed"
         declaration.write_text(json.dumps(manifest) + "\n")
@@ -808,7 +814,7 @@ class WorkspaceCliTests(unittest.TestCase):
             "codex",
             "--json",
         )
-        self.assertEqual(preview["schema"], "astra-managed-session-plan-v1")
+        self.assertEqual(preview["schema"], "counterfoil-managed-session-plan-v1")
         self.assertFalse(preview["result"]["ready"])
         self.assertIn("uncommitted-work-session-policy", preview["result"]["start"]["findings"])
         self.assertEqual(code, 1)
@@ -816,7 +822,7 @@ class WorkspaceCliTests(unittest.TestCase):
     def test_loadout_save_requires_strict_request_and_exact_confirmation(self) -> None:
         request = self.root / "loadout.json"
         body = {
-            "schema": "astra-loadout-save-request-v1",
+            "schema": "counterfoil-loadout-save-request-v1",
             "definition": {
                 "loadout_id": "alternate",
                 "display_name": "Alternate",
@@ -842,11 +848,11 @@ class WorkspaceCliTests(unittest.TestCase):
             "--retry-key",
             "save-alternate",
         )
-        before = (self.repository / ".astra/project.json").read_bytes()
+        before = (self.repository / ".counterfoil/project.json").read_bytes()
         code, preview, errors = self.invoke(*arguments, "--json")
         self.assertEqual(code, 0, errors)
-        self.assertEqual(preview["schema"], "astra-loadout-save-plan-v1")
-        self.assertEqual((self.repository / ".astra/project.json").read_bytes(), before)
+        self.assertEqual(preview["schema"], "counterfoil-loadout-save-plan-v1")
+        self.assertEqual((self.repository / ".counterfoil/project.json").read_bytes(), before)
         code, error, _ = self.invoke(*arguments, "--apply", "--json")
         self.assertEqual((code, error["error"]), (1, "confirmation-required"))
         code, receipt, errors = self.invoke(
@@ -882,7 +888,9 @@ class WorkspaceCliTests(unittest.TestCase):
     def test_malformed_new_command_with_json_has_typed_error(self) -> None:
         code, error, errors = self.invoke("project", "list", "--bogus", "--json")
         self.assertEqual(code, 2, errors)
-        self.assertEqual(error, {"schema": "astra-cli-error-v1", "error": "invalid-arguments"})
+        self.assertEqual(
+            error, {"schema": "counterfoil-cli-error-v1", "error": "invalid-arguments"}
+        )
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             code = main([f"--state-dir={self.state}", "project", "list", "--bogus", "--json"])
@@ -890,7 +898,7 @@ class WorkspaceCliTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), error)
 
     def test_session_custom_pins_adhoc_selection_without_saving_it(self) -> None:
-        before = (self.repository / ".astra/project.json").read_bytes()
+        before = (self.repository / ".counterfoil/project.json").read_bytes()
         code, preview, errors = self.invoke(
             "session",
             "custom",
@@ -907,10 +915,10 @@ class WorkspaceCliTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(preview["schema"], "astra-managed-session-plan-v1")
+        self.assertEqual(preview["schema"], "counterfoil-managed-session-plan-v1")
         self.assertIsNone(preview["result"]["resolution"]["loadout_id"])
         self.assertNotIn("private launch context", json.dumps(preview))
-        self.assertEqual((self.repository / ".astra/project.json").read_bytes(), before)
+        self.assertEqual((self.repository / ".counterfoil/project.json").read_bytes(), before)
         code, error, _ = self.invoke(
             "session",
             "custom",
@@ -939,10 +947,10 @@ class WorkspaceCliTests(unittest.TestCase):
             "session", "start", str(self.repository), "--work", "file:work/item.json", "--json"
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(legacy["schema"], "astra-work-session-start-plan-v1")
+        self.assertEqual(legacy["schema"], "counterfoil-work-session-start-plan-v1")
         self.assertFalse(self.state.exists())
         session = Store(self.state).create(self.repository, "legacy")
-        with patch("astra_session.cli.shell", return_value=27) as shell:
+        with patch("counterfoil_session.cli.shell", return_value=27) as shell:
             code, _, _ = self.invoke("resume", session["id"])
         self.assertEqual(code, 27)
         shell.assert_called_once()

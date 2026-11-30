@@ -1,4 +1,4 @@
-# Synthetic check contract for Astra 0.3.1
+# Synthetic check contract for Counterfoil 0.3.1
 
 `structural.json` supplies fictional capability, comparison, accounting and learning
 inputs. [schema.json](schema.json) describes the typed check payload; runtime validation
@@ -54,8 +54,8 @@ The tests create temporary adopted and unadopted projects, native logs, registry
 steps and a legacy ledger. They never mutate real business repositories.
 
 
-For strict owner schemas, use the separate `astra-assessment-input-v1` descriptor
-in `.astra/review-inputs/NAME.json`; see the [interface](../../../astra_session/INTERFACE.md). Its fields are
+For strict owner schemas, use the separate `counterfoil-assessment-input-v1` descriptor
+in `.counterfoil/review-inputs/NAME.json`; see the [interface](../../../counterfoil_session/INTERFACE.md). Its fields are
 `schema`, exact `project_id`, `work_ref`, `base_source_versions` from a prior
 inspection with the same native sources, `checks`, and optional `method_digest`.
 This descriptor supplies assessment assertions only. It never becomes a second
@@ -64,7 +64,7 @@ work ledger or review authority. Both base sources and descriptor bytes are pinn
 
 `assessment_input_template(project, work_ref, sources=selected_sources,
 checks=check_input)` returns the exact descriptor metadata without creating state.
-A caller must explicitly write the returned JSON into `.astra/review-inputs/`;
+A caller must explicitly write the returned JSON into `.counterfoil/review-inputs/`;
 applying it rechecks all base pins. Omitted checks produce an empty object rather
 than inferred pass conditions.
 

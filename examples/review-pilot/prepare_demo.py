@@ -16,10 +16,10 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 def main() -> None:
     sys.path.insert(0, str(REPOSITORY))
 
-    from astra_session.project import initialize, primitive_store
-    from astra_session.store import Store
+    from counterfoil_session.project import initialize, primitive_store
+    from counterfoil_session.store import Store
 
-    demo_root = Path(tempfile.mkdtemp(prefix="astra-review-demo-")).resolve()
+    demo_root = Path(tempfile.mkdtemp(prefix="counterfoil-review-demo-")).resolve()
     project = demo_root / "synthetic-review"
     project.mkdir(exist_ok=True)
     (project / "docs").mkdir(exist_ok=True)
@@ -211,7 +211,7 @@ def main() -> None:
         shlex.join(
             [
                 sys.executable,
-                str(REPOSITORY / "astra_session/run.py"),
+                str(REPOSITORY / "counterfoil_session/run.py"),
                 "--state-dir",
                 str(store.root),
                 "inspect",

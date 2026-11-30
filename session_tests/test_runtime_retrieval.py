@@ -4,9 +4,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from astra_session.projection import ProjectionBuilder
-from astra_session.runtime_contracts import RequirementBoundary, RuntimeAddress
-from astra_session.runtime_retrieval import RetrievalService, UseGate
+from counterfoil_session.projection import ProjectionBuilder
+from counterfoil_session.runtime_contracts import RequirementBoundary, RuntimeAddress
+from counterfoil_session.runtime_retrieval import RetrievalService, UseGate
 from session_tests.test_projection import ProjectionFixture
 
 
@@ -209,7 +209,7 @@ class RuntimeRetrievalTests(ProjectionFixture):
         self.assertTrue(
             self.view.get_supplement_content(
                 supplement.supplement_id, supplement.digest
-            ).startswith("ASTRA_CONTEXT_SUPPLEMENT_V1\n")
+            ).startswith("COUNTERFOIL_CONTEXT_SUPPLEMENT_V1\n")
         )
 
         self.put(

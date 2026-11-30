@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.repo_fingerprint import (
+from counterfoil_session.repo_fingerprint import (
     KEY_NAME,
     PREFIX,
     fingerprint_key,
@@ -126,7 +126,7 @@ class DescriptorRecheckTests(unittest.TestCase):
         other.chmod(mode)
         real = os.open
         return patch(
-            "astra_session.repo_fingerprint.os.open",
+            "counterfoil_session.repo_fingerprint.os.open",
             lambda path, flags, *a, **k: real(other, flags, *a, **k),
         )
 
@@ -157,7 +157,7 @@ class RepositoryFingerprintTests(unittest.TestCase):
         self.assertNotEqual(a.common_dir, b.common_dir)
         self.assertTrue(a.fingerprint.startswith(PREFIX))
         self.assertEqual(len(a.fingerprint), len(PREFIX) + 32)
-        self.assertNotIn("astra-cli", a.fingerprint)
+        self.assertNotIn("counterfoil-cli", a.fingerprint)
 
     def test_a_different_key_gives_a_different_fingerprint(self) -> None:
         one = repository(self.root / "one", "https://github.com/example-org/example-repo.git")

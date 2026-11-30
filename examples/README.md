@@ -18,7 +18,7 @@ context input. It checks CLI work listing, observer projection and project conte
 The runtime walkthrough is offline and provider-free:
 
 ```sh
-python3 -B examples/runtime-scale/benchmark.py --fixture-only --json /tmp/astra-runtime-fixture.json
+python3 -B examples/runtime-scale/benchmark.py --fixture-only --json /tmp/counterfoil-runtime-fixture.json
 ```
 
 It creates a deterministic temporary replica, checks entity/head/index counts, renders a
@@ -38,7 +38,7 @@ comparison data and prints the local inspector command. It does not start the in
 
 The JSON files in this directory are small domain or record inputs for the standard-library
 reference kernel. They are illustrative data, not expert contracts or universal defaults.
-Use `python3 -B -m astra_harness --help` to inspect the available commands.
+Use `python3 -B -m counterfoil_harness --help` to inspect the available commands.
 
 The `review-pilot` candidate/promoted fields are deliberately legacy-v1 fixture data. They do
 not describe runtime-v2 knowledge state or authorize reuse.

@@ -2,7 +2,7 @@
 
 Three regressions this module pins, in the order a lane actually meets them:
 a read that silently picked one of several project sessions; a worker started
-outside Astra whose native log could only be guessed at; and an installed copy
+outside Counterfoil whose native log could only be guessed at; and an installed copy
 that could not name the source revision it was built from.
 """
 
@@ -18,19 +18,19 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import install as install_module
-from astra_session import project
-from astra_session.cli import main, parser
-from astra_session.launch import (
+from counterfoil_session import install as install_module
+from counterfoil_session import project
+from counterfoil_session.cli import main, parser
+from counterfoil_session.launch import (
     EXTERNAL_VEHICLES,
     claude_log_path,
     observed_launch,
     register_external_worker,
     worker_rows,
 )
-from astra_session.review_cli import dispatch
-from astra_session.session_binding import RefusalKind, SessionBindingRefusal
-from astra_session.store import Store
+from counterfoil_session.review_cli import dispatch
+from counterfoil_session.session_binding import RefusalKind, SessionBindingRefusal
+from counterfoil_session.store import Store
 
 WORK = {"title": "Lane runtime fixture", "evidence": [{"path": "proof.txt"}]}
 
@@ -44,8 +44,8 @@ class LaneRuntimeCase(unittest.TestCase):
         self.project.mkdir()
         project.initialize(self.project)
         (self.project / "proof.txt").write_text("Evidence the fixture can hash.\n")
-        (self.project / "work.astra.json").write_text(json.dumps(WORK))
-        self.ref = "file:work.astra.json"
+        (self.project / "work.counterfoil.json").write_text(json.dumps(WORK))
+        self.ref = "file:work.counterfoil.json"
         self.store = Store(self.root / "state")
         self.session = self.store.project_session(self.project)
 
@@ -88,14 +88,14 @@ class ExplicitSelectionTests(LaneRuntimeCase):
         self.assertIsNone(self.store.read(self.session["id"])["work_ref"])
         # The mapping handed to the command decides; the process environment is not read.
         with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": other["id"]}),
+            patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": other["id"]}),
             redirect_stdout(StringIO()),
         ):
             code = dispatch(
                 parser().parse_args(["work", "select", self.ref]),
                 self.store,
                 self.project,
-                environment={"ASTRA_SESSION_ID": self.session["id"]},
+                environment={"COUNTERFOIL_SESSION_ID": self.session["id"]},
             )
         self.assertEqual(code, 0)
         self.assertEqual(self.store.read(self.session["id"])["work_ref"], self.ref)
@@ -334,7 +334,7 @@ class InstallReceiptTests(unittest.TestCase):
             "revision": "f" * 40,
             "branch": "feat/lane-runtime",
             "status": "dirty",
-            "changed_paths": ["astra_session/cli.py"],
+            "changed_paths": ["counterfoil_session/cli.py"],
             "changed_count": 1,
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -342,15 +342,19 @@ class InstallReceiptTests(unittest.TestCase):
             with patch.object(install_module, "source_revision", return_value=dirty):
                 with self.assertRaisesRegex(ValueError, "uncommitted change"):
                     install_module.install(prefix)
-                self.assertFalse((prefix / "bin/astra").exists())
+                self.assertFalse((prefix / "bin/counterfoil").exists())
                 install_module.install(prefix, allow_dirty=True)
-            receipt = json.loads((prefix / "share/astra/app/install-receipt.json").read_text())
+            receipt = json.loads(
+                (prefix / "share/counterfoil/app/install-receipt.json").read_text()
+            )
             self.assertTrue(receipt["installed_from_dirty_tree"])
             self.assertEqual(receipt["source_status"], "dirty")
             clean = dict(dirty, status="clean", changed_paths=[], changed_count=0)
             with patch.object(install_module, "source_revision", return_value=clean):
                 install_module.install(prefix)
-            receipt = json.loads((prefix / "share/astra/app/install-receipt.json").read_text())
+            receipt = json.loads(
+                (prefix / "share/counterfoil/app/install-receipt.json").read_text()
+            )
             self.assertEqual(receipt["format"], install_module.RECEIPT_FORMAT)
             self.assertEqual(receipt["source_revision"], "f" * 40)
             self.assertEqual(receipt["source_branch"], "feat/lane-runtime")

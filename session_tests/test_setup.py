@@ -1,4 +1,4 @@
-"""Strict, no-write project-local Astra setup previews."""
+"""Strict, no-write project-local Counterfoil setup previews."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import setup
-from astra_session.context_budget import measure_launch_context
-from astra_session.project import (
+from counterfoil_session import setup
+from counterfoil_session.context_budget import measure_launch_context
+from counterfoil_session.project import (
     BRIDGE,
     LEGACY_BRIDGE,
     initialize,
@@ -25,7 +25,7 @@ from astra_session.project import (
     project_context,
     validate_bridges,
 )
-from astra_session.setup import (
+from counterfoil_session.setup import (
     SETUP_END,
     SETUP_START,
     deterministic_setup_proposal,
@@ -49,7 +49,7 @@ class SetupTestCase(unittest.TestCase):
 
     def proposal(self) -> dict:
         return {
-            "schema": "astra-setup-proposal-v1",
+            "schema": "counterfoil-setup-proposal-v1",
             "project_id": self.manifest["project_id"],
             "cards": {
                 "AGENTS.md": "Local agent orientation.",
@@ -139,7 +139,7 @@ class SetupProposalTests(SetupTestCase):
                 "method_revision": context["method_revision"],
                 "method_digest": context["method_digest"],
             },
-            "Astra prompt",
+            "Counterfoil prompt",
             {
                 "project": str(self.project),
                 "project_id": self.manifest["project_id"],
@@ -175,7 +175,7 @@ class SetupPreviewTests(SetupTestCase):
         self.assertIn(SETUP_END, agents["after"])
         self.assertEqual(agents["before_sha256"], _sha256(before[self.project / "AGENTS.md"]))
         self.assertEqual(agents["after_sha256"], _sha256(agents["after"].encode()))
-        self.assertEqual(changes[".astra/SETUP.md"]["action"], "create")
+        self.assertEqual(changes[".counterfoil/SETUP.md"]["action"], "create")
 
     def test_preview_replaces_exactly_one_block_and_preserves_lf_and_crlf_outside_bytes(
         self,
@@ -247,7 +247,7 @@ class SetupPreviewTests(SetupTestCase):
         self.assertEqual(plan["project_id"], load_project(self.project)["project_id"])
         self.assertEqual(
             plan["manifest_sha256"],
-            _sha256((self.project / ".astra/project.json").read_bytes()),
+            _sha256((self.project / ".counterfoil/project.json").read_bytes()),
         )
         self.assertEqual(
             plan["method"]["revision"], project_context(self.project)["method_revision"]
@@ -283,13 +283,13 @@ class SetupPreviewTests(SetupTestCase):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             preview_setup(self.project, self.proposal())
         agents.write_text("restored\n")
-        setup = self.project / ".astra/SETUP.md"
+        setup = self.project / ".counterfoil/SETUP.md"
         setup.write_text("unmanaged local configuration\n")
         with self.assertRaisesRegex(ValueError, "Unmanaged"):
             preview_setup(self.project, self.proposal())
 
     def test_owner_recommendations_never_become_manifest_changes(self) -> None:
-        before = (self.project / ".astra/project.json").read_bytes()
+        before = (self.project / ".counterfoil/project.json").read_bytes()
         proposal = self.proposal()
         proposal["owner_recommendations"] = [
             {"owner": "new owner", "recommendation": "This remains a recommendation."}
@@ -297,10 +297,10 @@ class SetupPreviewTests(SetupTestCase):
 
         plan = preview_setup(self.project, proposal)
 
-        self.assertEqual((self.project / ".astra/project.json").read_bytes(), before)
+        self.assertEqual((self.project / ".counterfoil/project.json").read_bytes(), before)
         self.assertEqual(
             {target["path"] for target in plan["targets"]},
-            {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".astra/SETUP.md"},
+            {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".counterfoil/SETUP.md"},
         )
         self.assertEqual(plan["owner_recommendations"], proposal["owner_recommendations"])
 
@@ -349,7 +349,7 @@ class SetupApplyTests(SetupTestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o640)
         self.assertNotIn(b"\n", path.read_bytes().replace(b"\r\n", b""))
         self.assertEqual(load_project(self.project)["project_id"], self.manifest["project_id"])
-        self.assertFalse((self.project / ".astra/state/.setup-apply.json").exists())
+        self.assertFalse((self.project / ".counterfoil/state/.setup-apply.json").exists())
 
     def test_setup_preserves_all_root_card_surroundings_with_either_bridge(self) -> None:
         for routed in (False, True):
@@ -368,7 +368,7 @@ class SetupApplyTests(SetupTestCase):
                     data = (self.project / name).read_text()
                     self.assertTrue(data.startswith(f"PREFIX {name}\n"))
                     self.assertIn(f"SUFFIX {name}\n", data)
-                    self.assertEqual(data.count("<!-- ASTRA PROJECT START -->"), 1)
+                    self.assertEqual(data.count("<!-- COUNTERFOIL PROJECT START -->"), 1)
                 validate_bridges(self.project.resolve())
 
     def test_every_changed_pin_refuses_before_target_writes(self) -> None:
@@ -377,9 +377,9 @@ class SetupApplyTests(SetupTestCase):
             "CLAUDE.md",
             "GEMINI.md",
             "evidence.md",
-            ".astra/project.json",
-            ".astra/method.json",
-            ".astra/METHOD.md",
+            ".counterfoil/project.json",
+            ".counterfoil/method.json",
+            ".counterfoil/METHOD.md",
         ):
             with self.subTest(name=name):
                 plan = preview_setup(self.project, self.proposal())
@@ -457,7 +457,7 @@ class SetupApplyTests(SetupTestCase):
         plan_file.write_text(json.dumps(plan))
         script = (
             "import json,sys; from pathlib import Path; "
-            "from astra_session.setup import apply_setup; "
+            "from counterfoil_session.setup import apply_setup; "
             "p=json.loads(Path(sys.argv[2]).read_text()); "
             "apply_setup(Path(sys.argv[1]), p, p['plan_digest'])"
         )
@@ -472,10 +472,11 @@ class SetupApplyTests(SetupTestCase):
         self.assertEqual([p.returncode for p in processes].count(0), 1)
         for name, data in before.items():
             (self.project / name).write_bytes(data)
-        (self.project / ".astra/SETUP.md").unlink()
+        (self.project / ".counterfoil/SETUP.md").unlink()
         # A real os._exit bypasses exception handlers after the newly-created target.
         crash = (
-            "import json,os,sys; from pathlib import Path; from astra_session import setup\n"
+            "import json,os,sys; from pathlib import Path; "
+            "from counterfoil_session import setup\n"
             "original=setup._write_text\n"
             "def fail(path,text):\n"
             " original(path,text)\n"
@@ -492,7 +493,7 @@ class SetupApplyTests(SetupTestCase):
         self.assertEqual(result.returncode, 19, result.stderr)
         with self.assertRaisesRegex(ValueError, "setup"):
             load_project(self.project)
-        self.assertTrue((self.project / ".astra/SETUP.md").exists())
+        self.assertTrue((self.project / ".counterfoil/SETUP.md").exists())
         different = copy.deepcopy(plan)
         different["limits"].append("different reviewed plan")
         different["plan_digest"] = _plan_digest(different)
@@ -515,15 +516,15 @@ class SetupApplyTests(SetupTestCase):
         self.assertTrue(self.apply(plan)["applied"])
 
     def test_fresh_clone_state_directory_is_durable_before_target_writes(self) -> None:
-        (self.project / ".astra/state").rename(Path(self.temporary.name) / "saved-state")
+        (self.project / ".counterfoil/state").rename(Path(self.temporary.name) / "saved-state")
         plan = preview_setup(self.project, self.proposal())
         original = setup._write_text
         with patch.object(setup, "_sync_directory", wraps=setup._sync_directory) as synced:
 
             def checked(path: Path, text: str) -> None:
                 parents = [call.args[0] for call in synced.call_args_list]
-                self.assertIn(self.project.resolve() / ".astra", parents)
-                self.assertIn(self.project.resolve() / ".astra/state", parents)
+                self.assertIn(self.project.resolve() / ".counterfoil", parents)
+                self.assertIn(self.project.resolve() / ".counterfoil/state", parents)
                 original(path, text)
 
             with patch.object(setup, "_write_text", side_effect=checked):
@@ -546,7 +547,7 @@ class SetupApplyTests(SetupTestCase):
                     fail_at: int = fail_at,
                 ) -> None:
                     nonlocal calls
-                    journal = self.project / ".astra/state/.setup-apply.json"
+                    journal = self.project / ".counterfoil/state/.setup-apply.json"
                     self.assertTrue(journal.exists())
                     self.assertEqual(
                         json.loads(journal.read_text())["plan_digest"], plan["plan_digest"]
@@ -585,7 +586,7 @@ class SetupApplyTests(SetupTestCase):
         with patch.object(setup, "_write_text", side_effect=external_edit):
             with self.assertRaises((ValueError, RuntimeError, OSError)):
                 self.apply(plan)
-        journal = self.project / ".astra/state/.setup-apply.json"
+        journal = self.project / ".counterfoil/state/.setup-apply.json"
         self.assertTrue(journal.exists())
         self.assertEqual((self.project / "AGENTS.md").read_bytes(), b"external owner change\n")
         before = self.snapshot()
@@ -617,7 +618,7 @@ class SetupProviderTests(SetupTestCase):
             "value = json.dumps(proposal)\n"
             "if mode == 'malformed': value = '{oops'\n"
             "if mode == 'duplicate': value = value[:-1] + "
-            '\', \\"schema\\": \\"astra-setup-proposal-v1\\"}\'\n'
+            '\', \\"schema\\": \\"counterfoil-setup-proposal-v1\\"}\'\n'
             "if mode == 'oversized-card':\n"
             "    proposal['cards']['AGENTS.md'] = 'x' * 16001\n"
             "    value = json.dumps(proposal)\n"
@@ -639,7 +640,7 @@ class SetupProviderTests(SetupTestCase):
         for provider in ("claude", "codex"):
             with (
                 self.subTest(provider=provider),
-                patch.dict(os.environ, {"ASTRA_STATE_DIR": str(state)}),
+                patch.dict(os.environ, {"COUNTERFOIL_STATE_DIR": str(state)}),
                 patch("shutil.which", return_value=str(fake)),
                 patch("subprocess.Popen", wraps=subprocess.Popen) as spawned,
             ):
@@ -726,7 +727,8 @@ class SetupProviderTests(SetupTestCase):
             with (
                 self.subTest(mode=mode),
                 patch.dict(
-                    os.environ, {"ASTRA_STATE_DIR": str(Path(self.temporary.name) / "private")}
+                    os.environ,
+                    {"COUNTERFOIL_STATE_DIR": str(Path(self.temporary.name) / "private")},
                 ),
                 patch("shutil.which", return_value=str(fake)),
                 patch.object(setup, "SETUP_TIMEOUT_SECONDS", 0.2),
@@ -743,7 +745,7 @@ class SetupProviderTests(SetupTestCase):
         (state / "setup").symlink_to(self.project, target_is_directory=True)
         before = set(self.project.iterdir())
         with (
-            patch.dict(os.environ, {"ASTRA_STATE_DIR": str(state)}),
+            patch.dict(os.environ, {"COUNTERFOIL_STATE_DIR": str(state)}),
             patch("shutil.which", return_value=str(self.fake_provider())),
             self.assertRaises(ValueError),
         ):
@@ -753,9 +755,9 @@ class SetupProviderTests(SetupTestCase):
 
 class SetupCliTests(SetupTestCase):
     def test_source_snapshot_races_never_validate_mismatched_model_input(self) -> None:
-        from astra_session.store import Store
+        from counterfoil_session.store import Store
 
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["context"] = ["evidence.md"]
         manifest_path.write_text(json.dumps(manifest))
@@ -822,10 +824,10 @@ class SetupCliTests(SetupTestCase):
                     self.assertNotIn("validated", json.loads(receipt.read_text())["states"])
                 self.assertTrue(all("validated" not in states for states in persisted_states))
                 self.assertEqual(list(store.root.rglob("proposal.json")), [])
-                self.assertFalse((self.project / ".astra/SETUP.md").exists())
+                self.assertFalse((self.project / ".counterfoil/SETUP.md").exists())
 
     def cli(self, arguments: list[str]) -> tuple[int, dict]:
-        from astra_session.cli import main
+        from counterfoil_session.cli import main
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -843,7 +845,7 @@ class SetupCliTests(SetupTestCase):
         return code, json.loads(stdout.getvalue()) if stdout.getvalue().strip() else {}
 
     def test_off_propose_preview_and_digest_pinned_apply_use_real_projects(self) -> None:
-        from astra_session.store import Store
+        from counterfoil_session.store import Store
 
         store = Store(Path(self.temporary.name) / "state")
         session = store.project_session(self.project)
@@ -901,7 +903,7 @@ class SetupCliTests(SetupTestCase):
 
     def refused(self, arguments: list[str], *, environment: dict[str, str] | None = None):
         """Run a setup CLI command that must refuse: (exit code, stdout, stderr)."""
-        from astra_session.cli import main
+        from counterfoil_session.cli import main
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with (
@@ -916,7 +918,7 @@ class SetupCliTests(SetupTestCase):
 
     def test_propose_refusal_exits_one_with_the_kind_and_proposes_nothing(self) -> None:
         # One wiring row: the binding rule itself is specified at Seam 1.
-        from astra_session.store import Store
+        from counterfoil_session.store import Store
 
         store = Store(Path(self.temporary.name) / "state")
         other = Path(self.temporary.name) / "other"
@@ -926,25 +928,26 @@ class SetupCliTests(SetupTestCase):
         propose = ["propose", str(self.project), "--provider", "off", "--json"]
 
         code, output, errors = self.refused(
-            propose, environment={"ASTRA_SESSION_ID": theirs["id"]}
+            propose, environment={"COUNTERFOIL_SESSION_ID": theirs["id"]}
         )
 
         self.assertEqual(code, 1)
         self.assertEqual(
-            json.loads(output), {"schema": "astra-cli-error-v1", "error": "foreign-project"}
+            json.loads(output),
+            {"schema": "counterfoil-cli-error-v1", "error": "foreign-project"},
         )
-        self.assertIn("Astra: ", errors)
+        self.assertIn("Counterfoil: ", errors)
         self.assertIn("Session belongs to a different project", errors)
-        self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID", errors)
         self.assertEqual(list(store.root.rglob("proposal.json")), [])
 
     def test_propose_setup_reads_only_the_environment_it_is_given(self) -> None:
-        from astra_session.session_binding import RefusalKind, SessionBindingRefusal
-        from astra_session.store import Store
+        from counterfoil_session.session_binding import RefusalKind, SessionBindingRefusal
+        from counterfoil_session.store import Store
 
         store = Store(Path(self.temporary.name) / "state")
         session = store.project_session(self.project)
-        named = {"ASTRA_SESSION_ID": session["id"]}
+        named = {"COUNTERFOIL_SESSION_ID": session["id"]}
         with patch.dict(os.environ, named), self.assertRaises(SessionBindingRefusal) as refusal:
             setup.propose_setup(store, self.project, "off", None, environment={})
         self.assertIs(refusal.exception.kind, RefusalKind.EXPLICIT_SESSION_REQUIRED)
@@ -952,7 +955,7 @@ class SetupCliTests(SetupTestCase):
         self.assertEqual(result["budget"]["session"]["id"], session["id"])
 
     def test_changed_source_during_provider_run_refuses_preview(self) -> None:
-        from astra_session.store import Store
+        from counterfoil_session.store import Store
 
         store = Store(Path(self.temporary.name) / "state")
         session = store.project_session(self.project)
@@ -961,7 +964,7 @@ class SetupCliTests(SetupTestCase):
 
         def changed(*args, **kwargs) -> tuple[bytes, int]:
             result = output(*args, **kwargs)
-            with (self.project / ".astra/METHOD.md").open("a") as handle:
+            with (self.project / ".counterfoil/METHOD.md").open("a") as handle:
                 handle.write("\nOwner edited guide during provider execution.\n")
             return result
 
@@ -980,16 +983,16 @@ class SetupCliTests(SetupTestCase):
                 ]
             )
         self.assertNotEqual(code, 0)
-        self.assertFalse((self.project / ".astra/SETUP.md").exists())
+        self.assertFalse((self.project / ".counterfoil/SETUP.md").exists())
         receipts = list(store.root.rglob("receipt.json"))
         self.assertEqual(len(receipts), 1)
         self.assertNotIn("validated", json.loads(receipts[0].read_text())["states"])
         self.assertEqual(list(store.root.rglob("proposal.json")), [])
 
     def test_native_propose_receipts_use_selected_cli_state_and_pin_all_inputs(self) -> None:
-        from astra_session.store import Store
+        from counterfoil_session.store import Store
 
-        manifest = self.project / ".astra/project.json"
+        manifest = self.project / ".counterfoil/project.json"
         value = json.loads(manifest.read_text())
         value["context"] = ["evidence.md"]
         manifest.write_text(json.dumps(value))
@@ -998,7 +1001,7 @@ class SetupCliTests(SetupTestCase):
         fake = SetupProviderTests.fake_provider(self)
         elsewhere = Path(self.temporary.name) / "environment-state"
         with (
-            patch.dict(os.environ, {"ASTRA_STATE_DIR": str(elsewhere)}),
+            patch.dict(os.environ, {"COUNTERFOIL_STATE_DIR": str(elsewhere)}),
             patch("shutil.which", return_value=str(fake)),
         ):
             code, result = self.cli(
@@ -1020,9 +1023,9 @@ class SetupCliTests(SetupTestCase):
                 "AGENTS.md",
                 "CLAUDE.md",
                 "GEMINI.md",
-                ".astra/project.json",
-                ".astra/method.json",
-                ".astra/METHOD.md",
+                ".counterfoil/project.json",
+                ".counterfoil/method.json",
+                ".counterfoil/METHOD.md",
                 "evidence.md",
             },
         )

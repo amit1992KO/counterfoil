@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "title": "Astra exact handoff envelope v1",
+    "title": "Counterfoil exact handoff envelope v1",
     "description": "Wire structure only. verify_handoff also enforces canonical byte equality, exact budget, dependency closure and current persisted assessment/review/source/method binding.",
     "type": "object",
     "additionalProperties": false,
@@ -25,7 +25,7 @@
     ],
     "properties": {
         "schema": {
-            "const": "astra-handoff-v1"
+            "const": "counterfoil-handoff-v1"
         },
         "budget": {
             "type": "integer",
@@ -82,7 +82,7 @@
             ],
             "properties": {
                 "schema": {
-                    "const": "astra-assessment-review-v1"
+                    "const": "counterfoil-assessment-review-v1"
                 },
                 "verdict": {
                     "enum": [
@@ -126,7 +126,7 @@
             ],
             "properties": {
                 "schema": {
-                    "const": "astra-work-snapshot-v1"
+                    "const": "counterfoil-work-snapshot-v1"
                 }
             }
         },

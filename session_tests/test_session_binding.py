@@ -23,11 +23,14 @@ from pathlib import Path
 from types import MappingProxyType
 from unittest.mock import patch
 
-from astra_session.project import initialize, project_context
-from astra_session.project_scope import ProjectRef, resolve_project
-from astra_session.replica import initialize_project_replica, load_or_create_replica
-from astra_session.runtime_migration import apply_runtime_migration, preview_runtime_migration
-from astra_session.session_binding import (
+from counterfoil_session.project import initialize, project_context
+from counterfoil_session.project_scope import ProjectRef, resolve_project
+from counterfoil_session.replica import initialize_project_replica, load_or_create_replica
+from counterfoil_session.runtime_migration import (
+    apply_runtime_migration,
+    preview_runtime_migration,
+)
+from counterfoil_session.session_binding import (
     BindingRequest,
     BindingSource,
     Bound,
@@ -40,9 +43,9 @@ from astra_session.session_binding import (
     names_session,
     require_bound,
 )
-from astra_session.store import Store, current_project_identity
-from astra_session.work_session import WorkSessionIdentity
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.store import Store, current_project_identity
+from counterfoil_session.work_session import WorkSessionIdentity
+from counterfoil_session.work_session_store import WorkSessionStore
 
 
 @dataclass(frozen=True)
@@ -134,31 +137,31 @@ class SessionBindingTests(unittest.TestCase):
 
     @staticmethod
     def runtime_database(project: Path) -> Path:
-        return project / ".astra/state/runtime-v2.db"
+        return project / ".counterfoil/state/runtime-v2.db"
 
     @classmethod
     def _internal(cls, slug: str) -> None:
-        directory = cls.repository / ".astra/projects" / slug
+        directory = cls.repository / ".counterfoil/projects" / slug
         directory.mkdir(parents=True)
         (directory / "METHOD.md").write_text(f"{slug.upper()[0]}_SENTINEL\n")
         (directory / "method.json").write_bytes(
-            (cls.repository / ".astra/method.json").read_bytes()
+            (cls.repository / ".counterfoil/method.json").read_bytes()
         )
         (cls.repository / "content" / slug).mkdir(parents=True)
         (directory / "project.json").write_text(
             json.dumps(
                 {
-                    "schema": "astra-internal-project-v1",
+                    "schema": "counterfoil-internal-project-v1",
                     "project_id": f"project-{slug}",
                     "slug": slug,
                     "display_name": slug.title(),
                     "content_scope": [f"content/{slug}"],
-                    "method_file": f".astra/projects/{slug}/method.json",
-                    "guide_file": f".astra/projects/{slug}/METHOD.md",
+                    "method_file": f".counterfoil/projects/{slug}/method.json",
+                    "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                     "bindings": {
                         "work": {
                             "kind": "sqlite",
-                            "path": f".astra/state/projects/project-{slug}/work.db",
+                            "path": f".counterfoil/state/projects/project-{slug}/work.db",
                         },
                         "evidence": {"kind": "files", "path": f"content/{slug}"},
                     },
@@ -279,7 +282,9 @@ class SessionBindingTests(unittest.TestCase):
                 return None
             return reference[1:] if reference.startswith("!") else ids[reference]
 
-        environment = {} if row.env is None else {"ASTRA_SESSION_ID": resolve(row.env) or ""}
+        environment = (
+            {} if row.env is None else {"COUNTERFOIL_SESSION_ID": resolve(row.env) or ""}
+        )
         before_sessions = len(store.sessions())
         before_invocations = self.invocations(row.target)
         request = BindingRequest(
@@ -904,8 +909,8 @@ class SessionBindingTests(unittest.TestCase):
 
     def test_a_fresh_session_is_bound_to_the_target_project(self) -> None:
         for key, route in (
-            ("plain", ".astra/project.json"),
-            ("alpha", ".astra/projects/alpha/project.json"),
+            ("plain", ".counterfoil/project.json"),
+            ("alpha", ".counterfoil/projects/alpha/project.json"),
         ):
             with self.subTest(target=key):
                 target = self.target(key)
@@ -951,7 +956,7 @@ class SessionBindingTests(unittest.TestCase):
                 )
             self.assertNotIsInstance(caught.exception, SessionBindingRefusal)
         self.assertEqual(self.store.sessions(), [])
-        self.assertFalse((unadopted / ".astra").exists())
+        self.assertFalse((unadopted / ".counterfoil").exists())
 
     def test_require_bound_binds_or_refuses_and_leaves_unbound_to_bind_session(self) -> None:
         session = self.make_session(self.store, "plain")
@@ -982,7 +987,7 @@ class SessionBindingTests(unittest.TestCase):
 
     def test_names_session_follows_the_binding_precedence_sources(self) -> None:
         def request(intent: Intent = I.EXISTING_ONLY, **named: str) -> BindingRequest:
-            environment = {"ASTRA_SESSION_ID": named.pop("env")} if "env" in named else {}
+            environment = {"COUNTERFOIL_SESSION_ID": named.pop("env")} if "env" in named else {}
             return BindingRequest(self.store, intent, environment, project=self.plain, **named)
 
         for label, value, expected in (
@@ -1034,11 +1039,11 @@ class SessionBindingTests(unittest.TestCase):
         cases: tuple[tuple[Row, tuple[str, ...]], ...] = (
             (
                 Row("", I.EXISTING_ONLY, "plain", refused(K.UNKNOWN_SESSION), explicit=unknown),
-                ("is not saved in", "run astra sessions"),
+                ("is not saved in", "run counterfoil sessions"),
             ),
             (
                 Row("", I.EXISTING_ONLY, "plain", refused(K.UNKNOWN_SESSION), explicit="!a/b"),
-                ("Invalid session ID", "run astra sessions"),
+                ("Invalid session ID", "run counterfoil sessions"),
             ),
             (
                 Row(
@@ -1049,7 +1054,7 @@ class SessionBindingTests(unittest.TestCase):
                     sessions=("plain-corrupt",),
                     explicit="plain-corrupt",
                 ),
-                ("cannot be read", "run astra sessions"),
+                ("cannot be read", "run counterfoil sessions"),
             ),
             (
                 Row(
@@ -1093,8 +1098,8 @@ class SessionBindingTests(unittest.TestCase):
                     sessions=("plain", "plain-b"),
                 ),
                 (
-                    "2 Astra sessions are bound to this project",
-                    "Astra does not choose for you",
+                    "2 Counterfoil sessions are bound to this project",
+                    "Counterfoil does not choose for you",
                     "no purpose recorded",
                 ),
             ),
@@ -1106,7 +1111,7 @@ class SessionBindingTests(unittest.TestCase):
                     refused(K.AMBIGUOUS),
                     sessions=("plain", "other"),
                 ),
-                ("2 saved sessions; name one", "Astra does not choose for you"),
+                ("2 saved sessions; name one", "Counterfoil does not choose for you"),
             ),
             (
                 Row(
@@ -1122,11 +1127,11 @@ class SessionBindingTests(unittest.TestCase):
             ),
             (
                 Row("", I.EXISTING_ONLY, None, refused(K.NO_SESSIONS)),
-                ("No sessions yet", "astra open"),
+                ("No sessions yet", "counterfoil open"),
             ),
             (
                 Row("", I.REQUIRE_EXPLICIT, "plain", refused(K.EXPLICIT_SESSION_REQUIRED)),
-                ("--session", "ASTRA_SESSION_ID"),
+                ("--session", "COUNTERFOIL_SESSION_ID"),
             ),
             (
                 Row(
@@ -1162,9 +1167,9 @@ class SessionBindingTests(unittest.TestCase):
 
     def test_every_refusal_names_the_source_and_its_recovery_step(self) -> None:
         for field, source, recovery in (
-            ("explicit", BindingSource.EXPLICIT, "astra sessions"),
-            ("attached", BindingSource.ATTACHED, "astra sessions"),
-            ("env", BindingSource.ENVIRONMENT, "env -u ASTRA_SESSION_ID astra"),
+            ("explicit", BindingSource.EXPLICIT, "counterfoil sessions"),
+            ("attached", BindingSource.ATTACHED, "counterfoil sessions"),
+            ("env", BindingSource.ENVIRONMENT, "env -u COUNTERFOIL_SESSION_ID counterfoil"),
         ):
             for label, session, kind, state in (
                 ("unknown", "!20990101-0000000000", K.UNKNOWN_SESSION, ()),
@@ -1189,7 +1194,7 @@ class SessionBindingTests(unittest.TestCase):
                     self.assertEqual(refusal.source, source)
                     self.assertIn(recovery, str(refusal))
                     if source is BindingSource.ENVIRONMENT:
-                        self.assertIn("ASTRA_SESSION_ID", str(refusal))
+                        self.assertIn("COUNTERFOIL_SESSION_ID", str(refusal))
                     else:
                         self.assertNotIn("env -u", str(refusal))
 
@@ -1206,7 +1211,7 @@ class SessionBindingTests(unittest.TestCase):
         )
         self.assertIn(str(self.repository), str(refusal))
         self.assertIn("project-alpha", str(refusal))
-        self.assertIn("env -u ASTRA_SESSION_ID astra", str(refusal))
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID counterfoil", str(refusal))
         self.assertIn("launch from", str(refusal))
 
     def test_a_legacy_environment_refusal_names_a_project_session_to_set_instead(self) -> None:
@@ -1221,8 +1226,8 @@ class SessionBindingTests(unittest.TestCase):
             )
         )
         self.assertIn("not bound to any Project", str(refusal))
-        self.assertIn("env -u ASTRA_SESSION_ID astra", str(refusal))
-        self.assertIn(f"set ASTRA_SESSION_ID to a session of {self.plain}", str(refusal))
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID counterfoil", str(refusal))
+        self.assertIn(f"set COUNTERFOIL_SESSION_ID to a session of {self.plain}", str(refusal))
         self.assertNotIn("None", str(refusal))
 
     # ---- no hidden reads or writes ----------------------------------------------------
@@ -1230,8 +1235,8 @@ class SessionBindingTests(unittest.TestCase):
     def test_the_process_environment_is_ignored_and_the_mapping_is_not_modified(self) -> None:
         first = self.make_session(self.store, "plain")
         second = self.make_session(self.store, "plain-b")
-        values = {"ASTRA_SESSION_ID": second, "CLAUDE_CODE_SESSION_ID": first}
-        with patch.dict(os.environ, {"ASTRA_SESSION_ID": "garbage/id"}):
+        values = {"COUNTERFOIL_SESSION_ID": second, "CLAUDE_CODE_SESSION_ID": first}
+        with patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": "garbage/id"}):
             before = dict(os.environ)
             result = bind_session(
                 BindingRequest(
@@ -1244,13 +1249,15 @@ class SessionBindingTests(unittest.TestCase):
             self.assertEqual(dict(os.environ), before)
         assert isinstance(result, Bound)
         self.assertEqual((result.session_id, result.source), (second, S.ENVIRONMENT))
-        self.assertEqual(values, {"ASTRA_SESSION_ID": second, "CLAUDE_CODE_SESSION_ID": first})
+        self.assertEqual(
+            values, {"COUNTERFOIL_SESSION_ID": second, "CLAUDE_CODE_SESSION_ID": first}
+        )
 
     def test_an_empty_mapping_ignores_a_session_in_the_process_environment(self) -> None:
         self.make_session(self.store, "plain")
         second = self.make_session(self.store, "plain-b")
         with (
-            patch.dict(os.environ, {"ASTRA_SESSION_ID": second}),
+            patch.dict(os.environ, {"COUNTERFOIL_SESSION_ID": second}),
             self.assertRaises(SessionBindingRefusal) as caught,
         ):
             bind_session(
@@ -1276,7 +1283,7 @@ class SessionBindingTests(unittest.TestCase):
             with self.subTest(intent=intent):
                 for environment in (
                     {},
-                    {"ASTRA_SESSION_ID": self.make_session(self.store, "other")},
+                    {"COUNTERFOIL_SESSION_ID": self.make_session(self.store, "other")},
                 ):
                     try:
                         bind_session(
@@ -1296,8 +1303,9 @@ class SessionBindingTests(unittest.TestCase):
         script = (
             "import json, sys, time\n"
             "from pathlib import Path\n"
-            "from astra_session.session_binding import BindingRequest, Intent, bind_session\n"
-            "from astra_session.store import Store\n"
+            "from counterfoil_session.session_binding import "
+            "BindingRequest, Intent, bind_session\n"
+            "from counterfoil_session.store import Store\n"
             "store, project, gate, ready = (Path(argument) for argument in sys.argv[1:5])\n"
             "ready.touch()\n"
             "while not gate.exists():\n"
@@ -1347,9 +1355,9 @@ class SessionBindingTests(unittest.TestCase):
     def test_entries_can_ask_whether_the_environment_names_a_session(self) -> None:
         for environment, expected in (
             ({}, None),
-            ({"ASTRA_SESSION_ID": ""}, None),
+            ({"COUNTERFOIL_SESSION_ID": ""}, None),
             ({"CLAUDE_CODE_SESSION_ID": "x"}, None),
-            ({"ASTRA_SESSION_ID": "20260101-aaaaaaaaaa"}, "20260101-aaaaaaaaaa"),
+            ({"COUNTERFOIL_SESSION_ID": "20260101-aaaaaaaaaa"}, "20260101-aaaaaaaaaa"),
         ):
             with self.subTest(environment=environment):
                 self.assertEqual(environment_session_id(environment), expected)

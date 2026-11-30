@@ -1,15 +1,15 @@
-# Astra workspace, internal projects, and loadouts
+# Counterfoil workspace, internal projects, and loadouts
 
 ## Outcome
 
-Astra opens on a workspace overview rather than a saved-session list. The overview reports the
-availability and freshness of each adopted repository and Astra project, exposes simple session
+Counterfoil opens on a workspace overview rather than a saved-session list. The overview reports the
+availability and freshness of each adopted repository and Counterfoil project, exposes simple session
 commands, and preserves exact resume access to existing sessions. A default session uses the
 selected project's default loadout without a setup ceremony. A custom session lets the operator
 choose context packages and requested skills before launch.
 
-One repository has one Git lifecycle boundary and one **main Astra project**. It may also contain
-explicit **internal Astra projects**. Each internal project has its own stable identity, private
+One repository has one Git lifecycle boundary and one **main Counterfoil project**. It may also contain
+explicit **internal Counterfoil projects**. Each internal project has its own stable identity, private
 database, saved sessions, managed work sessions, reviews, and loadouts. Internal projects share the
 repository's Git lifecycle; they do not create a nested repository or independently move the
 integration branch.
@@ -19,12 +19,12 @@ preview/apply, integration, publication, or finish requirements.
 
 ## Terms and identity boundaries
 
-- **Workspace**: the read-only aggregate view of repositories and Astra projects known to the local
+- **Workspace**: the read-only aggregate view of repositories and Counterfoil projects known to the local
   installation. It owns no project content.
 - **Repository**: the Git top-level and common-directory identity that owns branch, worktree,
   integration, and publication operations.
-- **Main Astra project**: the compatible project represented by `.astra/project.json`.
-- **Internal Astra project**: a project-scoped identity declared inside the repository. It owns
+- **Main Counterfoil project**: the compatible project represented by `.counterfoil/project.json`.
+- **Internal Counterfoil project**: a project-scoped identity declared inside the repository. It owns
   separate private records and launch context while using the repository's Git lifecycle.
 - **Context source**: one bounded project-owned file eligible to be supplied to a launch.
 - **Context package**: a named, versioned set of context sources with a declared purpose.
@@ -33,14 +33,14 @@ preview/apply, integration, publication, or finish requirements.
 - **Loadout resolution**: the immutable launch-time result containing the project, loadout,
   package, source, digest, and requested-skill pins.
 
-A repository identity, Astra project identity, saved-session identity, managed work-session
+A repository identity, Counterfoil project identity, saved-session identity, managed work-session
 identity, provider conversation, launch, and invocation remain distinct. An internal project ID is
 never derived from its display name or directory name.
 
 ## Project ownership and storage
 
-The existing `.astra/project.json` remains the main project's compatible declaration. Internal
-project declarations are Git-tracked beneath `.astra/projects/<slug>/project.json`, with their
+The existing `.counterfoil/project.json` remains the main project's compatible declaration. Internal
+project declarations are Git-tracked beneath `.counterfoil/projects/<slug>/project.json`, with their
 project method and operating files in the same directory. A declaration contains a stable project
 ID, display name, optional bounded repository-relative content scope, owner mappings, context
 packages, loadouts, and one default loadout ID. Slugs are path labels, not identity or authority.
@@ -63,7 +63,7 @@ creates a repository worktree, and finishes through the same repository owner ch
 project. Its checkout receives a fresh private replica only for that internal project. A logical
 internal project is not treated as a nested Git top level.
 
-The committed main `.astra/project.json` remains the sole owner of the repository's `work_session`
+The committed main `.counterfoil/project.json` remains the sole owner of the repository's `work_session`
 policy, including integration ref, publication mode, remote, and required checks. Internal projects
 inherit but cannot override that policy. Start and finish plans pin the committed root-policy digest
 alongside the internal project identity and declaration digest.
@@ -77,7 +77,7 @@ work-session policy remains `policy-required`.
 
 Project creation is preview/apply and refuses duplicate IDs, duplicate slugs, overlapping ambiguous
 scope rules, unsafe paths, symlinks, unknown owner declarations, or a missing adopted main project.
-The natural-language command `create an Astra project` routes to this deterministic operation. It
+The natural-language command `create a Counterfoil project` routes to this deterministic operation. It
 always produces a preview and requires a separate explicit confirmation carrying the preview
 digest before apply. It never authorizes Git publication, provider actions, or unrelated mutation.
 
@@ -89,8 +89,8 @@ normal checked finish may integrate the declaration; direct creation requires th
 reviewed commit workflow.
 
 The root provider entry cards and managed `AGENTS.md` block route by the project identity pinned in
-the launch snapshot. Main-project launches use `.astra/METHOD.md` and `.astra/project.json`;
-internal-project launches use the named `.astra/projects/<slug>/` method and declaration. The
+the launch snapshot. Main-project launches use `.counterfoil/METHOD.md` and `.counterfoil/project.json`;
+internal-project launches use the named `.counterfoil/projects/<slug>/` method and declaration. The
 rendered launch input explicitly identifies that route and must not embed another project's context.
 Provider discovery of the repository-root instructions is expected, so those instructions must
 describe the routing rule without instructing every launch to load the main project.
@@ -112,7 +112,7 @@ A loadout contains an ID, display name, purpose, ordered package IDs, ordered re
 and revision. Duplicate references, unknown IDs, unsupported provider constraints, and unbounded
 values are rejected. A project may have multiple loadouts but exactly one resolvable default.
 Existing main projects without loadout declarations receive a compatible virtual default that
-contains their current project context and no requested skills; Astra does not rewrite their
+contains their current project context and no requested skills; Counterfoil does not rewrite their
 manifest merely by reading it.
 
 The launch-time resolution expands packages, removes duplicate sources by stable source identity,
@@ -126,20 +126,20 @@ unless the operator explicitly starts a new managed work session.
 
 ## Skill truth and provider boundary
 
-Loadouts request provider-native skills by stable configured name. Astra reports three distinct
+Loadouts request provider-native skills by stable configured name. Counterfoil reports three distinct
 states:
 
 - **selected**: the loadout requested the skill;
-- **supplied**: Astra included an available skill body or provider instruction in the launch input;
+- **supplied**: Counterfoil included an available skill body or provider instruction in the launch input;
 - **provider-confirmed**: a provider-owned receipt or capability explicitly proves activation.
 
 `selected` and `supplied` never imply `provider-confirmed`. If a provider exposes no bounded skill
 discovery or activation evidence, the UI reports loaded state as `unknown`, not available or
-failed. Astra does not install, enable, emulate, or inspect private provider-native skills unless a
+failed. Counterfoil does not install, enable, emulate, or inspect private provider-native skills unless a
 separately versioned provider adapter contract authorizes and proves that operation.
 
 Context supplied as exact embedded prompt/input bytes is reported as **supplied**. A file merely
-present in the provider's working directory is **discoverable**, not supplied. Astra reports
+present in the provider's working directory is **discoverable**, not supplied. Counterfoil reports
 **context fully supplied** when every selected context source was supplied, none was omitted, and
 the accepted context budget was respected. It may report **fully loaded** only when context is fully
 supplied and every requested skill is provider-confirmed. When skill activation is unknown, the UI
@@ -264,7 +264,7 @@ side effect.
 
 ## Compatibility and migration
 
-- `.astra/project.json` and existing saved sessions remain readable without byte changes.
+- `.counterfoil/project.json` and existing saved sessions remain readable without byte changes.
 - Existing projects receive a virtual main-project/default-loadout view until the operator
   explicitly saves new declarations.
 - Legacy saved sessions remain `legacy-unmanaged`; no loadout or internal-project history is
@@ -289,7 +289,7 @@ side effect.
 
 ## Acceptance
 
-- The first TUI screen lists repositories and main/internal Astra projects with typed database,
+- The first TUI screen lists repositories and main/internal Counterfoil projects with typed database,
   freshness, and availability status without mutating them.
 - The current adopted repository appears with zero saved sessions; another repository appears only
   after explicit registry apply and disappears only after explicit registry removal.
@@ -327,5 +327,5 @@ side effect.
   sentinel content from internal project B or the main project's private context.
 - Existing projects and sessions remain readable, and the exact legacy session list is available
   from Resume.
-- `create an Astra project` always returns a preview; only a separate confirmation with its exact
+- `create a Counterfoil project` always returns a preview; only a separate confirmation with its exact
   digest may create declarations, and neither step mutates Git or another project.

@@ -14,10 +14,10 @@ import {
 	scopeEmptyMessage,
 	selectWork,
 	workSelectionEvent,
-} from "../../astra_session/web/workstream_state.js";
+} from "../../counterfoil_session/web/workstream_state.js";
 
 const page = (ref, ids, nextCursor = null) => ({
-	schema: "astra-workstream-page-v1",
+	schema: "counterfoil-workstream-page-v1",
 	scope: { scope: "work", work_ref: ref, saved_session_id: "saved-1" },
 	project_id: "project-1",
 	replica_id: "replica-1",
@@ -223,7 +223,7 @@ test("coverage and empty states distinguish known, partial, and unsupported", ()
 
 test("selection event carries ref and generation; text and graph edges preserve provenance", () => {
 	const event = workSelectionEvent("record:work-a", 7);
-	assert.equal(event.type, "astra:work-selection");
+	assert.equal(event.type, "counterfoil:work-selection");
 	assert.deepEqual(event.detail, { workRef: "record:work-a", generation: 7 });
 	assert.equal(
 		safeText("<img src=x onerror=alert(1)>"),

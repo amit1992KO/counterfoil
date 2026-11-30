@@ -10,23 +10,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session import handoff
-from astra_session.assessment import (
+from counterfoil_session import handoff
+from counterfoil_session.assessment import (
     assert_fresh,
     assess,
     inspect_work,
     review_assessment,
 )
-from astra_session.observer import _safe_text
-from astra_session.project import initialize
+from counterfoil_session.observer import _safe_text
+from counterfoil_session.project import initialize
 
 
 class AssignmentBoundaryTests(unittest.TestCase):
     def test_long_words_and_surrounding_secrets_finish_without_truncation(self) -> None:
         script = """
 import sys
-from astra_session.assessment_sources import public
-from astra_session.observer import _safe_text
+from counterfoil_session.assessment_sources import public
+from counterfoil_session.observer import _safe_text
 word = sys.argv[1] * 30000
 assert public(word) == word
 raw = ("API_KEY='before-value' sk-proj-abcdefghijklmnopqrstuvwx " + word
@@ -78,19 +78,19 @@ class RootDependencyBoundaryTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.project = Path(temporary.name).resolve()
         initialize(self.project)
-        self.owner = self.project / "work.astra.json"
-        self.child = self.project / "child.astra.json"
+        self.owner = self.project / "work.counterfoil.json"
+        self.child = self.project / "child.counterfoil.json"
         self.proof = self.project / "proof.txt"
         self.proof.write_text("Required public evidence " + "ת" * 30000)
         self.child_body = {"evidence": [{"path": "proof.txt", "mandatory": False}]}
         self.child.write_text(json.dumps(self.child_body))
         self.body = {
             "title": "Root dependency fixture",
-            "dependencies": ["file:child.astra.json"],
+            "dependencies": ["file:child.counterfoil.json"],
             "evidence": [{"path": "proof.txt", "mandatory": False}],
         }
         self.owner.write_text(json.dumps(self.body))
-        self.ref = "file:work.astra.json"
+        self.ref = "file:work.counterfoil.json"
 
     def reviewed(self) -> dict:
         receipt = assess(self.project, self.ref, sources=[])
@@ -106,10 +106,10 @@ class RootDependencyBoundaryTests(unittest.TestCase):
 
     def test_root_file_references_capture_and_hash_full_mandatory_closure(self) -> None:
         for dependency in (
-            "file:child.astra.json",
-            "child.astra.json",
-            {"path": "file:child.astra.json"},
-            {"path": "child.astra.json"},
+            "file:child.counterfoil.json",
+            "child.counterfoil.json",
+            {"path": "file:child.counterfoil.json"},
+            {"path": "child.counterfoil.json"},
         ):
             with self.subTest(dependency=dependency):
                 self.body["dependencies"] = [dependency]
@@ -117,7 +117,8 @@ class RootDependencyBoundaryTests(unittest.TestCase):
                 snapshot = inspect_work(self.project, self.ref, sources=[])
                 evidence = {item["ref"]: item for item in snapshot["evidence"]}
                 self.assertEqual(
-                    set(evidence), {"work.astra.json", "child.astra.json", "proof.txt"}
+                    set(evidence),
+                    {"work.counterfoil.json", "child.counterfoil.json", "proof.txt"},
                 )
                 for relative, item in evidence.items():
                     self.assertTrue(item["mandatory"])
@@ -140,12 +141,12 @@ class RootDependencyBoundaryTests(unittest.TestCase):
                     "path": "proof.txt",
                     "declared": "0" * 64,
                     "actual": hashlib.sha256(self.proof.read_bytes()).hexdigest(),
-                    "declaring_owner": "file:child.astra.json",
+                    "declaring_owner": "file:child.counterfoil.json",
                 }
             ],
         )
         finding = next(f for f in receipt["findings"] if f["rule"] == "evidence.hash-mismatch")
-        self.assertEqual(finding["owner"], "file:child.astra.json")
+        self.assertEqual(finding["owner"], "file:child.counterfoil.json")
         self.assertEqual(finding["severity"], "error")
 
     def test_changed_child_invalidates_review_and_handoff(self) -> None:
@@ -172,22 +173,22 @@ class RootDependencyBoundaryTests(unittest.TestCase):
         self.assertTrue(handoff.verify_handoff(self.project, "packet.json")["valid"])
 
     def test_owner_reference_kinds_and_bare_ids_remain_graph_references(self) -> None:
-        refs = ["child-id", "record:child.astra.json", "legacy:child.astra.json"]
+        refs = ["child-id", "record:child.counterfoil.json", "legacy:child.counterfoil.json"]
         self.body["dependencies"] = refs
         self.owner.write_text(json.dumps(self.body))
         snapshot = inspect_work(self.project, self.ref, sources=[])
-        self.assertNotIn("child.astra.json", {e["ref"] for e in snapshot["evidence"]})
+        self.assertNotIn("child.counterfoil.json", {e["ref"] for e in snapshot["evidence"]})
         self.assertTrue(set(refs).issubset({e["target"] for e in snapshot["graph"]["edges"]}))
 
     def test_explicit_root_files_use_existing_path_admission_checks(self) -> None:
-        linked = self.project / "linked.astra.json"
+        linked = self.project / "linked.counterfoil.json"
         linked.symlink_to(self.child)
         for reference in (
-            "file:../outside.astra.json",
-            "file:/outside.astra.json",
-            "file:secret.astra.json",
-            "file:linked.astra.json",
-            "file:missing.astra.json",
+            "file:../outside.counterfoil.json",
+            "file:/outside.counterfoil.json",
+            "file:secret.counterfoil.json",
+            "file:linked.counterfoil.json",
+            "file:missing.counterfoil.json",
             "file:unsupported.bin",
         ):
             with self.subTest(reference=reference):

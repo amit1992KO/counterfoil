@@ -11,9 +11,9 @@ Legacy saved sessions remain readable and carry no invented integration or finis
 history.
 
 Managed work uses an isolated Git worktree and branch created from the exact
-authorized integration target. Its checkout-local Astra replica is fresh; private
+authorized integration target. Its checkout-local Counterfoil replica is fresh; private
 state is not copied from another checkout. The lifecycle and its append-only
-receipts live in Astra's external private session state, outside both the
+receipts live in Counterfoil's external private session state, outside both the
 project's fallback work database and the runtime-v2 database.
 
 The committed project manifest supplies the exact integration branch, explicit

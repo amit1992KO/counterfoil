@@ -10,12 +10,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.project import initialize
-from astra_session.workspace_registry import (
+from counterfoil_session.project import initialize
+from counterfoil_session.workspace_registry import (
     apply_registry_change,
     preview_registry_change,
 )
-from astra_session.workspace_status import workspace_status
+from counterfoil_session.workspace_status import workspace_status
 
 
 def _git(repository: Path, *arguments: str) -> None:

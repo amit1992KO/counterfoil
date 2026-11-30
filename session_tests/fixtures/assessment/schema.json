@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Astra structured check evidence (incomplete owner records allowed)",
+  "title": "Counterfoil structured check evidence (incomplete owner records allowed)",
   "type": "object",
   "properties": {
     "capabilities": {

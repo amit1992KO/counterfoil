@@ -1,6 +1,6 @@
 # Evergreen runtime operations
 
-This is the current operator contract for PRD-424. A project has one logical root runtime
+This is the current operator contract for independent runtimes. A project has one logical root runtime
 and one logical runtime for each explicitly registered Evergreen entity, all backed by one
 replica-local SQLite store. Runtimes are independent in identity, records, invocations,
 projections, messages and checkpoints; they are lazy, so a dormant runtime consumes no
@@ -9,8 +9,8 @@ prompt or a limit on total project knowledge.
 
 ## Entry and focus
 
-`astra` opens the project session picker. In a bonded project, `n` creates a fresh
-project-bound Astra session with project cards and method already resolved. The additive runtime TUI requires explicit `astra tui --project PATH --invocation ID`
+`counterfoil` opens the project session picker. In a bonded project, `n` creates a fresh
+project-bound Counterfoil session with project cards and method already resolved. The additive runtime TUI requires explicit `counterfoil tui --project PATH --invocation ID`
 against an already migrated main project and an exact saved invocation. It does not guess
 the latest invocation, adopt/migrate a project or bootstrap authority on a read. In that TUI,
 `/runtime`, `/entity`, `/messages` and `/why` open read-only runtime views. Selecting another
@@ -20,12 +20,12 @@ retaining the visible thread; it does not copy the previous entity's private pro
 The runtime CLI is explicit and project-bound:
 
 ```text
-astra entity resolve|children|register|reparent|tombstone|restore
-astra runtime status|activate|release|drain
-astra message page|status|enqueue|edit-request|import
-astra projection build|retrieve|why|use-gate
-astra invocation prepare|focus|status
-astra terminal prepare|open|status
+counterfoil entity resolve|children|register|reparent|tombstone|restore
+counterfoil runtime status|activate|release|drain
+counterfoil message page|status|enqueue|edit-request|import
+counterfoil projection build|retrieve|why|use-gate
+counterfoil invocation prepare|focus|status
+counterfoil terminal prepare|open|status
 ```
 
 `records` remains the legacy v1 fallback interface. Registration, reparenting, activation,
@@ -47,13 +47,13 @@ not grant the sender edit rights. Cross-replica imports require an already revie
 
 `terminal prepare --file REQUEST.json --project PATH` preserves its v1 request.
 It verifies exact saved authority/projection bytes and returns
-`astra-terminal-handoff-preview-v1`, `status: manual-preview`, invocation `prepared`,
+`counterfoil-terminal-handoff-preview-v1`, `status: manual-preview`, invocation `prepared`,
 `terminal_opened: false`, `provider_started: false`, `delivery: unknown` and
 `reason_code: capability-selection-required`. It supplies no provider command choices
 and does not open a terminal.
 
 `terminal open --file REQUEST.json --project PATH` is the separate explicit action.
-The strict `astra-terminal-open-request-v1` supplies project/replica, invocation,
+The strict `counterfoil-terminal-open-request-v1` supplies project/replica, invocation,
 expected revision, retry key and explicit provider/version. Existing locally verified,
 version-pinned native capabilities and `RuntimeTerminalService` own the handoff;
 the caller cannot supply executable, argv, environment, scopes or owner grants.
@@ -68,7 +68,7 @@ native terminal handoff was performed during this repair validation.
 If the terminal effect is interrupted after reservation, the invocation is
 `terminal-uncertain`. It cannot be retried blindly: reconcile the receipt explicitly, then
 prepare a new terminal. Provider-native sessions, history and controls remain provider-owned.
-Astra receipts prove only the local handoff and exact local evidence observed. The local
+Counterfoil receipts prove only the local handoff and exact local evidence observed. The local
 validation uses mock capability/version observations and a mock launcher, not a real terminal.
 
 ## Compatibility and limits
@@ -82,7 +82,7 @@ replica fork has a new identity and cannot silently share runtime authority.
 The local reference assumes a trusted same-user host. It does not authenticate arbitrary
 Python callers, isolate credentials, prove provider attention, or infer semantic truth from
 green structural checks. See [provider ownership](PROVIDER-CAPABILITIES.md), the
-[wire interface](../astra_session/INTERFACE.md), and [verification limits](REFERENCE-LIMITS.md).
+[wire interface](../counterfoil_session/INTERFACE.md), and [verification limits](REFERENCE-LIMITS.md).
 
 ## Saved authority and bounded read work
 

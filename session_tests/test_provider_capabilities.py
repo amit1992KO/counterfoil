@@ -7,7 +7,7 @@ import unittest
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
 
-from astra_session.provider_capabilities import capabilities_for
+from counterfoil_session.provider_capabilities import capabilities_for
 
 PROVIDER_NATIVE_FIELDS = (
     "session_identity",
@@ -25,7 +25,7 @@ PROVIDER_BOUNDARY_FIELDS = PROVIDER_NATIVE_FIELDS + (
     "instruction_configuration_discovery",
     "cross_runtime_context_isolation",
 )
-ASTRA_OWNED_FIELDS = (
+COUNTERFOIL_OWNED_FIELDS = (
     "project_replica_runtime_identity",
     "scoped_projection",
     "record_message_continuity",
@@ -133,7 +133,7 @@ class ProviderCapabilitiesTests(unittest.TestCase):
         } - {"provider", "version"}
         self.assertEqual(
             capability_fields,
-            set(PROVIDER_BOUNDARY_FIELDS + ASTRA_OWNED_FIELDS),
+            set(PROVIDER_BOUNDARY_FIELDS + COUNTERFOIL_OWNED_FIELDS),
         )
         provider_probes = {
             "codex": "session_tests/fixtures/providers/codex-0.155.1.json",
@@ -146,14 +146,14 @@ class ProviderCapabilitiesTests(unittest.TestCase):
             ("gemini", "uninstalled"),
         ):
             caps = capabilities_for(provider, version)
-            for field in PROVIDER_BOUNDARY_FIELDS + ASTRA_OWNED_FIELDS:
+            for field in PROVIDER_BOUNDARY_FIELDS + COUNTERFOIL_OWNED_FIELDS:
                 with self.subTest(provider=provider, field=field):
                     capability = getattr(caps, field)
                     self.assertTrue(capability.proof.official_source)
                     self.assertTrue(capability.proof.local_probe)
                     if capability.decision == "build":
-                        self.assertEqual(capability.status, "astra")
-                        self.assertEqual(capability.owner, "astra")
+                        self.assertEqual(capability.status, "counterfoil")
+                        self.assertEqual(capability.owner, "counterfoil")
                         self.assertTrue(capability.transport)
                         self.assertTrue(capability.verified)
                         self.assertEqual(
@@ -163,7 +163,7 @@ class ProviderCapabilitiesTests(unittest.TestCase):
                             "#provider-native-ownership",
                         )
                         self.assertIn(
-                            "test_only_declared_astra_fields_can_be_built",
+                            "test_only_declared_counterfoil_fields_can_be_built",
                             capability.proof.local_probe,
                         )
                     elif capability.decision == "delegate":
@@ -187,25 +187,25 @@ class ProviderCapabilitiesTests(unittest.TestCase):
                             provider_probes[provider],
                         )
 
-    def test_only_declared_astra_fields_can_be_built(self) -> None:
+    def test_only_declared_counterfoil_fields_can_be_built(self) -> None:
         caps = capabilities_for("codex", "0.155.1")
-        for field in ASTRA_OWNED_FIELDS:
+        for field in COUNTERFOIL_OWNED_FIELDS:
             capability = getattr(caps, field)
-            self.assertEqual(capability.status, "astra")
-            self.assertEqual(capability.owner, "astra")
+            self.assertEqual(capability.status, "counterfoil")
+            self.assertEqual(capability.owner, "counterfoil")
             self.assertEqual(
                 capability.proof.local_probe,
                 "python3 -m unittest "
                 "session_tests.test_provider_capabilities.ProviderCapabilitiesTests."
-                "test_only_declared_astra_fields_can_be_built -v",
+                "test_only_declared_counterfoil_fields_can_be_built -v",
             )
         built = {
             field
-            for field in PROVIDER_BOUNDARY_FIELDS + ASTRA_OWNED_FIELDS
+            for field in PROVIDER_BOUNDARY_FIELDS + COUNTERFOIL_OWNED_FIELDS
             if getattr(caps, field).decision == "build"
         }
 
-        self.assertEqual(built, set(ASTRA_OWNED_FIELDS))
+        self.assertEqual(built, set(COUNTERFOIL_OWNED_FIELDS))
 
     def test_unprobed_gemini_capabilities_remain_unsupported(self) -> None:
         caps = capabilities_for("gemini", "uninstalled")
@@ -235,7 +235,7 @@ class ProviderCapabilitiesTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             caps.version = "changed"  # type: ignore[misc]
         with self.assertRaises(FrozenInstanceError):
-            caps.approvals.owner = "astra"  # type: ignore[misc]
+            caps.approvals.owner = "counterfoil"  # type: ignore[misc]
 
     def test_bounded_fixtures_pin_installed_surface_witnesses(self) -> None:
         codex = json.loads((FIXTURES / "codex-0.155.1.json").read_text())

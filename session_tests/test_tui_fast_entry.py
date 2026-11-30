@@ -17,17 +17,17 @@ from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import Input, OptionList
 
-from astra_session.context_budget import PREFLIGHT_ATTACHMENT_ID
-from astra_session.launch import prompt_for
-from astra_session.lifecycle import new_project_session
-from astra_session.primitives import PrimitiveStore
-from astra_session.project import initialize, load_project, revise_method
-from astra_session.setup import SETUP_START
-from astra_session.store import Store
-from astra_session.tui import AstraTui as WorkspaceTui
+from counterfoil_session.context_budget import PREFLIGHT_ATTACHMENT_ID
+from counterfoil_session.launch import prompt_for
+from counterfoil_session.lifecycle import new_project_session
+from counterfoil_session.primitives import PrimitiveStore
+from counterfoil_session.project import initialize, load_project, revise_method
+from counterfoil_session.setup import SETUP_START
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui as WorkspaceTui
 
 
-class AstraTui(WorkspaceTui):
+class CounterfoilTui(WorkspaceTui):
     """Exercise historical setup/fresh-entry flows from the explicit Resume route."""
 
     @asynccontextmanager
@@ -47,18 +47,20 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         initialize(self.project)
         self.store = Store(self.root / "state")
         # These boundaries can execute external model CLIs. All local services stay real.
-        guard = patch.object(AstraTui, "_answer", side_effect=AssertionError("_answer"))
+        guard = patch.object(CounterfoilTui, "_answer", side_effect=AssertionError("_answer"))
         guard.start()
         self.addCleanup(guard.stop)
         for boundary in ("ask_guide", "launch"):
-            guard = patch(f"astra_session.tui.{boundary}", side_effect=AssertionError(boundary))
+            guard = patch(
+                f"counterfoil_session.tui.{boundary}", side_effect=AssertionError(boundary)
+            )
             guard.start()
             self.addCleanup(guard.stop)
 
     async def test_budget_exposes_exact_prompt_and_unknown_surfaces_at_all_sizes(self) -> None:
         # Catches missing budget presentation or falsely measured provider surfaces.
         for size in ((60, 20), (80, 24), (120, 32)):
-            app = AstraTui(self.store, self.project)
+            app = CounterfoilTui(self.store, self.project)
             async with app.run_test(size=size) as pilot:
                 await pilot.press("n", "ctrl+p")
                 self.assertIn("heuristic", str(app.query_one("#focus-scope").render()))
@@ -109,9 +111,9 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
                 for p in self.project.rglob("*")
                 if p.is_file()
             }
-            app = AstraTui(self.store, self.project)
+            app = CounterfoilTui(self.store, self.project)
             with patch(
-                "astra_session.setup.run_setup_provider",
+                "counterfoil_session.setup.run_setup_provider",
                 side_effect=AssertionError("provider started"),
             ):
                 async with app.run_test(size=size) as pilot:
@@ -173,8 +175,8 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             release.wait(5)
             raise ValueError("synthetic provider refusal")
 
-        app = AstraTui(self.store, self.project)
-        with patch("astra_session.setup.run_setup_provider", side_effect=delayed):
+        app = CounterfoilTui(self.store, self.project)
+        with patch("counterfoil_session.setup.run_setup_provider", side_effect=delayed):
             async with app.run_test(size=(60, 20)) as pilot:
                 await pilot.press("n", "ctrl+s")
                 self.assertEqual(app.view, "setup")
@@ -191,7 +193,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_setup_apply_failure_retains_plan_and_exact_cli_recovery(self) -> None:
         # Catches recovery depending on project loading or losing the reviewed plan.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s")
             self.assertEqual(app.view, "setup")
@@ -207,13 +209,13 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((self.project / "AGENTS.md").read_text(), "external edit\n")
             self.assertEqual(json.loads(app.setup_plan_path.read_text()), plan)
             detail = str(app.query_one("#setup-detail").render())
-            self.assertIn(f"astra setup apply {shlex.quote(str(self.project))}", detail)
+            self.assertIn(f"counterfoil setup apply {shlex.quote(str(self.project))}", detail)
             self.assertIn(f"--plan {shlex.quote(str(app.setup_plan_path))}", detail)
             self.assertIn(f"--expected-plan-digest {plan['plan_digest']}", detail)
 
     async def test_pending_apply_recovery_reopens_without_loading_project(self) -> None:
         # A persisted apply journal must not hide the same-session recovery plan.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
@@ -221,11 +223,11 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("a")
             app.query_one("#setup-confirm", Input).value = plan["plan_digest"][:12]
             with patch(
-                "astra_session.setup._sync_directory", side_effect=OSError("sync failed")
+                "counterfoil_session.setup._sync_directory", side_effect=OSError("sync failed")
             ):
                 await pilot.press("enter")
                 await app.workers.wait_for_complete()
-            journal = self.project / ".astra/state/.setup-apply.json"
+            journal = self.project / ".counterfoil/state/.setup-apply.json"
             self.assertTrue(journal.is_file())
             with self.assertRaisesRegex(ValueError, "setup"):
                 load_project(self.project)
@@ -247,7 +249,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retained_setup_refuses_rebound_saved_session(self) -> None:
         # Reopening a retained plan cannot bypass its saved session project identity.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
@@ -265,7 +267,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         # Generation uses a newer source snapshot than opening; both UI surfaces must match it.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s")
             initial = str(app.query_one("#setup-ledger").render())
@@ -289,7 +291,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_setup_confirmation_restores_visible_scroll_focus(self) -> None:
         # Escape must leave keyboard scrolling on visible details in a narrow drilldown.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
@@ -303,14 +305,14 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
     async def test_setup_target_diff_and_pending_apply_block_navigation(self) -> None:
         # Catches applying the wrong session or hiding a transaction in progress.
         entered, release = threading.Event(), threading.Event()
-        from astra_session.setup import apply_setup
+        from counterfoil_session.setup import apply_setup
 
         def delayed_apply(*args):
             entered.set()
             release.wait(5)
             return apply_setup(*args)
 
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
@@ -319,10 +321,10 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             detail = str(app.query_one("#setup-detail").render())
             self.assertIn("--- AGENTS.md (before)", detail)
             self.assertIn("+++ AGENTS.md (after)", detail)
-            self.assertIn("+<!-- ASTRA LOCAL SETUP START -->", detail)
+            self.assertIn("+<!-- COUNTERFOIL LOCAL SETUP START -->", detail)
             await pilot.press("a")
             app.query_one("#setup-confirm", Input).value = app.setup_plan["plan_digest"][:12]
-            with patch("astra_session.tui.apply_setup", side_effect=delayed_apply):
+            with patch("counterfoil_session.tui.apply_setup", side_effect=delayed_apply):
                 await pilot.press("enter")
                 await pilot.pause()
                 self.assertTrue(entered.is_set())
@@ -333,7 +335,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_setup_recovery_copy_refuses_symlink_into_project_before_apply(self) -> None:
         # Catches private recovery storage escaping into an unapproved project path.
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n", "ctrl+s", "enter")
             await app.workers.wait_for_complete()
@@ -352,7 +354,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         session = new_project_session(self.store, self.project)
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("s")
             self.assertEqual(app.view, "setup")
@@ -365,7 +367,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         old = new_project_session(self.store, self.project)
-        app = AstraTui(self.store, self.project)
+        app = CounterfoilTui(self.store, self.project)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("n")
             self.assertEqual(app.view, "home")
@@ -405,7 +407,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unbonded_new_keeps_project_form_and_typing_isolated(self) -> None:
         new_project_session(self.store, self.project)
-        app = AstraTui(self.store)
+        app = CounterfoilTui(self.store)
         async with app.run_test() as pilot:
             await pilot.press("n")
             self.assertEqual(app.view, "create")
@@ -418,7 +420,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.store.read(app.session_id)["purpose"], "n")
 
     async def test_context_search_drilldown_refresh_and_literal_metadata_fit(self) -> None:
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["context"] = ["[red]context.txt"]
         manifest_path.write_text(json.dumps(manifest))
@@ -427,7 +429,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         (self.project / "CLAUDE.md").unlink()
         for size in ((60, 20), (80, 24), (120, 32)):
             with self.subTest(size=size):
-                app = AstraTui(self.store, self.project)
+                app = CounterfoilTui(self.store, self.project)
                 async with app.run_test(size=size) as pilot:
                     await pilot.press("n", "/", "c", "o", "n", "t", "e", "x", "t", "enter")
                     self.assertEqual(app.view, "context")
@@ -474,7 +476,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bootstrap_editable_parent_preserves_existing_destination(self) -> None:
         parent = self.root / "new-parent"
-        app = AstraTui(self.store)
+        app = CounterfoilTui(self.store)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("b")
             self.assertEqual(app.view, "bootstrap")
@@ -487,7 +489,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             name.focus()
             await pilot.press("enter")
             self.assertEqual(app.view, "home")
-            self.assertTrue((parent / "new-project/.astra/project.json").is_file())
+            self.assertTrue((parent / "new-project/.counterfoil/project.json").is_file())
             self.assertEqual(
                 self.store.read(app.session_id)["project"], str(parent / "new-project")
             )
@@ -508,14 +510,14 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.store.sessions()), 1)
 
     async def test_bootstrap_reports_created_project_when_session_storage_refuses(self) -> None:
-        app = AstraTui(self.store)
+        app = CounterfoilTui(self.store)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("b")
             app.query_one("#bootstrap-parent", Input).value = str(self.root)
             app.query_one("#bootstrap-name", Input).value = "state"
             await pilot.press("enter")
             self.assertEqual(app.view, "bootstrap")
-            self.assertTrue((self.root / "state/.astra/project.json").is_file())
+            self.assertTrue((self.root / "state/.counterfoil/project.json").is_file())
             self.assertIsNone(app.session_id)
             self.assertEqual(self.store.sessions(), [])
             notice = str(app.query_one("#bootstrap-notice").render())
@@ -526,7 +528,7 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         target = self.root / "retained project"
-        app = AstraTui(self.store)
+        app = CounterfoilTui(self.store)
         async with app.run_test(size=(60, 20)) as pilot:
             await pilot.press("b")
             app.query_one("#bootstrap-parent", Input).value = str(self.root)
@@ -542,15 +544,15 @@ class FastEntryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.view, "bootstrap")
             self.assertIsNone(app.session_id)
             self.assertEqual(self.store.sessions(), [])
-            self.assertTrue((target / ".astra/.adoption.json").is_file())
+            self.assertTrue((target / ".counterfoil/.adoption.json").is_file())
             notice = str(app.query_one("#bootstrap-notice").render())
             self.assertIn(str(target), notice)
             self.assertIn("retained", notice)
             self.assertIn("disk full", notice)
-            self.assertIn(f"astra init {shlex.quote(str(target))}", notice)
+            self.assertIn(f"counterfoil init {shlex.quote(str(target))}", notice)
             initialize(target)
-            self.assertFalse((target / ".astra/.adoption.json").exists())
-            self.assertTrue((target / ".astra/project.json").is_file())
+            self.assertFalse((target / ".counterfoil/.adoption.json").exists())
+            self.assertTrue((target / ".counterfoil/project.json").is_file())
             name.value = "another-project"
             name.focus()
             await pilot.press("enter")

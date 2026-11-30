@@ -1,4 +1,4 @@
-# Astra in the terminal
+# Counterfoil in the terminal
 
 The TUI opens on a read-only **Workspace** overview. It lists only the current adopted
 repository and explicitly registered repositories, with exact project identity, availability,
@@ -8,6 +8,9 @@ activate a runtime, write Git state, or create a session. The layout keeps the p
 selected-project detail, and action hints visible at 60×20, 80×24, and 120×32.
 
 ![Synthetic 0.8.0 Workspace start preview with a normalized managed digest field](images/tui/17-work-session-start.svg)
+
+Captures labeled historical below predate the rename and show the project's earlier name,
+Astra.
 
 From Workspace, **r** opens the preserved saved-session picker (Resume), **n** starts a
 default managed-session preview, **c** selects a saved loadout or ad hoc package/skill IDs
@@ -26,12 +29,12 @@ preview. Apply revalidates the displayed plan; stale source, checkout, or declar
 are refused. The TUI does not substitute an unmanaged session if Work or provider is missing.
 A skill marked selected or supplied is not provider-confirmed activation; where that evidence
 is absent, the display says **activation unknown**. Omitted source bytes remain explicit.
-The built-in `astra-work-session` skill is pinned and supplied for managed launch; only a
+The built-in `counterfoil-work-session` skill is pinned and supplied for managed launch; only a
 provider-native event could establish that the provider loaded or used it.
 
 Workspace also counts blocked managed lifecycles, without turning a failed finish preview
 into a finish receipt. The current TUI has no finish form: use the explicit
-`astra session finish` and `astra session recover` CLI previews, revisions, digests and retry
+`counterfoil session finish` and `counterfoil session recover` CLI previews, revisions, digests and retry
 keys. `local-only` never asserts a remote publish; `remote-required` requires a verified
 non-force push before local main advances. Cleanup is separate and retains the finished
 work checkout and private state. The capture below shows a synthetic blocked lifecycle
@@ -49,19 +52,19 @@ The preserved Resume and prompt-first work views continue to use the same saved 
 assignments, guide, evidence, and native provider boundary described below. Their design
 draws on [Lazygit](https://github.com/jesseduffield/lazygit),
 [K9s](https://k9scli.io/), [OpenCode](https://opencode.ai/docs/tui/), and
-[Gum](https://github.com/charmbracelet/gum); Astra's contract remains exact project identity,
+[Gum](https://github.com/charmbracelet/gum); Counterfoil's contract remains exact project identity,
 cited evidence, and explicit operator action.
 
 ## Open a session
 
 ![Historical synthetic Resume picker at 112 by 28 cells, showing legacy new and bootstrap keys](images/tui/08-bonded-launcher.svg)
 
-Bare `astra` opens Workspace on an interactive terminal with Textual installed. Press **r**
+Bare `counterfoil` opens Workspace on an interactive terminal with Textual installed. Press **r**
 for Resume. If the current directory belongs to an adopted project, that project's saved
 sessions appear first there. **Tab** toggles between this project and all saved projects;
 `/` filters the visible rows by purpose, path, or ID. **Enter** resumes the highlighted
 exact session. The lower detail line shows its full ID and path. Rows are ordered by
-recorded creation time; Astra does not claim a session is currently live or recently used.
+recorded creation time; Counterfoil does not claim a session is currently live or recently used.
 
 A valid coordination session appears once in the picker. Its child IDs remain separate internally and can be launched only within their exact project context. Resuming a saved session starts the bounded guide described below; opening a native provider requires an explicit action. Entry does not change the work selected for the next launch.
 
@@ -83,13 +86,13 @@ Press **b** on the launcher to bootstrap a project. Edit the parent directory (i
 
 If adoption succeeds but session creation fails, the form names the created project and the session error. The adopted directory is retained for recovery.
 If a database error interrupts adoption, the form names the retained target and shows an exact
-`astra init PATH` recovery command to use after resolving the database error.
+`counterfoil init PATH` recovery command to use after resolving the database error.
 
 ![Historical synthetic 0.7.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
 
 Press **m** for a coordination session:
 
-Use **Space** or **Enter** to choose two or more exact adopted paths; **a** adds a path absent from saved sessions. **Tab** moves to the optional purpose and **Enter** creates. Astra validates each project's identity before creating children and refuses duplicates. The current project, when selected, is the first active child. Coordination stores references and an active child ID; it does not merge methods, work, assessments, or permissions.
+Use **Space** or **Enter** to choose two or more exact adopted paths; **a** adds a path absent from saved sessions. **Tab** moves to the optional purpose and **Enter** creates. Counterfoil validates each project's identity before creating children and refuses duplicates. The current project, when selected, is the first active child. Coordination stores references and an active child ID; it does not merge methods, work, assessments, or permissions.
 
 ## Work in one active project
 
@@ -97,7 +100,7 @@ The top lines name the active project, saved session, method revision, and exact
 
 The visible brief names its source IDs, one suggested next action, and an unresolved limit. The full answer is available through `/` → **Full AI answer**. A guide answer is a proposal; it never selects work, saves a check, records a review, switches project, or launches a provider. The host validates the guide's cited source IDs before showing its answer.
 
-Type a question directly into **Ask Astra**. `/` opens a searchable action picker. **Tab** opens work; moving the highlight inspects a row, while **Enter** explicitly assigns that exact work reference to the next launch. **Ctrl+P** opens the two-choice native provider picker. Native Claude or Codex temporarily owns the terminal; Astra restores its view on exit. `astra codex` and `astra claude` remain direct bypasses from the shell.
+Type a question directly into **Ask Counterfoil**. `/` opens a searchable action picker. **Tab** opens work; moving the highlight inspects a row, while **Enter** explicitly assigns that exact work reference to the next launch. **Ctrl+P** opens the two-choice native provider picker. Native Claude or Codex temporarily owns the terminal; Counterfoil restores its view on exit. `counterfoil codex` and `counterfoil claude` remain direct bypasses from the shell.
 
 At 60 and 80 columns, the interface remains one column. The prompt, assignment, source IDs, limits, and command hint remain visible. A long path or record can be inspected in the focused help or detail view; display shortening never changes the saved identity. The [80-column capture](images/tui/06-compact-workbench.svg) is included for Orca and terminal-pane comparison.
 
@@ -115,9 +118,9 @@ At 60 and 80 columns, the interface remains one column. The prompt, assignment, 
 | Preview handoff | Check readiness and freshness without writing a handoff packet. |
 | Evidence | Show the saved assessment's digest, freshness, review, findings, and limits. |
 | Switch project | In a coordination session, choose one exact child and refresh its context. |
-| Claude / Codex | Suspend Astra for the native CLI, then return. |
+| Claude / Codex | Suspend Counterfoil for the native CLI, then return. |
 
-The evidence view distinguishes a current or stale structural check from a human review. It lists the latest findings and says what the local check cannot establish. A stale check blocks review until an explicit new check; a saved review remains bound to an exact digest. `astra inspect SESSION_ID` provides deeper local chronology. None of these records proves source truth, unseen provider behavior, or external delivery.
+The evidence view distinguishes a current or stale structural check from a human review. It lists the latest findings and says what the local check cannot establish. A stale check blocks review until an explicit new check; a saved review remains bound to an exact digest. `counterfoil inspect SESSION_ID` provides deeper local chronology. None of these records proves source truth, unseen provider behavior, or external delivery.
 
 In a coordination session, `/` → **Switch project** changes the active child explicitly:
 
@@ -128,7 +131,7 @@ The work list, selected assignment, method pin, assessment, and next guide conte
 The additive runtime workbench is selected explicitly:
 
 ```sh
-astra tui --project /exact/canonical/project --invocation SAVED_INVOCATION_ID
+counterfoil tui --project /exact/canonical/project --invocation SAVED_INVOCATION_ID
 ```
 
 The project must already be migrated and the exact invocation/principal must be saved.
@@ -140,7 +143,7 @@ project, replica, entity, runtime, invocation, registration, local activation, p
 transport evidence separate. In particular, registry `active` means registered and usable, while
 `dormant` means no local actor is observed. Neither state proves a provider is running.
 
-Ordinary work and the input remain primary. One visible Astra conversation can contain multiple
+Ordinary work and the input remain primary. One visible Counterfoil conversation can contain multiple
 immutable invocation segments. Changing focus from A to B and back to A appends attributed
 segments; it does not relabel old text, copy private projection content, or claim that one provider
 conversation crossed the runtime boundary.
@@ -152,7 +155,7 @@ The runtime commands are progressive disclosure:
 | Command | Effect |
 |---|---|
 | `/runtime` | Inspect exact runtime and invocation status. Opening it does not activate a runtime. Migration remains a separately previewed and digest-confirmed action. |
-| `/entity` | Read a bounded entity page. Highlight is inspection-only; Enter sends Task 9's exact `astra-runtime-focus-request-v1` through the exact saved-invocation facade adapter. Focus preserves existing grants and creates an attributed successor; it cannot grant target-owner edit rights. |
+| `/entity` | Read a bounded entity page. Highlight is inspection-only; Enter sends Task 9's exact `counterfoil-runtime-focus-request-v1` through the exact saved-invocation facade adapter. Focus preserves existing grants and creates an attributed successor; it cannot grant target-owner edit rights. |
 | `/messages` | Read bounded envelopes and delivery states. Viewing does not drain a mailbox or start a provider. |
 | `/why` | Inspect projection identity, exact bytes, selected revisions, reasons, freshness, omissions, staged uses, and bounded delivery evidence. It never changes focus. |
 
@@ -167,7 +170,7 @@ operation and one recovery action while leaving ordinary work available:
 
 ![Historical synthetic 60-column staged-use intervention with one recovery action](images/tui/16-staged-context.svg)
 
-The default provider flow is terminal-first and manual. `prepared` means Astra prepared exact local
+The default provider flow is terminal-first and manual. `prepared` means Counterfoil prepared exact local
 handoff material. `launcher-accepted` means the terminal launcher accepted the open request; it
 does not prove a provider command ran. `provider-unobserved` means no native provider event was
 supplied. Authentication, approvals, tools, native history, subagents, compaction, and provider
@@ -196,11 +199,11 @@ A project context change during collection refuses the inventory; refresh to col
 
 ![Historical synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
 
-## Inspect the Astra budget
+## Inspect the Counterfoil budget
 
 The first context row, **Budget and capability evidence**, shows exact UTF-8 prompt bytes,
 the `ceil-utf8-bytes-divided-by-4` heuristic, allocation status and the unknown model window.
-Search `budget` to reach it. The two-line ledger keeps the Astra measurement separate from
+Search `budget` to reach it. The two-line ledger keeps the Counterfoil measurement separate from
 provider-owned context; the provider chooser repeats it. Source details also show byte size
 and `embedded`, `represented`, `provider-discovery` or `not-available` transport. Source sizes
 overlap and cannot be added to recover prompt size. Availability, selected/required/declared,
@@ -222,19 +225,19 @@ headless generation runs in a background worker; **Esc** can return while it run
 are bound to the requesting session and cannot replace another session's plan.
 
 The plan list contains a summary and each proposed target: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`
-and optional `.astra/SETUP.md`. **Enter** drills into scrollable exact diffs, hashes, full plan
+and optional `.counterfoil/SETUP.md`. **Enter** drills into scrollable exact diffs, hashes, full plan
 digest, project/provider identity, budget, omissions, conflicts, limits and owner recommendations.
 At 60×20 and 80×24, detail replaces the list; wider screens show both. Arrow/page keys scroll;
 **Esc** returns one level. **g** returns to provider selection for another explicit generation.
 
 Press **a** to open a separate confirmation field. Enter the displayed 12-character digest
 prefix (or full digest), then **Enter** to apply that exact plan. Wrong text writes nothing;
-**Esc** cancels confirmation. Astra first saves the complete plan privately under
+**Esc** cancels confirmation. Counterfoil first saves the complete plan privately under
 `STATE_ROOT/setup-plans/DIGEST.json`, then calls the same journaled apply service as the CLI.
 Navigation waits for apply to finish. Applying never launches a provider.
 
 On apply failure the plan remains available; summary details contain an exact shell-quoted
-`astra setup apply PROJECT --plan FILE --expected-plan-digest DIGEST` recovery/retry command.
+`counterfoil setup apply PROJECT --plan FILE --expected-plan-digest DIGEST` recovery/retry command.
 Resolve the reported condition first. Changed source or target pins require a new preview;
 do not edit the old plan or discard a pending journal. The shared recovery service preserves
 unknown external bytes and refuses to overwrite them. A saved recovery copy can be used after
@@ -269,9 +272,9 @@ hash checks validate structure and freshness, not the wisdom of the proposed tex
 | Runtime | Type ordinary work · `/runtime` · `/entity` · `/messages` · `/why` · `Enter` focus/More · `m` migration preview · `a` separate confirmation · `Esc` conversation |
 | Focused view | `↑`/`↓` inspect · `Enter` choose · `/` actions · `Esc` return |
 
-`astra --plain` opens the line-oriented shell. Bare `astra` also uses that path if Textual is missing or input/output are not interactive terminals. `astra tui` requires the full-screen interface and reports when it cannot start.
+`counterfoil --plain` opens the line-oriented shell. Bare `counterfoil` also uses that path if Textual is missing or input/output are not interactive terminals. `counterfoil tui` requires the full-screen interface and reports when it cannot start.
 
-For the automatic guide, set `ASTRA_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native Claude and Codex launches default to YOLO permissions, with explicit native permission options taking precedence; see [provider launch details](ASTRA-SESSION.md#provider-injection). The guide's ability to answer does not establish model compliance with injected instructions.
+For the automatic guide, set `COUNTERFOIL_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native Claude and Codex launches default to YOLO permissions, with explicit native permission options taking precedence; see [provider launch details](COUNTERFOIL-SESSION.md#provider-injection). The guide's ability to answer does not establish model compliance with injected instructions.
 
 ## Screenshot provenance
 
@@ -293,4 +296,4 @@ are retained **historical 0.7.0 or earlier** captures; `01`–`07` are **histori
 They do not document the current Workspace first screen. The browser inspector has its own
 temporary authenticated capture script; its PNG is likewise only rendering evidence.
 See [verification](VERIFICATION.md) for the tested boundary and
-[session guide](ASTRA-SESSION.md) for the full CLI.
+[session guide](COUNTERFOIL-SESSION.md) for the full CLI.

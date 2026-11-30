@@ -6,11 +6,11 @@ import unittest
 from pathlib import Path
 from urllib.parse import urlencode
 
-from astra_session.app import make_server
-from astra_session.project import initialize
-from astra_session.runtime_contracts import RuntimeAddress
-from astra_session.runtime_facade import FacadeResponse, RuntimeAuthContext
-from astra_session.store import Store
+from counterfoil_session.app import make_server
+from counterfoil_session.project import initialize
+from counterfoil_session.runtime_contracts import RuntimeAddress
+from counterfoil_session.runtime_facade import FacadeResponse, RuntimeAuthContext
+from counterfoil_session.store import Store
 from session_tests import test_session as api_fixtures
 
 
@@ -43,7 +43,7 @@ class FakeRuntimeFacade:
             "entity-children",
             request,
             {
-                "schema": "astra-runtime-page-v1",
+                "schema": "counterfoil-runtime-page-v1",
                 "items": [],
                 "next_cursor": None,
                 "complete": True,
@@ -54,7 +54,7 @@ class FakeRuntimeFacade:
         return self._reply(
             "runtime-status",
             request,
-            {"schema": "astra-runtime-detail-v1", "active": False},
+            {"schema": "counterfoil-runtime-detail-v1", "active": False},
         )
 
     def message_page(self, request: object) -> FacadeResponse:
@@ -62,7 +62,7 @@ class FakeRuntimeFacade:
             "message-page",
             request,
             {
-                "schema": "astra-runtime-message-page-v1",
+                "schema": "counterfoil-runtime-message-page-v1",
                 "items": [],
                 "next_cursor": None,
                 "complete": True,
@@ -74,7 +74,7 @@ class FakeRuntimeFacade:
             "projection-retrieve",
             request,
             {
-                "schema": "astra-runtime-projection-page-v1",
+                "schema": "counterfoil-runtime-projection-page-v1",
                 "items": [],
                 "next_cursor": None,
                 "complete": True,
@@ -85,7 +85,7 @@ class FakeRuntimeFacade:
         return self._reply(
             "message-enqueue",
             request,
-            {"schema": "astra-runtime-message-receipt-v1", "state": "pending"},
+            {"schema": "counterfoil-runtime-message-receipt-v1", "state": "pending"},
             status=201,
         )
 
@@ -94,7 +94,7 @@ class FakeRuntimeFacade:
             "invocation-focus",
             request,
             {
-                "schema": "astra-runtime-invocation-receipt-v1",
+                "schema": "counterfoil-runtime-invocation-receipt-v1",
                 "state": "terminal-opened",
                 "provider_started": False,
             },
@@ -146,7 +146,7 @@ class RuntimeAPITests(unittest.TestCase):
 
     def message(self, **overrides: object) -> dict[str, object]:
         return {
-            "schema": "astra-runtime-message-request-v1",
+            "schema": "counterfoil-runtime-message-request-v1",
             "project_id": self.auth.project_id,
             "replica_id": self.auth.replica_id,
             "invocation_id": "invocation-1",
@@ -216,7 +216,7 @@ class RuntimeAPITests(unittest.TestCase):
         edit = self.message(message_id="message-2", retry_key="retry-2", kind="edit-request")
         self.assertEqual(self.request("/api/edit-request", edit)[0], 201)
         focus = {
-            "schema": "astra-runtime-focus-request-v1",
+            "schema": "counterfoil-runtime-focus-request-v1",
             "project_id": self.auth.project_id,
             "replica_id": self.auth.replica_id,
             "invocation_id": "invocation-1",

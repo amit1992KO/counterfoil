@@ -1,4 +1,4 @@
-"""astra doctor --repair: digest gate, lock, journal, resume and untouched user state."""
+"""counterfoil doctor --repair: digest gate, lock, journal, resume and untouched user state."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import doctor, doctor_repair
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.doctor import DoctorReport, RepairResult, RepairStep, run_checks
-from astra_session.doctor_repair import apply_repairs
-from astra_session.repo_fingerprint import KEY_NAME, _read_key, fingerprint_key
-from astra_session.skill_install import SkillTarget, install_skill
+from counterfoil_session import doctor, doctor_repair
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.doctor import DoctorReport, RepairResult, RepairStep, run_checks
+from counterfoil_session.doctor_repair import apply_repairs
+from counterfoil_session.repo_fingerprint import KEY_NAME, _read_key, fingerprint_key
+from counterfoil_session.skill_install import SkillTarget, install_skill
 
-SKILL = "astra-work-session"
+SKILL = "counterfoil-work-session"
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | str | None]]:
@@ -55,17 +55,17 @@ class RepairCase(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "git").write_text("#!/bin/sh\nexit 0\n")
         (bin_dir / "git").chmod(0o755)
-        self.user_state = self.root / "xdg" / "astra"
-        self.project_state = self.root / "astra-state"
+        self.user_state = self.root / "xdg" / "counterfoil"
+        self.project_state = self.root / "counterfoil-state"
         self.environ = {
             "PATH": str(bin_dir),
             "XDG_STATE_HOME": str(self.root / "xdg"),
-            "ASTRA_STATE_DIR": str(self.project_state),
+            "COUNTERFOIL_STATE_DIR": str(self.project_state),
         }
         self.cwd = self.root / "work"
         self.cwd.mkdir()
         self.package_root = self.root / "checkout"
-        (self.package_root / "astra_session").mkdir(parents=True)
+        (self.package_root / "counterfoil_session").mkdir(parents=True)
 
     def report(self) -> DoctorReport:
         return run_checks(cwd=self.cwd, environ=self.environ, package_root=self.package_root)
@@ -222,7 +222,7 @@ class ResumeTests(RepairCase):
             with self.assertRaises(KeyboardInterrupt):
                 apply_repairs(report, digest)
         journal = json.loads(self.journal().read_text())
-        self.assertEqual(journal["schema"], "astra-doctor-repair-v1")
+        self.assertEqual(journal["schema"], "counterfoil-doctor-repair-v1")
         self.assertEqual(journal["plan_digest"], digest)
         self.assertEqual(journal["completed"], ["place-skill:claude"])
         self.assertEqual(stat.S_IMODE(self.journal().stat().st_mode), 0o600)
@@ -247,7 +247,7 @@ class ResumeTests(RepairCase):
         report = self.broken()
         digest = self.digest(report)
         stale = {
-            "schema": "astra-doctor-repair-v1",
+            "schema": "counterfoil-doctor-repair-v1",
             "plan_digest": "f" * 64,
             "started_at": "2026-01-01T00:00:00+00:00",
             "plan": [],
@@ -272,7 +272,7 @@ class ResumeTests(RepairCase):
     def test_a_journal_whose_plan_does_not_hash_to_its_digest_is_refused(self) -> None:
         report = self.broken()
         forged = {
-            "schema": "astra-doctor-repair-v1",
+            "schema": "counterfoil-doctor-repair-v1",
             "plan_digest": "a" * 64,
             "started_at": "2026-01-01T00:00:00+00:00",
             "plan": [step.to_json() for step in report.plan],
@@ -291,7 +291,7 @@ class ResumeTests(RepairCase):
         self.journal().write_text(
             json.dumps(
                 {
-                    "schema": "astra-doctor-repair-v1",
+                    "schema": "counterfoil-doctor-repair-v1",
                     "plan_digest": digest,
                     "started_at": "2026-01-01T00:00:00+00:00",
                     "plan": [step.to_json() for step in steps],
@@ -628,7 +628,7 @@ class RobustnessTests(RepairCase):
         self.user_state.chmod(0o700)
         text = json.dumps(
             {
-                "schema": "astra-doctor-repair-v1",
+                "schema": "counterfoil-doctor-repair-v1",
                 "plan_digest": digest,
                 "started_at": "2026-01-01T00:00:00+00:00",
                 "plan": plan,

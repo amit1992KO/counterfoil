@@ -18,18 +18,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.cli import main
-from astra_session.launch import (
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.cli import main
+from counterfoil_session.launch import (
     ProcessProbe,
     _launch_snapshot,
     launch,
     register_external_worker,
 )
-from astra_session.project import initialize
-from astra_session.project_scope import main_project_ref
-from astra_session.replica import load_or_create_replica
-from astra_session.session_orchestration import (
+from counterfoil_session.project import initialize
+from counterfoil_session.project_scope import main_project_ref
+from counterfoil_session.replica import load_or_create_replica
+from counterfoil_session.session_orchestration import (
     ManagedLaunchPhase,
     _write_snapshot,
     acknowledge_external_worker_quiescence,
@@ -37,9 +37,9 @@ from astra_session.session_orchestration import (
     preview_managed_session,
     recover_managed_session,
 )
-from astra_session.store import Store
-from astra_session.work_session_finish import preview_work_session_finish
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.store import Store
+from counterfoil_session.work_session_finish import preview_work_session_finish
+from counterfoil_session.work_session_store import WorkSessionStore
 
 
 def _git(project: Path, *arguments: str) -> None:
@@ -74,13 +74,13 @@ class ManagedLaunchTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
         )
         initialize(self.project, owners=owners)
-        declaration = self.project / ".astra/project.json"
+        declaration = self.project / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["work_session"] = {
             "integration_ref": "refs/heads/main",
@@ -130,7 +130,7 @@ class ManagedLaunchTests(unittest.TestCase):
         )
 
     def use_virtual_default(self) -> None:
-        declaration = self.project / ".astra/project.json"
+        declaration = self.project / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         for field in ("context_packages", "loadouts", "default_loadout_id"):
             manifest.pop(field)
@@ -161,7 +161,7 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertNotIn("Pinned launch context", output)
         preview = json.loads(output)
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             code, output, errors = self.invoke(
                 "session",
@@ -188,12 +188,12 @@ class ManagedLaunchTests(unittest.TestCase):
         self,
     ) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
             )
-        skill = load_builtin_skill("astra-work-session")
+        skill = load_builtin_skill("counterfoil-work-session")
         saved = Store(self.state).read(receipt.saved_session_id)
         snapshot = saved["managed_launch"]
         self.assertIn(skill.text, snapshot["prompt"])
@@ -204,8 +204,8 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_rollback_switch_blocks_managed_launch_before_intent_or_spawn(self) -> None:
         plan = self.preview()
-        with patch.dict(os.environ, {"ASTRA_WORK_SESSION_WRITES": "disabled"}):
-            with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch.dict(os.environ, {"COUNTERFOIL_WORK_SESSION_WRITES": "disabled"}):
+            with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
                 with self.assertRaisesRegex(ValueError, "disabled"):
                     apply_managed_session(
                         plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -216,7 +216,7 @@ class ManagedLaunchTests(unittest.TestCase):
     def test_changed_source_after_preview_never_starts_or_spawns(self) -> None:
         plan = self.preview()
         self.source.write_text("Changed launch context\n")
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             with self.assertRaisesRegex(ValueError, "stale-loadout-resolution"):
                 apply_managed_session(
                     plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -229,7 +229,7 @@ class ManagedLaunchTests(unittest.TestCase):
         plan = self.preview()
         self.assertEqual(
             plan.resolution.project_id,
-            json.loads((self.project / ".astra/project.json").read_text())["project_id"],
+            json.loads((self.project / ".counterfoil/project.json").read_text())["project_id"],
         )
         self.assertEqual(load_or_create_replica(self.project).replica_id, replica.replica_id)
 
@@ -239,7 +239,7 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertEqual(plan.resolution.loadout_id, "default")
         original_source = self.source.read_text()
         self.source.write_text("Changed launch context\n")
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             with self.assertRaisesRegex(ValueError, "stale-loadout-resolution"):
                 apply_managed_session(
                     plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -247,7 +247,7 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertEqual(spawn.call_count, 0)
         self.assertFalse(self.state.exists())
         self.source.write_text(original_source)
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -262,7 +262,7 @@ class ManagedLaunchTests(unittest.TestCase):
     def test_interrupted_intent_stage_retries_without_partial_plan_authority(self) -> None:
         plan = self.preview()
         with patch(
-            "astra_session.session_orchestration._publish_intent_link",
+            "counterfoil_session.session_orchestration._publish_intent_link",
             side_effect=OSError("crash"),
         ):
             with self.assertRaisesRegex(OSError, "crash"):
@@ -272,7 +272,7 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertFalse(
             (self.state / "managed-launch" / f"{plan.work_session_id}.json").exists()
         )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -293,7 +293,7 @@ class ManagedLaunchTests(unittest.TestCase):
         plan = self.preview()
         self.source.unlink()
         self.source.symlink_to(self.root / "owners.json")
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             with self.assertRaisesRegex(ValueError, "stale-loadout-resolution"):
                 apply_managed_session(
                     plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -302,10 +302,10 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_main_launch_ignores_malformed_committed_sibling(self) -> None:
-        sibling = self.project / ".astra/projects/broken/project.json"
+        sibling = self.project / ".counterfoil/projects/broken/project.json"
         sibling.parent.mkdir(parents=True)
         sibling.write_text("not valid JSON\n")
-        declaration = self.project / ".astra/project.json"
+        declaration = self.project / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["context"] = ["context/guide.md"]
         declaration.write_text(json.dumps(manifest) + "\n")
@@ -313,7 +313,7 @@ class ManagedLaunchTests(unittest.TestCase):
         _git(self.project, "commit", "-m", "malformed sibling")
 
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -328,7 +328,7 @@ class ManagedLaunchTests(unittest.TestCase):
         path.parent.mkdir(mode=0o700)
 
         with patch(
-            "astra_session.session_orchestration.os.fsync", side_effect=OSError("crash")
+            "counterfoil_session.session_orchestration.os.fsync", side_effect=OSError("crash")
         ):
             with self.assertRaisesRegex(OSError, "crash"):
                 _write_snapshot(store, snapshot, "launch-id")
@@ -341,7 +341,7 @@ class ManagedLaunchTests(unittest.TestCase):
         original_fsync = os.fsync
         root_identity = os.stat(self.root)
         with patch(
-            "astra_session.session_orchestration.os.fsync", side_effect=OSError("crash")
+            "counterfoil_session.session_orchestration.os.fsync", side_effect=OSError("crash")
         ):
             with self.assertRaisesRegex(OSError, "crash"):
                 _write_snapshot(store, snapshot, "launch-id")
@@ -358,7 +358,9 @@ class ManagedLaunchTests(unittest.TestCase):
                 parent_synced = True
             original_fsync(descriptor)
 
-        with patch("astra_session.session_orchestration.os.fsync", side_effect=observe_fsync):
+        with patch(
+            "counterfoil_session.session_orchestration.os.fsync", side_effect=observe_fsync
+        ):
             _write_snapshot(store, snapshot, "launch-id")
         self.assertTrue(parent_synced)
 
@@ -380,7 +382,8 @@ class ManagedLaunchTests(unittest.TestCase):
             original_fsync(descriptor)
 
         with patch(
-            "astra_session.session_orchestration.os.fsync", side_effect=crash_on_folder_sync
+            "counterfoil_session.session_orchestration.os.fsync",
+            side_effect=crash_on_folder_sync,
         ):
             with self.assertRaisesRegex(OSError, "crash after publishing"):
                 _write_snapshot(store, snapshot, "launch-id")
@@ -398,7 +401,9 @@ class ManagedLaunchTests(unittest.TestCase):
                 folder_synced_on_retry = True
             original_fsync(descriptor)
 
-        with patch("astra_session.session_orchestration.os.fsync", side_effect=observe_fsync):
+        with patch(
+            "counterfoil_session.session_orchestration.os.fsync", side_effect=observe_fsync
+        ):
             self.assertEqual(_write_snapshot(store, snapshot, "launch-id"), path)
         self.assertTrue(folder_synced_on_retry)
 
@@ -423,7 +428,8 @@ class ManagedLaunchTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.session_orchestration.os.fdopen", side_effect=delay_first_writer
+                "counterfoil_session.session_orchestration.os.fdopen",
+                side_effect=delay_first_writer,
             ),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
@@ -438,7 +444,7 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_v2_attachment_refuses_replaced_checkout_before_provider(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -447,14 +453,15 @@ class ManagedLaunchTests(unittest.TestCase):
         checkout.rename(checkout.with_name(checkout.name + "-moved"))
         checkout.mkdir()
         with patch(
-            "astra_session.launch._resolved_provider_command", return_value=["/usr/bin/true"]
+            "counterfoil_session.launch._resolved_provider_command",
+            return_value=["/usr/bin/true"],
         ):
             with self.assertRaisesRegex(ValueError, "checkout"):
                 launch(Store(self.state), receipt.saved_session_id, "gemini")
 
     def test_v2_external_association_rechecks_checkout_after_snapshot(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -467,7 +474,9 @@ class ManagedLaunchTests(unittest.TestCase):
             checkout.mkdir()
             return selected
 
-        with patch("astra_session.launch._launch_snapshot", side_effect=replace_after_snapshot):
+        with patch(
+            "counterfoil_session.launch._launch_snapshot", side_effect=replace_after_snapshot
+        ):
             with self.assertRaisesRegex(ValueError, "checkout"):
                 register_external_worker(
                     Store(self.state),
@@ -479,28 +488,28 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertEqual(len(Store(self.state).read(receipt.saved_session_id)["launches"]), 1)
 
     def test_internal_project_prompt_contains_only_selected_project_context(self) -> None:
-        main = json.loads((self.project / ".astra/project.json").read_text())
+        main = json.loads((self.project / ".counterfoil/project.json").read_text())
         main["context_packages"]["core"]["sources"][0]["path"] = "context/guide.md"
-        (self.project / ".astra/project.json").write_text(json.dumps(main) + "\n")
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(main) + "\n")
         for slug in ("alpha", "beta"):
             content = self.project / "content" / slug
             content.mkdir(parents=True)
             (content / "work.json").write_text('{"title":"Internal"}\n')
             (content / "guide.md").write_text(f"PRIVATE_{slug.upper()}_CONTEXT\n")
-            directory = self.project / ".astra/projects" / slug
+            directory = self.project / ".counterfoil/projects" / slug
             directory.mkdir(parents=True)
             (directory / "METHOD.md").write_text(f"{slug} method\n")
             (directory / "method.json").write_bytes(
-                (self.project / ".astra/method.json").read_bytes()
+                (self.project / ".counterfoil/method.json").read_bytes()
             )
             declaration = {
-                "schema": "astra-internal-project-v1",
+                "schema": "counterfoil-internal-project-v1",
                 "project_id": f"project-{slug}",
                 "slug": slug,
                 "display_name": slug.title(),
                 "content_scope": [f"content/{slug}"],
-                "method_file": f".astra/projects/{slug}/method.json",
-                "guide_file": f".astra/projects/{slug}/METHOD.md",
+                "method_file": f".counterfoil/projects/{slug}/method.json",
+                "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                 "bindings": {"work": {"kind": "files", "path": f"content/{slug}"}},
                 "context_packages": {
                     "core": {
@@ -540,7 +549,7 @@ class ManagedLaunchTests(unittest.TestCase):
             retry_key="alpha-attempt",
             context_byte_limit=10_000,
         )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -549,27 +558,27 @@ class ManagedLaunchTests(unittest.TestCase):
         self.assertIn("PRIVATE_ALPHA_CONTEXT", prompt)
         self.assertNotIn("PRIVATE_BETA_CONTEXT", prompt)
         self.assertNotIn("Pinned launch context", prompt)
-        self.assertIn(".astra/projects/alpha/project.json", prompt)
+        self.assertIn(".counterfoil/projects/alpha/project.json", prompt)
 
     def test_v2_internal_attachment_refuses_changed_replica_identity(self) -> None:
         content = self.project / "content/alpha"
         content.mkdir(parents=True)
         (content / "work.json").write_text('{"title":"Internal"}\n')
         (content / "guide.md").write_text("PRIVATE_ALPHA_CONTEXT\n")
-        directory = self.project / ".astra/projects/alpha"
+        directory = self.project / ".counterfoil/projects/alpha"
         directory.mkdir(parents=True)
         (directory / "METHOD.md").write_text("Alpha method\n")
         (directory / "method.json").write_bytes(
-            (self.project / ".astra/method.json").read_bytes()
+            (self.project / ".counterfoil/method.json").read_bytes()
         )
         declaration = {
-            "schema": "astra-internal-project-v1",
+            "schema": "counterfoil-internal-project-v1",
             "project_id": "project-alpha",
             "slug": "alpha",
             "display_name": "Alpha",
             "content_scope": ["content/alpha"],
-            "method_file": ".astra/projects/alpha/method.json",
-            "guide_file": ".astra/projects/alpha/METHOD.md",
+            "method_file": ".counterfoil/projects/alpha/method.json",
+            "guide_file": ".counterfoil/projects/alpha/METHOD.md",
             "bindings": {"work": {"kind": "files", "path": "content/alpha"}},
             "context_packages": {
                 "core": {
@@ -609,30 +618,33 @@ class ManagedLaunchTests(unittest.TestCase):
             retry_key="alpha-replica-attempt",
             context_byte_limit=10_000,
         )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
             )
         with patch(
-            "astra_session.launch._resolved_provider_command", return_value=["/usr/bin/true"]
+            "counterfoil_session.launch._resolved_provider_command",
+            return_value=["/usr/bin/true"],
         ):
             self.assertEqual(launch(Store(self.state), receipt.saved_session_id, "gemini"), 0)
         identity_path = (
-            Path(plan.start.worktree_path) / ".astra/state/projects/project-alpha/replica.json"
+            Path(plan.start.worktree_path)
+            / ".counterfoil/state/projects/project-alpha/replica.json"
         )
         identity = json.loads(identity_path.read_text())
         identity["replica_id"] = str(uuid.uuid4())
         identity_path.write_text(json.dumps(identity) + "\n")
         with patch(
-            "astra_session.launch._resolved_provider_command", return_value=["/usr/bin/true"]
+            "counterfoil_session.launch._resolved_provider_command",
+            return_value=["/usr/bin/true"],
         ):
             with self.assertRaisesRegex(ValueError, "replica"):
                 launch(Store(self.state), receipt.saved_session_id, "gemini")
 
     def test_unknown_skill_stays_selected_and_retry_never_spawns_twice(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             first = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -655,13 +667,13 @@ class ManagedLaunchTests(unittest.TestCase):
                 / f"{first.launch_id}.json"
             ).read_text()
         )
-        self.assertEqual(snapshot["schema"], "astra-launch-instructions-v2")
+        self.assertEqual(snapshot["schema"], "counterfoil-launch-instructions-v2")
         self.assertIn("Pinned launch context", snapshot["prompt"])
         self.assertEqual(snapshot["work_ref"], "file:work/item.json")
 
     def test_crash_after_spawn_request_requires_observation_without_respawn(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.side_effect = RuntimeError("launcher interrupted")
             with self.assertRaisesRegex(RuntimeError, "launcher interrupted"):
                 apply_managed_session(
@@ -687,20 +699,21 @@ class ManagedLaunchTests(unittest.TestCase):
             return process
 
         inherited = {
-            "ASTRA_SESSION_ID": "parent-session",
-            "ASTRA_LAUNCH_ID": "parent-launch",
-            "ASTRA_PROJECT_ID": "parent-project",
-            "ASTRA_WORK_REF": "file:parent/work.json",
-            "ASTRA_REPLICA_ID": "parent-replica",
-            "ASTRA_RUNTIME_ID": "parent-runtime",
-            "ASTRA_INVOCATION_ID": "parent-invocation",
-            "ASTRA_PROJECTION_PATH": "/parent/projection.txt",
-            "ASTRA_PROJECTION_DIGEST": "0" * 64,
+            "COUNTERFOIL_SESSION_ID": "parent-session",
+            "COUNTERFOIL_LAUNCH_ID": "parent-launch",
+            "COUNTERFOIL_PROJECT_ID": "parent-project",
+            "COUNTERFOIL_WORK_REF": "file:parent/work.json",
+            "COUNTERFOIL_REPLICA_ID": "parent-replica",
+            "COUNTERFOIL_RUNTIME_ID": "parent-runtime",
+            "COUNTERFOIL_INVOCATION_ID": "parent-invocation",
+            "COUNTERFOIL_PROJECTION_PATH": "/parent/projection.txt",
+            "COUNTERFOIL_PROJECTION_DIGEST": "0" * 64,
         }
         with (
             patch.dict(os.environ, inherited),
             patch(
-                "astra_session.session_orchestration._spawn_provider", side_effect=fixture_spawn
+                "counterfoil_session.session_orchestration._spawn_provider",
+                side_effect=fixture_spawn,
             ) as spawn,
         ):
             receipt = apply_managed_session(
@@ -708,24 +721,24 @@ class ManagedLaunchTests(unittest.TestCase):
             )
         environment = spawn.call_args.kwargs["environment"]
         self.assertEqual(json.loads(observed_path.read_text()), environment)
-        self.assertEqual(environment["ASTRA_SESSION_ID"], receipt.saved_session_id)
-        self.assertEqual(environment["ASTRA_LAUNCH_ID"], receipt.launch_id)
-        self.assertEqual(environment["ASTRA_PROJECT_ID"], receipt.project_id)
-        self.assertEqual(environment["ASTRA_WORK_REF"], receipt.work_ref)
+        self.assertEqual(environment["COUNTERFOIL_SESSION_ID"], receipt.saved_session_id)
+        self.assertEqual(environment["COUNTERFOIL_LAUNCH_ID"], receipt.launch_id)
+        self.assertEqual(environment["COUNTERFOIL_PROJECT_ID"], receipt.project_id)
+        self.assertEqual(environment["COUNTERFOIL_WORK_REF"], receipt.work_ref)
         for key in inherited.keys() - {
-            "ASTRA_SESSION_ID",
-            "ASTRA_LAUNCH_ID",
-            "ASTRA_PROJECT_ID",
-            "ASTRA_WORK_REF",
+            "COUNTERFOIL_SESSION_ID",
+            "COUNTERFOIL_LAUNCH_ID",
+            "COUNTERFOIL_PROJECT_ID",
+            "COUNTERFOIL_WORK_REF",
         }:
             self.assertNotIn(key, environment)
 
     def test_initial_unknown_process_identity_stays_unknown_when_probe_improves(self) -> None:
         plan = self.preview()
         with (
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
             patch(
-                "astra_session.session_orchestration.process_probe",
+                "counterfoil_session.session_orchestration.process_probe",
                 return_value=ProcessProbe("unknown"),
             ),
         ):
@@ -740,7 +753,7 @@ class ManagedLaunchTests(unittest.TestCase):
     def test_definite_no_process_spawn_failure_reconciles_and_allows_finish(self) -> None:
         plan = self.preview()
         with patch(
-            "astra_session.session_orchestration._spawn_provider",
+            "counterfoil_session.session_orchestration._spawn_provider",
             side_effect=FileNotFoundError("missing executable"),
         ) as spawn:
             with self.assertRaises(FileNotFoundError):
@@ -780,11 +793,11 @@ class ManagedLaunchTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.session_orchestration._spawn_provider",
+                "counterfoil_session.session_orchestration._spawn_provider",
                 side_effect=PermissionError(13, "refused"),
             ) as spawn,
             patch(
-                "astra_session.session_orchestration._checkpoint",
+                "counterfoil_session.session_orchestration._checkpoint",
                 side_effect=crash_after_failure,
             ),
         ):
@@ -798,7 +811,7 @@ class ManagedLaunchTests(unittest.TestCase):
             if row.kind == "work-session-started"
         ).payload["receipt"]["saved_session_id"]
         self.assertEqual(Store(self.state).read(saved_id)["launches"][0]["status"], "reserved")
-        with patch("astra_session.session_orchestration._spawn_provider") as retry_spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as retry_spawn:
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
         retry_spawn.assert_not_called()
         self.assertEqual(spawn.call_count, 1)
@@ -809,7 +822,7 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_concurrent_exact_retry_has_one_spawn(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [
@@ -833,7 +846,7 @@ class ManagedLaunchTests(unittest.TestCase):
             f"with Path({str(marker)!r}).open('a') as output:\n"
             "    output.write('spawned\\n')\n"
         )
-        declaration = self.project / ".astra/project.json"
+        declaration = self.project / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["providers"] = {
             "probe": {"command": [sys.executable, str(script), "{prompt}"]}
@@ -860,7 +873,7 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_declared_external_quiescence_requires_exact_worker_and_revision(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             managed = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -937,11 +950,11 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_recovery_rejects_reused_pid(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             apply_managed_session(plan, expected_digest=plan.digest, retry_key=plan.retry_key)
         with patch(
-            "astra_session.launch.process_probe",
+            "counterfoil_session.launch.process_probe",
             return_value=ProcessProbe("present", "reused-start"),
         ):
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
@@ -956,15 +969,17 @@ class ManagedLaunchTests(unittest.TestCase):
                 raise RuntimeError("simulated crash")
 
         with (
-            patch("astra_session.session_orchestration._checkpoint", side_effect=interrupt),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch(
+                "counterfoil_session.session_orchestration._checkpoint", side_effect=interrupt
+            ),
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             with self.assertRaisesRegex(RuntimeError, "simulated crash"):
                 apply_managed_session(
                     plan, expected_digest=plan.digest, retry_key=plan.retry_key
                 )
             self.assertEqual(spawn.call_count, 0)
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
         self.assertEqual(spawn.call_count, 1)
@@ -981,12 +996,14 @@ class ManagedLaunchTests(unittest.TestCase):
             if phase is ManagedLaunchPhase.STARTED:
                 raise RuntimeError("simulated start crash")
 
-        with patch("astra_session.session_orchestration._checkpoint", side_effect=interrupt):
+        with patch(
+            "counterfoil_session.session_orchestration._checkpoint", side_effect=interrupt
+        ):
             with self.assertRaisesRegex(RuntimeError, "simulated start crash"):
                 apply_managed_session(
                     plan, expected_digest=plan.digest, retry_key=plan.retry_key
                 )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
         self.assertEqual(recovered.phase, ManagedLaunchPhase.SPAWNED)
@@ -1002,10 +1019,10 @@ class ManagedLaunchTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.session_orchestration._checkpoint",
+                "counterfoil_session.session_orchestration._checkpoint",
                 side_effect=change_after_render,
             ),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             with self.assertRaisesRegex(ValueError, "stale-loadout-resolution"):
                 apply_managed_session(
@@ -1029,8 +1046,11 @@ class ManagedLaunchTests(unittest.TestCase):
                 )
 
         with (
-            patch("astra_session.session_orchestration._checkpoint", side_effect=begin_finish),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch(
+                "counterfoil_session.session_orchestration._checkpoint",
+                side_effect=begin_finish,
+            ),
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             with self.assertRaisesRegex(ValueError, "not active"):
                 apply_managed_session(
@@ -1044,7 +1064,7 @@ class ManagedLaunchTests(unittest.TestCase):
         release_spawn = threading.Event()
         finish_attempted = threading.Event()
         finish_acquired = threading.Event()
-        from astra_session.git_workspace import git_lifecycle_lock
+        from counterfoil_session.git_workspace import git_lifecycle_lock
 
         @contextlib.contextmanager
         def observed_finish_lock(repository):
@@ -1061,9 +1081,13 @@ class ManagedLaunchTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.session_orchestration._spawn_provider", side_effect=held_spawn
+                "counterfoil_session.session_orchestration._spawn_provider",
+                side_effect=held_spawn,
             ),
-            patch("astra_session.work_session_finish.git_lifecycle_lock", observed_finish_lock),
+            patch(
+                "counterfoil_session.work_session_finish.git_lifecycle_lock",
+                observed_finish_lock,
+            ),
             ThreadPoolExecutor(max_workers=2) as executor,
         ):
             launch = executor.submit(
@@ -1100,8 +1124,11 @@ class ManagedLaunchTests(unittest.TestCase):
                 self.source.write_text("Changed after durable spawn request\n")
 
         with (
-            patch("astra_session.session_orchestration._checkpoint", side_effect=change_source),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch(
+                "counterfoil_session.session_orchestration._checkpoint",
+                side_effect=change_source,
+            ),
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             with self.assertRaisesRegex(ValueError, "stale-loadout-resolution"):
                 apply_managed_session(
@@ -1128,10 +1155,10 @@ class ManagedLaunchTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.session_orchestration._checkpoint",
+                "counterfoil_session.session_orchestration._checkpoint",
                 side_effect=pause_after_render,
             ),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             with self.assertRaises(ValueError):
                 apply_managed_session(
@@ -1148,7 +1175,7 @@ class ManagedLaunchTests(unittest.TestCase):
             request_digest=plan.digest,
             retry_key=f"clear-{pause_kind}",
         )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             recovered = recover_managed_session(plan.work_session_id, state_root=self.state)
         self.assertEqual(recovered.phase, ManagedLaunchPhase.SPAWNED)
@@ -1168,8 +1195,10 @@ class ManagedLaunchTests(unittest.TestCase):
                 raise RuntimeError("simulated crash")
 
         with (
-            patch("astra_session.session_orchestration._checkpoint", side_effect=interrupt),
-            patch("astra_session.session_orchestration._spawn_provider") as spawn,
+            patch(
+                "counterfoil_session.session_orchestration._checkpoint", side_effect=interrupt
+            ),
+            patch("counterfoil_session.session_orchestration._spawn_provider") as spawn,
         ):
             spawn.return_value.pid = os.getpid()
             with self.assertRaisesRegex(RuntimeError, "simulated crash"):
@@ -1189,7 +1218,7 @@ class ManagedLaunchTests(unittest.TestCase):
 
     def test_existing_managed_session_resumes_with_pinned_context_without_refresh(self) -> None:
         plan = self.preview()
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             managed = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key
@@ -1199,11 +1228,11 @@ class ManagedLaunchTests(unittest.TestCase):
         with (
             patch.object(Store, "for_launch", side_effect=AssertionError("live refresh")),
             patch(
-                "astra_session.launch.context_inventory",
+                "counterfoil_session.launch.context_inventory",
                 side_effect=AssertionError("live context inventory"),
             ),
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=["/usr/bin/true"],
             ),
         ):
@@ -1211,12 +1240,12 @@ class ManagedLaunchTests(unittest.TestCase):
         session = store.read(managed.saved_session_id)
         attached = session["launches"][-1]
         snapshot = json.loads(Path(attached["instruction_snapshot"]).read_text())
-        self.assertEqual(snapshot["schema"], "astra-launch-instructions-v2")
+        self.assertEqual(snapshot["schema"], "counterfoil-launch-instructions-v2")
         self.assertIn("Pinned launch context", snapshot["prompt"])
         self.assertNotIn("Later edit", snapshot["prompt"])
 
     def test_optional_budget_omission_is_pinned_and_not_fully_supplied(self) -> None:
-        declaration = self.project / ".astra/project.json"
+        declaration = self.project / ".counterfoil/project.json"
         manifest = json.loads(declaration.read_text())
         manifest["context_packages"]["core"]["sources"][0]["required"] = False
         declaration.write_text(json.dumps(manifest) + "\n")
@@ -1230,7 +1259,7 @@ class ManagedLaunchTests(unittest.TestCase):
             retry_key="optional-attempt",
             context_byte_limit=1,
         )
-        with patch("astra_session.session_orchestration._spawn_provider") as spawn:
+        with patch("counterfoil_session.session_orchestration._spawn_provider") as spawn:
             spawn.return_value.pid = os.getpid()
             receipt = apply_managed_session(
                 plan, expected_digest=plan.digest, retry_key=plan.retry_key

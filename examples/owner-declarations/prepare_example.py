@@ -11,12 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from astra_session.observer import snapshot  # noqa: E402
-from astra_session.project import project_context  # noqa: E402
+from counterfoil_session.observer import snapshot  # noqa: E402
+from counterfoil_session.project import project_context  # noqa: E402
 
 
 def main() -> None:
-    root = Path(tempfile.mkdtemp(prefix="astra-owners-example-")).resolve()
+    root = Path(tempfile.mkdtemp(prefix="counterfoil-owners-example-")).resolve()
     project = root / "project"
     (project / "documents/nested").mkdir(parents=True)
     (project / "documents/nested/work.json").write_text(
@@ -36,7 +36,7 @@ def main() -> None:
     config.write_text(
         json.dumps(
             {
-                "schema": "astra-owners-v1",
+                "schema": "counterfoil-owners-v1",
                 "bindings": {
                     "work": {"kind": "files", "path": "documents/nested"},
                     "graph": {"kind": "files", "path": "relationships.txt"},
@@ -47,7 +47,7 @@ def main() -> None:
     )
     command = [
         sys.executable,
-        str(ROOT / "astra_session/run.py"),
+        str(ROOT / "counterfoil_session/run.py"),
         "--state-dir",
         str(root / "state"),
     ]

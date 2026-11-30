@@ -1,4 +1,4 @@
-"""Placing Astra's bundled skill in provider skills directories without clobbering."""
+"""Placing Counterfoil's bundled skill in provider skills directories without clobbering."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.builtin_skill import BuiltinSkill
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.skill_install import (
+from counterfoil_session.builtin_skill import BuiltinSkill
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.skill_install import (
     MARKER_NAME,
     MARKER_SCHEMA,
     SkillTarget,
@@ -26,11 +26,11 @@ from astra_session.skill_install import (
     summary_lines,
 )
 
-NAME = "astra-work-session"
+NAME = "counterfoil-work-session"
 
 
 def older(skill: BuiltinSkill) -> BuiltinSkill:
-    data = b"---\nname: astra-work-session\n---\nAn older bundled copy.\n"
+    data = b"---\nname: counterfoil-work-session\n---\nAn older bundled copy.\n"
     return BuiltinSkill(skill.name, "0", data, hashlib.sha256(data).hexdigest())
 
 
@@ -197,7 +197,7 @@ class OwnershipTests(SkillCase):
 
     def test_target_replaced_during_update_is_not_swapped(self) -> None:
         self.run_once(older(self.skill))
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         real_stage = skill_install._stage
 
@@ -223,7 +223,7 @@ class FailureTests(SkillCase):
         self.assertEqual((user / "SKILL.md").read_bytes(), b"x\n")
 
     def test_unexpected_exception_becomes_a_bounded_error(self) -> None:
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         with patch.object(skill_install, "_place", side_effect=RuntimeError("x" * 500)):
             result = self.run_once()
@@ -236,7 +236,7 @@ class FailureTests(SkillCase):
         real_rmtree = shutil.rmtree
 
         def rmtree(path, *args, **kwargs):
-            if ".astra-work-session-old-" in str(path):
+            if ".counterfoil-work-session-old-" in str(path):
                 raise OSError("busy")
             return real_rmtree(path, *args, **kwargs)
 
@@ -248,14 +248,14 @@ class FailureTests(SkillCase):
         self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
 
     def test_file_added_during_the_swap_is_kept_not_deleted(self) -> None:
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         self.run_once(older(self.skill))
         source = self.skills / NAME
         real_rename = os.rename
 
         def rename(src, dst, *args, **kwargs):
-            if Path(src) == source and ".astra-work-session-old-" in str(dst):
+            if Path(src) == source and ".counterfoil-work-session-old-" in str(dst):
                 (source / "user-notes.md").write_text("mine")
             return real_rename(src, dst, *args, **kwargs)
 
@@ -266,7 +266,9 @@ class FailureTests(SkillCase):
         self.assertIn("previous copy kept at", result.reason or "")
         self.assertIn("it changed during the update", result.reason or "")
         kept = [
-            p for p in self.skills.iterdir() if p.name.startswith(".astra-work-session-old-")
+            p
+            for p in self.skills.iterdir()
+            if p.name.startswith(".counterfoil-work-session-old-")
         ]
         self.assertEqual(len(kept), 1)
         self.assertIn(str(kept[0]), result.reason or "")
@@ -274,7 +276,7 @@ class FailureTests(SkillCase):
         self.assertEqual(self.tree()["SKILL.md"], self.skill.data)
 
     def test_target_appearing_before_rename_is_a_conflict(self) -> None:
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         real_stage = skill_install._stage
 
@@ -304,7 +306,7 @@ class RecoveryTests(SkillCase):
         self.assertEqual(self.run_once().outcome, "installed")
         self.assertEqual((kept / "SKILL.md").read_bytes(), b"edited by user\n")
 
-    def test_edited_marked_leftover_with_astra_name_survives(self) -> None:
+    def test_edited_marked_leftover_with_counterfoil_name_survives(self) -> None:
         kept = self.marked_leftover(f".{NAME}-old-deadbeef", edit=True)
         self.assertEqual(self.run_once().outcome, "installed")
         self.assertEqual((kept / "SKILL.md").read_bytes(), b"edited by user\n")
@@ -452,7 +454,7 @@ class SummaryTests(unittest.TestCase):
                     "path": "/h/.codex/skills/x",
                     "outcome": "conflict",
                     "sha256": None,
-                    "reason": "no Astra marker",
+                    "reason": "no Counterfoil marker",
                 },
                 {
                     "provider": "gemini",
@@ -466,7 +468,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(lines[0], "skill claude: installed /h/.claude/skills/x")
         self.assertIn("left in place", lines[1])
         self.assertIn("move it out of this skills directory", lines[1])
-        self.assertIn("no Astra marker", lines[1])
+        self.assertIn("no Counterfoil marker", lines[1])
         self.assertEqual(lines[2], "skill gemini: provider-absent (no config)")
 
     def test_updated_line_shows_its_reason(self) -> None:
@@ -498,17 +500,19 @@ class InstallIntegrationTests(unittest.TestCase):
         self.codex = self.root / "codex-config"  # absent on purpose
 
     def receipt(self) -> dict:
-        return json.loads((self.prefix / "share/astra/app/install-receipt.json").read_text())
+        return json.loads(
+            (self.prefix / "share/counterfoil/app/install-receipt.json").read_text()
+        )
 
     def test_direct_install_without_targets_records_not_attempted(self) -> None:
-        from astra_session.install import install
+        from counterfoil_session.install import install
 
         install(self.prefix, allow_dirty=True)
         self.assertIsNone(self.receipt()["skill_installs"])
         self.assertEqual(list(self.claude.iterdir()), [])
 
     def test_install_with_targets_records_each_outcome(self) -> None:
-        from astra_session.install import install
+        from counterfoil_session.install import install
 
         targets = skill_targets(
             {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
@@ -528,14 +532,14 @@ class InstallIntegrationTests(unittest.TestCase):
         from contextlib import redirect_stderr
         from io import StringIO
 
-        from astra_session.install import install
+        from counterfoil_session.install import install
 
         targets = skill_targets(
             {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
         )
         with (
             patch(
-                "astra_session.skill_install.record_skill_installs",
+                "counterfoil_session.skill_install.record_skill_installs",
                 side_effect=OSError("disk full"),
             ),
             redirect_stderr(StringIO()) as errors,
@@ -549,7 +553,7 @@ class InstallIntegrationTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
 
-        from astra_session import install as install_module
+        from counterfoil_session import install as install_module
 
         argv = ["install", "--prefix", str(self.prefix), "--allow-dirty", *extra]
         env = {"CLAUDE_CONFIG_DIR": str(self.claude), "CODEX_HOME": str(self.codex)}
@@ -563,13 +567,13 @@ class InstallIntegrationTests(unittest.TestCase):
 
     def test_main_places_skills_and_prints_a_line_per_provider(self) -> None:
         text = self.run_main()
-        self.assertIn("Installed Astra", text)
+        self.assertIn("Installed Counterfoil", text)
         self.assertIn(f"skill claude: installed {self.claude / 'skills' / NAME}", text)
         self.assertIn("skill codex: provider-absent", text)
 
     def test_receipt_failure_does_not_change_the_exit(self) -> None:
         with patch(
-            "astra_session.skill_install.record_skill_installs",
+            "counterfoil_session.skill_install.record_skill_installs",
             side_effect=OSError("disk full"),
         ):
             text = self.run_main()
@@ -579,10 +583,11 @@ class InstallIntegrationTests(unittest.TestCase):
 
     def test_target_resolution_failure_does_not_change_the_exit(self) -> None:
         with patch(
-            "astra_session.skill_install.skill_targets", side_effect=PermissionError("denied")
+            "counterfoil_session.skill_install.skill_targets",
+            side_effect=PermissionError("denied"),
         ):
             text = self.run_main()
-        self.assertIn("Installed Astra", text)
+        self.assertIn("Installed Counterfoil", text)
         self.assertIn("warning: ", text)
 
     def test_place_skills_never_raises_on_unwritable_receipt(self) -> None:
@@ -686,7 +691,7 @@ class PlanParityTests(SkillCase):
         self.assertEqual(installed.outcome, "provider-absent")
 
     def test_error_rows_agree_and_never_raise(self) -> None:
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         with patch.object(skill_install, "_decide", side_effect=OSError(5, "I/O error")):
             planned = plan_skill(self.skill, self.target)
@@ -696,7 +701,7 @@ class PlanParityTests(SkillCase):
         self.assertEqual(installed, planned)
 
     def test_install_skill_decides_through_plan_skill(self) -> None:
-        from astra_session import skill_install
+        from counterfoil_session import skill_install
 
         with patch.object(skill_install, "plan_skill", wraps=skill_install.plan_skill) as spy:
             install_skill(self.skill, [self.target])

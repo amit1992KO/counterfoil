@@ -1,4 +1,4 @@
-"""Exact Astra-owned launch-context measurements."""
+"""Exact Counterfoil-owned launch-context measurements."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.context_budget import (
+from counterfoil_session.context_budget import (
     TokenEstimate,
     estimate_tokens,
     measure_launch_context,
     render_loadout_input,
     source_transport,
 )
-from astra_session.loadouts import LoadoutResolution, SourceOmission, SourceResolution
-from astra_session.project import initialize, load_project
+from counterfoil_session.loadouts import LoadoutResolution, SourceOmission, SourceResolution
+from counterfoil_session.project import initialize, load_project
 
 
 class ContextBudgetTests(unittest.TestCase):
@@ -24,8 +24,8 @@ class ContextBudgetTests(unittest.TestCase):
         self.project = Path("/workspace/project")
         self.manifest = {
             "project_id": "project-123",
-            "method_file": ".astra/method.json",
-            "guide_file": ".astra/METHOD.md",
+            "method_file": ".counterfoil/method.json",
+            "guide_file": ".counterfoil/METHOD.md",
             "context": ["evidence.md"],
         }
         self.session = {
@@ -51,7 +51,7 @@ class ContextBudgetTests(unittest.TestCase):
                     "size_bytes": 20,
                 },
                 {
-                    "path": str(self.project / ".astra/project.json"),
+                    "path": str(self.project / ".counterfoil/project.json"),
                     "role": "project manifest",
                     "availability": "available",
                     "digest": "c" * 64,
@@ -59,7 +59,7 @@ class ContextBudgetTests(unittest.TestCase):
                     "size_bytes": 30,
                 },
                 {
-                    "path": str(self.project / ".astra/METHOD.md"),
+                    "path": str(self.project / ".counterfoil/METHOD.md"),
                     "role": "project guide",
                     "availability": "available",
                     "digest": "d" * 64,
@@ -97,7 +97,7 @@ class ContextBudgetTests(unittest.TestCase):
             (project / "nested/AGENTS.md").write_text("Nested declared context\n")
             owners = Path(temporary) / "owners.json"
             owners.write_text(
-                json.dumps({"schema": "astra-owners-v1", "context": ["nested/AGENTS.md"]})
+                json.dumps({"schema": "counterfoil-owners-v1", "context": ["nested/AGENTS.md"]})
             )
             initialize(project, owners=owners)
             manifest = load_project(project)
@@ -108,15 +108,15 @@ class ContextBudgetTests(unittest.TestCase):
                 "provider-discovery",
             )
             self.assertEqual(
-                source_transport(project / ".astra/project.json", manifest),
+                source_transport(project / ".counterfoil/project.json", manifest),
                 "represented",
             )
             self.assertEqual(
-                source_transport(project / ".astra/method.json", manifest),
+                source_transport(project / ".counterfoil/method.json", manifest),
                 "represented",
             )
             self.assertEqual(
-                source_transport(project / ".astra/METHOD.md", manifest),
+                source_transport(project / ".counterfoil/METHOD.md", manifest),
                 "embedded",
             )
             self.assertEqual(
@@ -125,10 +125,12 @@ class ContextBudgetTests(unittest.TestCase):
             )
             self.assertEqual(source_transport(project / "other.md", manifest), "not-available")
 
-    def test_measurement_reports_only_astra_owned_prompt_and_unknown_surfaces(self) -> None:
+    def test_measurement_reports_only_counterfoil_owned_prompt_and_unknown_surfaces(
+        self,
+    ) -> None:
         report = measure_launch_context(self.session, "שלום 😀", self.inventory)
 
-        self.assertEqual(report["schema"], "astra-context-budget-v1")
+        self.assertEqual(report["schema"], "counterfoil-context-budget-v1")
         self.assertEqual(
             report["session"],
             {

@@ -9,17 +9,17 @@ from pathlib import Path
 
 from textual.widgets import Input, OptionList
 
-from astra_session.runtime_contracts import RuntimeAddress
-from astra_session.runtime_facade import (
+from counterfoil_session.runtime_contracts import RuntimeAddress
+from counterfoil_session.runtime_facade import (
     InvocationFocusRequest,
     MigrationApplyRequest,
     PageRequest,
     ProjectionLookupRequest,
     RuntimeAuthContext,
 )
-from astra_session.store import Store
-from astra_session.tui import AstraTui
-from astra_session.tui_runtime import (
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui
+from counterfoil_session.tui_runtime import (
     ConfirmationState,
     ConversationItem,
     DisplayRow,
@@ -55,7 +55,7 @@ from astra_session.tui_runtime import (
     state_from_projection_response,
     state_from_runtime_response,
 )
-from astra_session.tui_state import runtime_session_pointer
+from counterfoil_session.tui_state import runtime_session_pointer
 
 PROJECT = "project-1"
 REPLICA = "replica-1"
@@ -126,7 +126,7 @@ class RuntimeStateTests(unittest.TestCase):
             {
                 "project_id": PROJECT,
                 "runtime_contract": {
-                    "schema": "astra-runtime-v2",
+                    "schema": "counterfoil-runtime-v2",
                     "replica_id": REPLICA,
                     "runtime_id": "runtime-a",
                 },
@@ -567,7 +567,7 @@ class FakeRuntimePort:
             native_event_id=None,
             native_event_digest=None,
             kind="handoff",
-            actor="astra",
+            actor="counterfoil",
             text="Focus changed to Campaign B; terminal not opened.",
             observed_at="2026-09-22T08:00:04+00:00",
             provider_owned=False,
@@ -582,7 +582,7 @@ class FakeRuntimePort:
                 "project project-capture · replica replica-capture",
                 "3 records · 1 session · no provider",
             ),
-            recovery_action="Run astra runtime migrate after resolving the refusal.",
+            recovery_action="Run counterfoil runtime migrate after resolving the refusal.",
         )
 
     def migration_apply(self, request: MigrationApplyRequest) -> str:
@@ -599,7 +599,7 @@ class RuntimeWidgetTests(unittest.IsolatedAsyncioTestCase):
     async def test_runtime_workbench_fits_all_target_sizes(self) -> None:
         for size in ((60, 20), (80, 24), (120, 32)):
             state = build_capture_state("entity-runtime")
-            app = AstraTui(self.store, runtime_state=state)
+            app = CounterfoilTui(self.store, runtime_state=state)
             async with app.run_test(size=size) as pilot:
                 await pilot.pause()
                 self.assertEqual(app.view, "runtime")
@@ -617,7 +617,7 @@ class RuntimeWidgetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_diagnostics_use_read_ports_and_entity_enter_changes_focus_once(self) -> None:
         port = FakeRuntimePort()
-        app = AstraTui(
+        app = CounterfoilTui(
             self.store,
             runtime_state=build_capture_state("entity-runtime"),
             runtime_services=port,
@@ -645,7 +645,7 @@ class RuntimeWidgetTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 focus.as_dict(),  # type: ignore[union-attr]
                 {
-                    "schema": "astra-runtime-focus-request-v1",
+                    "schema": "counterfoil-runtime-focus-request-v1",
                     "project_id": "project-capture",
                     "replica_id": "replica-capture",
                     "invocation_id": "invocation-a2",
@@ -658,7 +658,7 @@ class RuntimeWidgetTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_migration_uses_its_own_exact_confirmation(self) -> None:
         port = FakeRuntimePort()
-        app = AstraTui(
+        app = CounterfoilTui(
             self.store,
             runtime_state=build_capture_state("entity-runtime"),
             runtime_services=port,

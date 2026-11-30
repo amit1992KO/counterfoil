@@ -9,16 +9,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.assessment import assert_fresh, assess
-from astra_session.assessment_sources import (
+from counterfoil_session.assessment import assert_fresh, assess
+from counterfoil_session.assessment_sources import (
     admitted_path,
     inspect_work,
     list_work,
     work_listing,
 )
-from astra_session.observer import _project_file, snapshot
-from astra_session.owner_config import owner_path
-from astra_session.project import initialize, load_project, project_context
+from counterfoil_session.observer import _project_file, snapshot
+from counterfoil_session.owner_config import owner_path
+from counterfoil_session.project import initialize, load_project, project_context
 
 
 class PortabilityTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class PortabilityTests(unittest.TestCase):
         self.write("policy/local.txt", "Only this project context")
         self.write("graph.txt", "External owner retains its graph")
         declaration = {
-            "schema": "astra-owners-v1",
+            "schema": "counterfoil-owners-v1",
             "bindings": {
                 "work": {"kind": "files", "path": "archive/a"},
                 "graph": {"kind": "files", "path": "graph.txt"},
@@ -67,7 +67,7 @@ class PortabilityTests(unittest.TestCase):
         self.assertTrue(any("Roster coverage undeclared" in s for s in projection["limits"]))
         original = project_context(self.project)
         self.assertIn("Only this project context", original["context"])
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest["profile"] = "arbitrary previous installation label"
         manifest_path.write_text(json.dumps(manifest))
         self.assertEqual(project_context(self.project), original)
@@ -88,10 +88,10 @@ class PortabilityTests(unittest.TestCase):
         invalid = [
             {},
             {"schema": "unknown"},
-            {"schema": "astra-owners-v1", "unknown": 1},
-            {"schema": "astra-owners-v1", "bindings": {"business": {}}},
+            {"schema": "counterfoil-owners-v1", "unknown": 1},
+            {"schema": "counterfoil-owners-v1", "bindings": {"business": {}}},
             *[
-                {"schema": "astra-owners-v1", "bindings": {"work": b}}
+                {"schema": "counterfoil-owners-v1", "bindings": {"work": b}}
                 for b in (
                     {"kind": "files", "path": "missing"},
                     {"kind": "files", "path": "../escape"},
@@ -101,32 +101,35 @@ class PortabilityTests(unittest.TestCase):
                     {"kind": "sqlite", "path": "existing.txt"},
                 )
             ],
-            {"schema": "astra-owners-v1", "context": ["missing.txt"]},
-            {"schema": "astra-owners-v1", "context": ["existing.txt"] * 17},
-            {"schema": "astra-owners-v1", "observation": {"roster": "missing.json"}},
-            {"schema": "astra-owners-v1", "observation": {"ledgers": ["existing.txt"]}},
-            {"schema": "astra-owners-v1", "observation": {"records": "existing.json"}},
+            {"schema": "counterfoil-owners-v1", "context": ["missing.txt"]},
+            {"schema": "counterfoil-owners-v1", "context": ["existing.txt"] * 17},
+            {"schema": "counterfoil-owners-v1", "observation": {"roster": "missing.json"}},
+            {"schema": "counterfoil-owners-v1", "observation": {"ledgers": ["existing.txt"]}},
+            {"schema": "counterfoil-owners-v1", "observation": {"records": "existing.json"}},
         ]
         for document in invalid:
             with self.subTest(document=document), self.assertRaises(ValueError):
                 self.adopt(document)
-            self.assertFalse((self.project / ".astra").exists())
-        for text in ("x" * 64_001, '{"schema":"astra-owners-v1","schema":"astra-owners-v1"}'):
+            self.assertFalse((self.project / ".counterfoil").exists())
+        for text in (
+            "x" * 64_001,
+            '{"schema":"counterfoil-owners-v1","schema":"counterfoil-owners-v1"}',
+        ):
             self.config.write_text(text)
             with self.assertRaises(ValueError):
                 initialize(self.project, owners=self.config)
-            self.assertFalse((self.project / ".astra").exists())
+            self.assertFalse((self.project / ".counterfoil").exists())
         with self.assertRaises(ValueError):
             initialize(self.project, owners=self.project / "missing.json")
-        self.assertFalse((self.project / ".astra").exists())
+        self.assertFalse((self.project / ".counterfoil").exists())
 
     def test_existing_configuration_cannot_be_replaced(self) -> None:
-        first = self.adopt({"schema": "astra-owners-v1"})
+        first = self.adopt({"schema": "counterfoil-owners-v1"})
         self.write("owner.json", '{"title":"Owned elsewhere"}')
         with self.assertRaisesRegex(ValueError, "reconfigured"):
             self.adopt(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "owner.json"}},
                 }
             )
@@ -137,7 +140,7 @@ class PortabilityTests(unittest.TestCase):
         self.write("elsewhere/nested/object.json", '{"title":"Object"}')
         self.adopt(
             {
-                "schema": "astra-owners-v1",
+                "schema": "counterfoil-owners-v1",
                 "bindings": {
                     "work": {"kind": "files", "path": "tracking"},
                     "evidence": {"kind": "files", "path": "elsewhere"},
@@ -153,7 +156,7 @@ class PortabilityTests(unittest.TestCase):
         )
 
     def test_declared_missing_checks_and_undeclared_families_differ(self) -> None:
-        self.adopt({"schema": "astra-owners-v1"})
+        self.adopt({"schema": "counterfoil-owners-v1"})
         owner = self.write("result.json", '{"title":"Simple text edit","checks":{}}')
         result = assess(self.project, "file:result.json", sources=[])
         self.assertFalse(any(f["rule"].endswith(".missing") for f in result["findings"]))
@@ -168,19 +171,19 @@ class PortabilityTests(unittest.TestCase):
 
     def test_unadopted_lookalikes_never_select_owners_or_read_rules(self) -> None:
         for folder in ("registry", "wiki", "lanes", "department", "work"):
-            self.write(folder + "/result.astra.json", '{"title":"Do not enumerate"}')
-        self.write("department/astra-method.md", "DO NOT LOAD")
+            self.write(folder + "/result.counterfoil.json", '{"title":"Do not enumerate"}')
+        self.write("department/counterfoil-method.md", "DO NOT LOAD")
         self.assertEqual(list_work(self.project), [])
         self.assertEqual(snapshot(self.project, [])["sources"], [])
-        result = inspect_work(self.project, "file:work/result.astra.json", sources=[])
+        result = inspect_work(self.project, "file:work/result.counterfoil.json", sources=[])
         self.assertNotIn("DO NOT LOAD", result["context"])
-        self.assertFalse((self.project / ".astra").exists())
+        self.assertFalse((self.project / ".counterfoil").exists())
 
     def cli_listing(self) -> subprocess.CompletedProcess:
         return subprocess.run(
             [
                 sys.executable,
-                str(Path(__file__).resolve().parents[1] / "astra_session/run.py"),
+                str(Path(__file__).resolve().parents[1] / "counterfoil_session/run.py"),
                 "--state-dir",
                 str(self.project.parent / "session-state"),
                 "work",
@@ -201,7 +204,7 @@ class PortabilityTests(unittest.TestCase):
         self.write("shared/broken.json", '{"title":')
         self.adopt(
             {
-                "schema": "astra-owners-v1",
+                "schema": "counterfoil-owners-v1",
                 "bindings": {"work": {"kind": "files", "path": "shared"}},
             }
         )
@@ -222,7 +225,7 @@ class PortabilityTests(unittest.TestCase):
         projection = snapshot(self.project, [])
         self.assertIn("alpha", [lane["id"] for lane in projection["lanes"]])
         self.assertFalse(any("Unsupported work record" in e for e in projection["errors"]))
-        self.assertTrue(any("Malformed Astra record" in e for e in projection["errors"]))
+        self.assertTrue(any("Malformed Counterfoil record" in e for e in projection["errors"]))
         skipped = [
             x for x in projection["limits"] if x.startswith("Record observation skipped")
         ]
@@ -248,7 +251,7 @@ class PortabilityTests(unittest.TestCase):
         self.write(".selected.json", '{"title":"Explicit observation","lane":"beta"}')
         self.adopt(
             {
-                "schema": "astra-owners-v1",
+                "schema": "counterfoil-owners-v1",
                 "bindings": {"work": {"kind": "files", "path": ".records"}},
                 "observation": {"records": [".selected.json"]},
             }

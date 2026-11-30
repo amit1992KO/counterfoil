@@ -11,22 +11,22 @@ import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-from astra_session.project import (
+from counterfoil_session.project import (
     initialize,
     load_project,
     main_project_ref,
     primitive_store_for,
     project_identity,
 )
-from astra_session.project import (
+from counterfoil_session.project import (
     load_project_ref as project_load_ref,
 )
-from astra_session.project_scope import (
+from counterfoil_session.project_scope import (
     list_project_refs,
     load_project_ref,
     resolve_project,
 )
-from astra_session.replica import initialize_project_replica
+from counterfoil_session.replica import initialize_project_replica
 
 
 def snapshot_tree(root: Path) -> dict[str, bytes | None]:
@@ -56,7 +56,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
         *,
         content_scope: list[str] | None = None,
     ) -> Path:
-        directory = self.repository / ".astra" / "projects" / slug
+        directory = self.repository / ".counterfoil" / "projects" / slug
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "METHOD.md").write_text(f"# {slug} method\n")
         (directory / "method.json").write_text('{"revision": 1}\n')
@@ -64,13 +64,13 @@ class InternalProjectResolutionTests(unittest.TestCase):
         declaration.write_text(
             json.dumps(
                 {
-                    "schema": "astra-internal-project-v1",
+                    "schema": "counterfoil-internal-project-v1",
                     "project_id": project_id,
                     "slug": slug,
                     "display_name": slug.title(),
                     "content_scope": content_scope or [f"content/{slug}"],
-                    "method_file": f".astra/projects/{slug}/method.json",
-                    "guide_file": f".astra/projects/{slug}/METHOD.md",
+                    "method_file": f".counterfoil/projects/{slug}/method.json",
+                    "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
                     "bindings": {},
                     "context_packages": {},
                     "loadouts": {},
@@ -81,7 +81,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
         return declaration
 
     def _change(self, folder: str, **changes: object) -> None:
-        path = self.repository / ".astra" / "projects" / folder / "project.json"
+        path = self.repository / ".counterfoil" / "projects" / folder / "project.json"
         payload = json.loads(path.read_text())
         payload.update(changes)
         path.write_text(json.dumps(payload))
@@ -89,7 +89,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
     def _resolve_bounded(self, project_id: str) -> subprocess.CompletedProcess[str]:
         script = (
             "import sys; from pathlib import Path; "
-            "from astra_session.project_scope import resolve_project; "
+            "from counterfoil_session.project_scope import resolve_project; "
             "resolve_project(Path(sys.argv[1]), sys.argv[2])"
         )
         return subprocess.run(
@@ -107,7 +107,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             [ref.project_id for ref in refs],
             [self.main_manifest["project_id"], "project-alpha", "project-beta"],
         )
-        self.assertEqual(refs[0].method_path, self.repository / ".astra/METHOD.md")
+        self.assertEqual(refs[0].method_path, self.repository / ".counterfoil/METHOD.md")
         self.assertEqual(refs[1].content_scope, ("content/alpha",))
         self.assertEqual(snapshot_tree(self.repository), before)
         with self.assertRaises(FrozenInstanceError):
@@ -120,11 +120,11 @@ class InternalProjectResolutionTests(unittest.TestCase):
         self.assertEqual(ref.repository, self.repository.resolve())
         self.assertEqual(
             ref.declaration_path,
-            self.repository / ".astra/projects/alpha/project.json",
+            self.repository / ".counterfoil/projects/alpha/project.json",
         )
         self.assertEqual(
             ref.private_state_root,
-            self.repository / ".astra/state/projects/project-alpha",
+            self.repository / ".counterfoil/state/projects/project-alpha",
         )
         self.assertIsNone(ref.replica_id)
         with self.assertRaisesRegex(ValueError, "replica-required"):
@@ -133,7 +133,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
 
     def test_internal_directory_is_not_a_repository_root(self) -> None:
         with self.assertRaisesRegex(ValueError, "repository-root-required"):
-            resolve_project(self.repository / ".astra/projects/alpha")
+            resolve_project(self.repository / ".counterfoil/projects/alpha")
         with self.assertRaisesRegex(ValueError, "repository-root-required"):
             list_project_refs(self.repository / "content/alpha")
 
@@ -185,7 +185,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             )
 
     def test_resolver_scans_only_direct_project_children(self) -> None:
-        nested = self.repository / ".astra/projects/alpha/nested"
+        nested = self.repository / ".counterfoil/projects/alpha/nested"
         nested.mkdir()
         (nested / "project.json").write_text('{"project_id": "not-a-project"}')
         self.assertEqual(len(list_project_refs(self.repository)), 3)
@@ -212,7 +212,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
         self._change("alpha", work_session={})
         with self.assertRaisesRegex(ValueError, "unknown|field"):
             list_project_refs(self.repository)
-        path = self.repository / ".astra/projects/alpha/project.json"
+        path = self.repository / ".counterfoil/projects/alpha/project.json"
         payload = json.loads(path.read_text())
         payload.pop("work_session")
         path.write_text(json.dumps(payload))
@@ -221,7 +221,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             list_project_refs(self.repository)
 
     def test_unsafe_or_overlapping_content_scopes_are_rejected(self) -> None:
-        for scope in ("../outside", "/tmp", ".astra", ".git", "content/missing"):
+        for scope in ("../outside", "/tmp", ".counterfoil", ".git", "content/missing"):
             with self.subTest(scope=scope):
                 self._change("alpha", content_scope=[scope])
                 with self.assertRaises(ValueError):
@@ -240,7 +240,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
                     list_project_refs(self.repository)
 
     def test_case_alias_reserved_scopes_are_rejected(self) -> None:
-        for relative in (".ASTRA", ".GIT"):
+        for relative in (".COUNTERFOIL", ".GIT"):
             with self.subTest(relative=relative):
                 path = self.repository / relative
                 if not path.exists():
@@ -274,7 +274,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             list_project_refs(self.repository)
         self._change("alpha", content_scope=["content/alpha"])
 
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         saved = declaration.read_bytes()
         declaration.unlink()
         (outside / "project.json").write_bytes(saved)
@@ -284,7 +284,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
         declaration.unlink()
         declaration.write_bytes(saved)
 
-        method = self.repository / ".astra/projects/alpha/METHOD.md"
+        method = self.repository / ".counterfoil/projects/alpha/METHOD.md"
         method.unlink()
         method.symlink_to(outside / "METHOD.md")
         with self.assertRaisesRegex(ValueError, "Symlink"):
@@ -301,14 +301,14 @@ class InternalProjectResolutionTests(unittest.TestCase):
             (self.repository, "00000000-0000-4000-8000-000000000001"),
             (second, "00000000-0000-4000-8000-000000000002"),
         ):
-            state = root / ".astra/state/projects/project-alpha"
+            state = root / ".counterfoil/state/projects/project-alpha"
             state.mkdir(parents=True)
             metadata = root.stat()
             identity = state / "replica.json"
             identity.write_text(
                 json.dumps(
                     {
-                        "schema": "astra-replica-v1",
+                        "schema": "counterfoil-replica-v1",
                         "project_id": "project-alpha",
                         "replica_id": replica,
                         "directory": {"device": metadata.st_dev, "inode": metadata.st_ino},
@@ -326,13 +326,13 @@ class InternalProjectResolutionTests(unittest.TestCase):
         )
 
     def test_copied_replica_identity_is_not_accepted(self) -> None:
-        state = self.repository / ".astra/state/projects/project-alpha"
+        state = self.repository / ".counterfoil/state/projects/project-alpha"
         state.mkdir(parents=True)
         identity = state / "replica.json"
         identity.write_text(
             json.dumps(
                 {
-                    "schema": "astra-replica-v1",
+                    "schema": "counterfoil-replica-v1",
                     "project_id": "project-alpha",
                     "replica_id": "00000000-0000-4000-8000-000000000001",
                     "directory": {"device": 0, "inode": 0},
@@ -344,7 +344,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             resolve_project(self.repository, "project-alpha")
 
     def test_unhealthy_sibling_replica_does_not_block_selected_project(self) -> None:
-        state = self.repository / ".astra/state/projects/project-beta"
+        state = self.repository / ".counterfoil/state/projects/project-beta"
         state.mkdir(parents=True)
         identity = state / "replica.json"
         identity.write_text("not valid JSON")
@@ -360,7 +360,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
             list_project_refs(self.repository)
 
     def test_fifo_declaration_is_rejected_without_blocking(self) -> None:
-        declaration = self.repository / ".astra/projects/alpha/project.json"
+        declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         declaration.unlink()
         os.mkfifo(declaration)
         result = self._resolve_bounded("project-alpha")
@@ -368,7 +368,7 @@ class InternalProjectResolutionTests(unittest.TestCase):
         self.assertIn("regular file", result.stderr)
 
     def test_fifo_replica_is_rejected_without_blocking(self) -> None:
-        state = self.repository / ".astra/state/projects/project-alpha"
+        state = self.repository / ".counterfoil/state/projects/project-alpha"
         state.mkdir(parents=True)
         os.mkfifo(state / "replica.json")
         result = self._resolve_bounded("project-alpha")

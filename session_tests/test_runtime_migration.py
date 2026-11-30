@@ -17,20 +17,20 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-import astra_session.launch as launch_module
-from astra_session import method_upgrade, project
-from astra_session.cli import main
-from astra_session.launch import launch
-from astra_session.primitives import PrimitiveStore
-from astra_session.replica import load_or_create_replica
-from astra_session.runtime_contracts import InvocationPrincipal, ProjectionSourceKind
-from astra_session.runtime_migration import (
+import counterfoil_session.launch as launch_module
+from counterfoil_session import method_upgrade, project
+from counterfoil_session.cli import main
+from counterfoil_session.launch import launch
+from counterfoil_session.primitives import PrimitiveStore
+from counterfoil_session.replica import load_or_create_replica
+from counterfoil_session.runtime_contracts import InvocationPrincipal, ProjectionSourceKind
+from counterfoil_session.runtime_migration import (
     apply_runtime_migration,
     preview_runtime_migration,
 )
-from astra_session.runtime_records import validate_v2_record
-from astra_session.runtime_store import RuntimeStore
-from astra_session.store import Store
+from counterfoil_session.runtime_records import validate_v2_record
+from counterfoil_session.runtime_store import RuntimeStore
+from counterfoil_session.store import Store
 
 
 class RuntimeV2ValidationTests(unittest.TestCase):
@@ -128,7 +128,7 @@ class RuntimeMigrationTests(unittest.TestCase):
     ) -> None:
         preview = preview_runtime_migration(self.project)
         apply_runtime_migration(self.project, preview["expected_digest"])
-        state = self.project / ".astra/state"
+        state = self.project / ".counterfoil/state"
         observations: list[tuple[str, bool]] = []
 
         def observe(label: str) -> None:
@@ -168,16 +168,16 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
-            patch("astra_session.launch._context_budget", side_effect=budget),
+            patch("counterfoil_session.launch._context_budget", side_effect=budget),
             patch(
-                "astra_session.launch._persist_instruction_snapshot",
+                "counterfoil_session.launch._persist_instruction_snapshot",
                 side_effect=snapshot,
             ),
             patch.object(self.bound_store, "update", side_effect=update),
-            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            patch("counterfoil_session.launch.subprocess.Popen", side_effect=popen),
             redirect_stderr(StringIO()),
         ):
             self.assertEqual(launch(self.bound_store, self.bound["id"], "codex"), 0)
@@ -231,11 +231,11 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
-            patch("astra_session.launch._context_budget", side_effect=budget),
-            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            patch("counterfoil_session.launch._context_budget", side_effect=budget),
+            patch("counterfoil_session.launch.subprocess.Popen", side_effect=popen),
             redirect_stderr(StringIO()),
         ):
             self.assertEqual(launch(self.bound_store, self.bound["id"], "gemini"), 0)
@@ -287,11 +287,11 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
-            patch("astra_session.launch._context_budget", side_effect=budget),
-            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            patch("counterfoil_session.launch._context_budget", side_effect=budget),
+            patch("counterfoil_session.launch.subprocess.Popen", side_effect=popen),
             redirect_stderr(StringIO()),
             self.assertRaisesRegex(OSError, "injected process"),
         ):
@@ -339,10 +339,10 @@ class RuntimeMigrationTests(unittest.TestCase):
                 side_effect=build,
             ),
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
-            patch("astra_session.launch.subprocess.Popen", side_effect=popen),
+            patch("counterfoil_session.launch.subprocess.Popen", side_effect=popen),
             self.assertRaisesRegex(ValueError, "stale"),
         ):
             launch(self.bound_store, self.bound["id"], "gemini")
@@ -410,7 +410,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.launch._resolved_provider_command",
+                "counterfoil_session.launch._resolved_provider_command",
                 return_value=[sys.executable, "-c", "pass"],
             ),
             redirect_stderr(StringIO()),
@@ -424,15 +424,15 @@ class RuntimeMigrationTests(unittest.TestCase):
             receipt["runtime_projection_digest"],
             snapshot["runtime_projection"]["digest"],
         )
-        self.assertTrue(snapshot["prompt"].startswith("ASTRA_RUNTIME_PROJECTION_V1\n"))
+        self.assertTrue(snapshot["prompt"].startswith("COUNTERFOIL_RUNTIME_PROJECTION_V1\n"))
 
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.state_root = self.root / "sessions"
-        prior = os.environ.get("ASTRA_STATE_DIR")
-        os.environ["ASTRA_STATE_DIR"] = str(self.state_root)
+        prior = os.environ.get("COUNTERFOIL_STATE_DIR")
+        os.environ["COUNTERFOIL_STATE_DIR"] = str(self.state_root)
         self.addCleanup(self._restore_environment, prior)
         self.project = self._make_project("project")
         self.bound_store = Store(self.state_root)
@@ -441,9 +441,9 @@ class RuntimeMigrationTests(unittest.TestCase):
 
     def _restore_environment(self, prior: str | None) -> None:
         if prior is None:
-            os.environ.pop("ASTRA_STATE_DIR", None)
+            os.environ.pop("COUNTERFOIL_STATE_DIR", None)
         else:
-            os.environ["ASTRA_STATE_DIR"] = prior
+            os.environ["COUNTERFOIL_STATE_DIR"] = prior
 
     def _make_project(self, name: str) -> Path:
         selected = self.root / name
@@ -497,18 +497,18 @@ class RuntimeMigrationTests(unittest.TestCase):
                 "links": [{"relation": "supported-by", "target": "evidence-1"}],
             }
         )
-        database = selected / ".astra/state/work.db"
+        database = selected / ".counterfoil/state/work.db"
         with closing(sqlite3.connect(database)) as db, db:
             db.execute(
-                "CREATE TABLE astra_assessments(id TEXT PRIMARY KEY, project_id TEXT, "
+                "CREATE TABLE counterfoil_assessments(id TEXT PRIMARY KEY, project_id TEXT, "
                 "work_ref TEXT, created_at TEXT, digest TEXT, receipt TEXT)"
             )
             db.execute(
-                "CREATE TABLE astra_assessment_reviews(assessment_id TEXT PRIMARY KEY, "
+                "CREATE TABLE counterfoil_assessment_reviews(assessment_id TEXT PRIMARY KEY, "
                 "project_id TEXT, digest TEXT, receipt TEXT)"
             )
             db.execute(
-                "INSERT INTO astra_assessments VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO counterfoil_assessments VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     "assessment:fixture",
                     project.load_project(selected)["project_id"],
@@ -519,7 +519,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                 ),
             )
             db.execute(
-                "INSERT INTO astra_assessment_reviews VALUES (?, ?, ?, ?)",
+                "INSERT INTO counterfoil_assessment_reviews VALUES (?, ?, ?, ?)",
                 (
                     "assessment:fixture",
                     project.load_project(selected)["project_id"],
@@ -538,7 +538,7 @@ class RuntimeMigrationTests(unittest.TestCase):
         }
 
     def test_preview_is_read_only_and_apply_cuts_over_in_required_order(self) -> None:
-        legacy = self.project / ".astra/state/work.db"
+        legacy = self.project / ".counterfoil/state/work.db"
         legacy_bytes = legacy.read_bytes()
         with closing(sqlite3.connect(legacy)) as db:
             exact_body = db.execute(
@@ -560,7 +560,7 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(len(preview["planned_edges"]), 1)
         self.assertIn("edge:learning-1@1:supported-by:evidence-1", preview["publication_order"])
         self.assertIn("cutover-receipt", preview["publication_order"])
-        replica_raw = (self.project / ".astra/state/replica.json").read_bytes()
+        replica_raw = (self.project / ".counterfoil/state/replica.json").read_bytes()
         self.assertEqual(preview["replica"]["bytes"], replica_raw.decode("utf-8"))
         self.assertEqual(preview["replica"]["size"], len(replica_raw))
         self.assertEqual(preview["replica"]["digest"], hashlib.sha256(replica_raw).hexdigest())
@@ -574,8 +574,8 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(
             {row["binding"] for row in preview["sessions"]}, {"project", "legacy-session"}
         )
-        self.assertFalse((self.project / ".astra/state/runtime-v2.db").exists())
-        self.assertFalse((self.project / ".astra/state/.runtime-migration.json").exists())
+        self.assertFalse((self.project / ".counterfoil/state/runtime-v2.db").exists())
+        self.assertFalse((self.project / ".counterfoil/state/.runtime-migration.json").exists())
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
 
         with self.assertRaisesRegex(ValueError, "digest"):
@@ -584,10 +584,12 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         self.assertTrue(result["applied"])
         self.assertEqual(legacy.read_bytes(), legacy_bytes)
-        self.assertFalse((self.project / ".astra/state/.runtime-migration.json").exists())
+        self.assertFalse((self.project / ".counterfoil/state/.runtime-migration.json").exists())
         manifest = project.load_project(self.project)
-        self.assertEqual(manifest["runtime_contract"]["schema"], "astra-runtime-v2")
-        self.assertEqual(manifest["runtime_contract"]["database"], ".astra/state/runtime-v2.db")
+        self.assertEqual(manifest["runtime_contract"]["schema"], "counterfoil-runtime-v2")
+        self.assertEqual(
+            manifest["runtime_contract"]["database"], ".counterfoil/state/runtime-v2.db"
+        )
         self.assertEqual(manifest["runtime_contract"]["legacy_database"], manifest["database"])
         rebound = self.bound_store.for_launch(self.bound["id"])
         retained = self.bound_store.for_launch(self.unbound["id"])
@@ -597,12 +599,14 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertNotIn("runtime_contract", retained)
         self.assertEqual(retained["method"], self.unbound["method"])
         self.assertEqual(retained["method_revision"], self.unbound["method_revision"])
-        self.assertNotIn("promotion", (self.project / ".astra/METHOD.md").read_text().lower())
+        self.assertNotIn(
+            "promotion", (self.project / ".counterfoil/METHOD.md").read_text().lower()
+        )
         self.assertNotIn(
             "candidate", json.dumps(project.project_context(self.project)["method"]).lower()
         )
 
-        with closing(sqlite3.connect(self.project / ".astra/state/runtime-v2.db")) as db:
+        with closing(sqlite3.connect(self.project / ".counterfoil/state/runtime-v2.db")) as db:
             rows = db.execute(
                 "SELECT id, revision, semantic_class, provenance, applicability, "
                 "uncertainty, corrections, legacy FROM runtime_records "
@@ -678,15 +682,15 @@ class RuntimeMigrationTests(unittest.TestCase):
                 session_store = Store(self.root / f"state-{number}")
                 bound = session_store.project_session(selected)
                 unbound = session_store.create(selected)
-                os.environ["ASTRA_STATE_DIR"] = str(session_store.root)
+                os.environ["COUNTERFOIL_STATE_DIR"] = str(session_store.root)
                 preview = preview_runtime_migration(selected)
                 before = {
                     name: (selected / name).read_bytes()
                     for name in (
-                        ".astra/state/work.db",
-                        ".astra/method.json",
-                        ".astra/METHOD.md",
-                        ".astra/project.json",
+                        ".counterfoil/state/work.db",
+                        ".counterfoil/method.json",
+                        ".counterfoil/METHOD.md",
+                        ".counterfoil/project.json",
                     )
                 }
 
@@ -696,27 +700,27 @@ class RuntimeMigrationTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "astra_session.runtime_migration._publication_checkpoint",
+                        "counterfoil_session.runtime_migration._publication_checkpoint",
                         side_effect=interrupt,
                     ),
                     self.assertRaisesRegex(OSError, "injected"),
                 ):
                     apply_runtime_migration(selected, preview["expected_digest"])
 
-                journal_path = selected / ".astra/state/.runtime-migration.json"
+                journal_path = selected / ".counterfoil/state/.runtime-migration.json"
                 if boundary == "before-journal":
                     self.assertFalse(journal_path.exists())
-                    self.assertFalse((selected / ".astra/state/runtime-v2.db").exists())
+                    self.assertFalse((selected / ".counterfoil/state/runtime-v2.db").exists())
                     self.assertEqual(
                         {name: (selected / name).read_bytes() for name in before}, before
                     )
                 else:
                     self.assertTrue(journal_path.exists())
                     journal = json.loads(journal_path.read_text())
-                    self.assertEqual(journal["schema"], "astra-runtime-migration-v2")
+                    self.assertEqual(journal["schema"], "counterfoil-runtime-migration-v2")
                     self.assertEqual(
                         journal["project_id"],
-                        json.loads((selected / ".astra/project.json").read_text())[
+                        json.loads((selected / ".counterfoil/project.json").read_text())[
                             "project_id"
                         ],
                     )
@@ -728,7 +732,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                     self.assertIn("files", journal)
                     self.assertIn("cursor", journal)
                     with closing(
-                        sqlite3.connect(selected / ".astra/state/runtime-v2.db")
+                        sqlite3.connect(selected / ".counterfoil/state/runtime-v2.db")
                     ) as runtime_db:
                         runtime_metadata = dict(
                             runtime_db.execute("SELECT key, value FROM runtime_meta")
@@ -762,8 +766,8 @@ class RuntimeMigrationTests(unittest.TestCase):
                 self.assertTrue(recovered["applied"])
                 self.assertFalse(journal_path.exists())
                 self.assertEqual(
-                    (selected / ".astra/state/work.db").read_bytes(),
-                    before[".astra/state/work.db"],
+                    (selected / ".counterfoil/state/work.db").read_bytes(),
+                    before[".counterfoil/state/work.db"],
                 )
 
     def test_recovery_verifies_published_record_and_edge_prefixes(self) -> None:
@@ -800,7 +804,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "astra_session.runtime_migration._publication_checkpoint",
+                        "counterfoil_session.runtime_migration._publication_checkpoint",
                         side_effect=interrupt,
                     ),
                     self.assertRaisesRegex(OSError, "injected"),
@@ -810,7 +814,9 @@ class RuntimeMigrationTests(unittest.TestCase):
                         preview["expected_digest"],
                         session_root=session_root,
                     )
-                with closing(sqlite3.connect(selected / ".astra/state/runtime-v2.db")) as db:
+                with closing(
+                    sqlite3.connect(selected / ".counterfoil/state/runtime-v2.db")
+                ) as db:
                     db.execute(mutation)
                     db.commit()
 
@@ -839,7 +845,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "astra_session.runtime_migration._publication_checkpoint",
+                        "counterfoil_session.runtime_migration._publication_checkpoint",
                         side_effect=interrupt,
                     ),
                     self.assertRaisesRegex(OSError, "injected"),
@@ -849,7 +855,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                         preview["expected_digest"],
                         session_root=session_root,
                     )
-                runtime_path = selected / ".astra/state/runtime-v2.db"
+                runtime_path = selected / ".counterfoil/state/runtime-v2.db"
                 with closing(sqlite3.connect(runtime_path)) as database, database:
                     retry_key, result_json = database.execute(
                         "SELECT retry_key, result_json FROM runtime_retries "
@@ -879,7 +885,7 @@ class RuntimeMigrationTests(unittest.TestCase):
     def test_replica_identity_is_directory_bound_pinned_and_rechecked_pre_manifest(
         self,
     ) -> None:
-        identity_path = self.project / ".astra/state/replica.json"
+        identity_path = self.project / ".counterfoil/state/replica.json"
         copied = json.loads(identity_path.read_text())
         copied["directory"]["inode"] += 1
         identity_path.write_text(json.dumps(copied))
@@ -890,7 +896,7 @@ class RuntimeMigrationTests(unittest.TestCase):
         selected = self._make_project("replica-pre-manifest")
         session_root = self.root / "replica-pre-manifest-sessions"
         preview = preview_runtime_migration(selected, session_root=session_root)
-        replica_path = selected / ".astra/state/replica.json"
+        replica_path = selected / ".counterfoil/state/replica.json"
 
         def replace_replica(boundary: str) -> None:
             if boundary != "after-guide":
@@ -902,7 +908,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.runtime_migration._publication_checkpoint",
+                "counterfoil_session.runtime_migration._publication_checkpoint",
                 side_effect=replace_replica,
             ),
             self.assertRaisesRegex(ValueError, "Replica identity changed"),
@@ -912,9 +918,9 @@ class RuntimeMigrationTests(unittest.TestCase):
                 preview["expected_digest"],
                 session_root=session_root,
             )
-        self.assertTrue((selected / ".astra/state/.runtime-migration.json").exists())
+        self.assertTrue((selected / ".counterfoil/state/.runtime-migration.json").exists())
         self.assertNotIn(
-            "runtime_contract", json.loads((selected / ".astra/project.json").read_text())
+            "runtime_contract", json.loads((selected / ".counterfoil/project.json").read_text())
         )
 
     def test_recovery_requires_the_exact_pinned_replica_bytes(self) -> None:
@@ -928,7 +934,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.runtime_migration._publication_checkpoint",
+                "counterfoil_session.runtime_migration._publication_checkpoint",
                 side_effect=interrupt,
             ),
             self.assertRaisesRegex(OSError, "injected"),
@@ -938,7 +944,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                 preview["expected_digest"],
                 session_root=session_root,
             )
-        replica_path = selected / ".astra/state/replica.json"
+        replica_path = selected / ".counterfoil/state/replica.json"
         replica_path.write_text(
             json.dumps(json.loads(replica_path.read_text()), indent=2) + "\n"
         )
@@ -954,10 +960,10 @@ class RuntimeMigrationTests(unittest.TestCase):
     def test_legacy_writer_fails_closed_when_cutover_manifest_is_corrupt(self) -> None:
         preview = preview_runtime_migration(self.project)
         apply_runtime_migration(self.project, preview["expected_digest"])
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         legacy_writer = PrimitiveStore(
-            self.project / ".astra/state/work.db", manifest["project_id"]
+            self.project / ".counterfoil/state/work.db", manifest["project_id"]
         )
         manifest_path.write_text("{not-json")
 
@@ -984,10 +990,10 @@ class RuntimeMigrationTests(unittest.TestCase):
                     preview["expected_digest"],
                     session_root=session_root,
                 )
-                manifest_path = selected / ".astra/project.json"
+                manifest_path = selected / ".counterfoil/project.json"
                 manifest = json.loads(manifest_path.read_text())
                 runtime_store = RuntimeStore(
-                    selected / ".astra/state/runtime-v2.db",
+                    selected / ".counterfoil/state/runtime-v2.db",
                     manifest["project_id"],
                     preview["replica_id"],
                 )
@@ -1031,7 +1037,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                 elif replacement == "corrupt":
                     manifest_path.write_text("{not-json")
                 legacy_writer = PrimitiveStore(
-                    selected / ".astra/state/work.db", manifest["project_id"]
+                    selected / ".counterfoil/state/work.db", manifest["project_id"]
                 )
 
                 with self.assertRaisesRegex(ValueError, "cutover|legacy v1"):
@@ -1047,11 +1053,11 @@ class RuntimeMigrationTests(unittest.TestCase):
                     )
 
     def test_missing_manifest_without_cutover_marker_does_not_disable_v1(self) -> None:
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest_path.unlink()
         legacy_writer = PrimitiveStore(
-            self.project / ".astra/state/work.db", manifest["project_id"]
+            self.project / ".counterfoil/state/work.db", manifest["project_id"]
         )
 
         saved = legacy_writer.put(
@@ -1082,18 +1088,18 @@ class RuntimeMigrationTests(unittest.TestCase):
                     preview["expected_digest"],
                     session_root=session_root,
                 )
-                manifest_path = selected / ".astra/project.json"
+                manifest_path = selected / ".counterfoil/project.json"
                 manifest = json.loads(manifest_path.read_text())
                 with (
                     closing(
-                        sqlite3.connect(selected / ".astra/state/runtime-v2.db")
+                        sqlite3.connect(selected / ".counterfoil/state/runtime-v2.db")
                     ) as database,
                     database,
                 ):
                     database.execute(mutation)
                 manifest_path.unlink()
                 legacy_writer = PrimitiveStore(
-                    selected / ".astra/state/work.db", manifest["project_id"]
+                    selected / ".counterfoil/state/work.db", manifest["project_id"]
                 )
 
                 saved = legacy_writer.put(
@@ -1110,10 +1116,10 @@ class RuntimeMigrationTests(unittest.TestCase):
                 self.assertEqual(saved["id"], f"still-v1-invalid-entity-{number}")
 
     def test_empty_runtime_schema_and_marker_are_not_durable_cutover_evidence(self) -> None:
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         replica = load_or_create_replica(self.project)
-        runtime_path = self.project / ".astra/state/runtime-v2.db"
+        runtime_path = self.project / ".counterfoil/state/runtime-v2.db"
         RuntimeStore(
             runtime_path,
             manifest["project_id"],
@@ -1128,7 +1134,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                 )
         manifest_path.unlink()
         legacy_writer = PrimitiveStore(
-            self.project / ".astra/state/work.db", manifest["project_id"]
+            self.project / ".counterfoil/state/work.db", manifest["project_id"]
         )
 
         saved = legacy_writer.put(
@@ -1145,22 +1151,22 @@ class RuntimeMigrationTests(unittest.TestCase):
         self.assertEqual(saved["id"], "still-v1-with-forged-marker")
 
     def test_forged_complete_empty_runtime_receipt_does_not_disable_v1(self) -> None:
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         replica = load_or_create_replica(self.project)
         runtime_id = f"runtime:{replica.replica_id}"
         created_at = "2026-09-22T00:00:00+00:00"
-        runtime_path = self.project / ".astra/state/runtime-v2.db"
+        runtime_path = self.project / ".counterfoil/state/runtime-v2.db"
         RuntimeStore(
             runtime_path,
             manifest["project_id"],
             replica.replica_id,
             migration_owner=True,
         ).initialize_empty_for_migration()
-        legacy_bytes = (self.project / ".astra/state/work.db").read_bytes()
+        legacy_bytes = (self.project / ".counterfoil/state/work.db").read_bytes()
         empty_digest = hashlib.sha256(b"[]").hexdigest()
         receipt = {
-            "schema": "astra-runtime-v2-cutover-receipt",
+            "schema": "counterfoil-runtime-v2-cutover-receipt",
             "status": "complete",
             "plan_digest": "0" * 64,
             "project_id": manifest["project_id"],
@@ -1189,7 +1195,7 @@ class RuntimeMigrationTests(unittest.TestCase):
                     runtime_id,
                     manifest["project_id"],
                     "project",
-                    '{"manifest":".astra/project.json"}',
+                    '{"manifest":".counterfoil/project.json"}',
                     "active",
                     created_at,
                 ),
@@ -1206,7 +1212,7 @@ class RuntimeMigrationTests(unittest.TestCase):
             )
         manifest_path.unlink()
         legacy_writer = PrimitiveStore(
-            self.project / ".astra/state/work.db", manifest["project_id"]
+            self.project / ".counterfoil/state/work.db", manifest["project_id"]
         )
 
         saved = legacy_writer.put(
@@ -1237,7 +1243,7 @@ class RuntimeMigrationTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {
                         "learning": {
                             "kind": "files",
@@ -1406,7 +1412,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.runtime_migration._publication_checkpoint",
+                "counterfoil_session.runtime_migration._publication_checkpoint",
                 side_effect=pause_after_method,
             ),
             ThreadPoolExecutor(max_workers=3) as executor,
@@ -1447,7 +1453,7 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.runtime_migration._publication_checkpoint",
+                "counterfoil_session.runtime_migration._publication_checkpoint",
                 side_effect=interrupt,
             ),
             self.assertRaisesRegex(OSError, "injected"),
@@ -1466,7 +1472,7 @@ class RuntimeMigrationTests(unittest.TestCase):
             )
 
     def test_preview_serializes_with_legacy_writers_on_the_shared_state_lock(self) -> None:
-        import astra_session.runtime_migration as migration_module
+        import counterfoil_session.runtime_migration as migration_module
 
         writer_entered = threading.Event()
         release_writer = threading.Event()
@@ -1507,14 +1513,14 @@ class RuntimeMigrationTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.runtime_migration._publication_checkpoint",
+                "counterfoil_session.runtime_migration._publication_checkpoint",
                 side_effect=interrupt,
             ),
             self.assertRaisesRegex(OSError, "injected"),
         ):
             apply_runtime_migration(self.project, preview["expected_digest"])
 
-        journal_path = self.project / ".astra/state/.runtime-migration.json"
+        journal_path = self.project / ".counterfoil/state/.runtime-migration.json"
         journal = json.loads(journal_path.read_text())
         journal["omissions"].append(
             {"surface": "tampered", "owner": "attacker", "reason": "changed"}
@@ -1546,19 +1552,21 @@ class RuntimeMigrationTests(unittest.TestCase):
         result = apply_runtime_migration(selected, preview["expected_digest"])
 
         self.assertTrue(result["applied"])
-        with closing(sqlite3.connect(selected / ".astra/state/runtime-v2.db")) as db:
+        with closing(sqlite3.connect(selected / ".counterfoil/state/runtime-v2.db")) as db:
             self.assertEqual(
                 db.execute("SELECT id FROM runtime_records").fetchone()[0], identity
             )
 
     def test_cli_is_preview_by_default_and_apply_requires_exact_digest(self) -> None:
-        with patch("astra_session.project_cli.current_project", return_value=self.project):
+        with patch(
+            "counterfoil_session.project_cli.current_project", return_value=self.project
+        ):
             with redirect_stdout(StringIO()) as output:
                 self.assertEqual(
                     main(["--state-dir", str(self.state_root), "runtime", "migrate"]), 0
                 )
             preview = json.loads(output.getvalue())
-            self.assertFalse((self.project / ".astra/state/runtime-v2.db").exists())
+            self.assertFalse((self.project / ".counterfoil/state/runtime-v2.db").exists())
             self.assertEqual(
                 main(
                     [

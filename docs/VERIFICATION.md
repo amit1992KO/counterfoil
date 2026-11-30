@@ -8,7 +8,7 @@ change application/method version or claim installed activation, real provider
 behavior, downstream remote acceptance, external delivery or semantic purpose achievement.
 The source architecture remains provider-neutral; no fixed WS00–WS05 sequence is introduced.
 
-Focused package receipts under ignored `outputs/audit-repair-execution-20261007/`
+Focused package receipts (local files under the ignored `outputs/` directory, not published)
 record: A's 146 assessment/native/entry/project-isolation/review tests; B's 172 distinct
 journal/managed/session/Git/internal tests; C's 165 runtime service tests; and D's
 selected-project/guide/UI regressions. The follow-up G repairs unconditional guide group
@@ -39,12 +39,12 @@ terminal is needed for the mocked/synthetic acceptance fixtures. Historical scre
 remain historical; current synthetic 17–18 captures were regenerated at 80×24 and
 60×20 and visually inspected. The capture helper now awaits actual initial worker
 completion, retaining readiness assertions; visible cache age can vary. These captures
-do not prove installed UI or provider execution. Two downstream isolated packages carry their own source/test/activation
-limits and are not added to Astra's application test count.
+do not prove installed UI or provider execution. Downstream packages carry their own
+source/test/activation limits and are not added to Counterfoil's application test count.
 
 ## Historical 0.8.0 integration evidence — 2026-09-24
 
-Application metadata and `python3 -m astra_session --version` now report 0.8.0.
+Application metadata and `python3 -m counterfoil_session --version` now report 0.8.0.
 The project method remains 2.1.0; saved-session, managed-lifecycle, loadout and
 workstream wire labels keep their own `-v1` pins. The new Workspace first screen is
 read-only; exact managed New/Custom start is separate from the older provider-free
@@ -70,19 +70,19 @@ authenticated local browser rendering of exact selected Work and scoped workstre
 not proof of provider behavior, remote publication, semantic acceptance, or hosted behavior.
 
 Release-candidate gates on the integrated issue worktree passed: `ruff format --check .`
-(129 files), `ruff check .`, `biome check astra_session/web/*.js` (three files), seven
+(129 files), `ruff check .`, `biome check counterfoil_session/web/*.js` (three files), seven
 JavaScript workstream tests, **971 session/application tests** (692.7 seconds), **62
 reference-kernel tests**, and `git diff --exit-code -- sources/`. The full session run
 emitted non-failing SQLite ResourceWarnings and Textual slow-task diagnostics. A Bandit
 medium/high scan of the changed auth, finish, launch, status, and capture surfaces found
 no medium or high findings after the capture script was constrained to fixed loopback HTTP.
 
-Installation into a temporary prefix reported Astra 0.8.0; its executable returned
-`Astra 0.8.0` and listed a pre-0.8.0 saved session by its exact ID without migration.
+Installation into a temporary prefix reported Counterfoil 0.8.0; its executable returned
+`Counterfoil 0.8.0` and listed a pre-0.8.0 saved session by its exact ID without migration.
 Provider-free real-Git tests exercised local-only finish and two sequential work sessions
 against a disposable bare remote: the second remote `main` commit was the checked descendant
 of the first, and stale finish intent was refused. With
-`ASTRA_WORK_SESSION_WRITES=disabled`, three start/launch/finish/recovery regressions refused
+`COUNTERFOIL_WORK_SESSION_WRITES=disabled`, three start/launch/finish/recovery regressions refused
 managed mutation, a separate cleanup-apply rehearsal refused before removing the finished
 checkout, and 28 workspace/scoped-inspector read tests still passed. The switch was tested
 with the new compatible 0.8.0 reader, not an old binary. These are local synthetic proofs;
@@ -126,7 +126,7 @@ whole-context telemetry, semantic setup approval or external delivery result.
 
 The local 0.6.0 checkout passed `ruff format --check .` (58 files) and `ruff check .`.
 The reference-kernel suite passed **60 tests** and the session/application suite passed
-**238 tests**. The latter includes the lifecycle checks for fresh `astra new` IDs,
+**238 tests**. The latter includes the lifecycle checks for fresh `counterfoil new` IDs,
 bootstrap default/explicit destinations, refusal of existing and symlink-swapped targets,
 session-root symlink refusal, stable no-follow context reads, and literal `context --json`
 metadata. Textual checks cover bonded launcher **n**, home **Ctrl+N** and `/new`, literal input
@@ -176,7 +176,7 @@ low severity subprocess findings describe the deliberate native CLI invocation, 
 an argument vector without a shell and a 90-second timeout.
 
 The merged user-level 0.4.0 installation was separately verified against clean commit
-`9127a87`; this does not establish how any existing Orca terminal resolves its PATH.
+`c1169e0`; this does not establish how any existing Orca terminal resolves its PATH.
 
 ## Earlier 0.3.7 checks — 2026-09-19
 
@@ -198,8 +198,9 @@ connector proof or prerequisites for using the application.
 
 ## Recorded structural validation
 
-On 2026-09-07, the runtime revision `d8a0766` passed **182 session/application tests** in
-30.557 seconds. The unchanged reference kernel passed **60 tests** at `d625cf8`.
+On 2026-09-07, the runtime revision of that date passed **182 session/application tests** in
+30.557 seconds. The unchanged reference kernel passed **60 tests**. Both
+revisions predate publication and are condensed into the first public commit, `8d6da04`.
 The runtime validation included Ruff checks over 45 files. These are dated supplied
 validation results, not a claim that this documentation edit reran the full suites.
 
@@ -208,9 +209,9 @@ Reproduce the checks from the repository root with the relevant development tool
 ```sh
 python3 -m unittest discover -s session_tests -v
 python3 -m unittest discover -s tests -v
-ruff format --check astra_session session_tests astra_harness tests examples
-ruff check astra_session session_tests astra_harness tests examples
-biome check astra_session/web/*.js
+ruff format --check counterfoil_session session_tests counterfoil_harness tests examples
+ruff check counterfoil_session session_tests counterfoil_harness tests examples
+biome check counterfoil_session/web/*.js
 ```
 
 Python 3.11+ and SQLite are runtime requirements. Ruff and Biome are development tools.

@@ -2,7 +2,7 @@
 
 Application and package release: **0.3.1**. New projects pin method **2.1.0**;
 existing project methods remain pinned until explicit application or upgrade. The stable
-`astra-owners-v1`, assessment and handoff schemas are format identifiers, not release numbers.
+`counterfoil-owners-v1`, assessment and handoff schemas are format identifiers, not release numbers.
 
 ## Implemented local application
 
@@ -19,7 +19,7 @@ existing project methods remain pinned until explicit application or upgrade. Th
   retain their launch snapshot; edits affect later launches.
 - Authenticated loopback inspector with separate viewing and next-launch assignment.
 
-The [interface](../astra_session/INTERFACE.md) is the exact implementation contract;
+The [interface](../counterfoil_session/INTERFACE.md) is the exact implementation contract;
 [verification](VERIFICATION.md) identifies the evidence supporting these statements.
 Ordinary local use does not depend on completing any experimental host milestone.
 

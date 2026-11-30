@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import observer
+from counterfoil_session import observer
 
 
 class ObserverTests(unittest.TestCase):
@@ -27,13 +27,13 @@ class ObserverTests(unittest.TestCase):
             "owners.json",
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "documents/nested/records"}},
                     "observation": {"roster": "team.json", "ledgers": ["audit/events.jsonl"]},
                 }
             ),
         )
-        from astra_session.project import initialize
+        from counterfoil_session.project import initialize
 
         initialize(self.project, owners=owners)
 
@@ -96,7 +96,7 @@ class ObserverTests(unittest.TestCase):
         )
         self.write("wiki/patterns/counts.md", "# Counts\nScope: paginated census.\n")
         return self.write(
-            "documents/nested/records/progress.astra.json", json.dumps(record, indent=2)
+            "documents/nested/records/progress.counterfoil.json", json.dumps(record, indent=2)
         )
 
     def test_empty_snapshot_has_six_honest_workstreams(self) -> None:
@@ -714,11 +714,11 @@ class ObserverTests(unittest.TestCase):
 
     def test_non_sidecar_json_is_data_and_a_broken_sidecar_is_an_error(self) -> None:
         self.write("documents/nested/records/register.json", json.dumps([{"value": 1}]))
-        self.write("documents/nested/records/broken.astra.json", json.dumps({"foo": 1}))
+        self.write("documents/nested/records/broken.counterfoil.json", json.dumps({"foo": 1}))
         result = observer.snapshot(self.project, [])
         unsupported = [e for e in result["errors"] if "Unsupported work record" in e]
         self.assertEqual(len(unsupported), 1)
-        self.assertIn("broken.astra.json", unsupported[0])
+        self.assertIn("broken.counterfoil.json", unsupported[0])
         self.assertNotIn("register.json", unsupported[0])
         skipped = [x for x in result["limits"] if x.startswith("Record observation skipped")]
         self.assertEqual(len(skipped), 1)
@@ -809,7 +809,7 @@ class StatusPrintTests(unittest.TestCase):
         import contextlib
         import io
 
-        from astra_session import cli
+        from counterfoil_session import cli
 
         state = {
             "session": {"method_revision": 1, "project": "/p"},
@@ -824,7 +824,7 @@ class StatusPrintTests(unittest.TestCase):
         }
         inspector = type("Stub", (), {"state": lambda self: state})
         with (
-            patch("astra_session.app.Inspector", lambda store, sid: inspector()),
+            patch("counterfoil_session.app.Inspector", lambda store, sid: inspector()),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             cli.print_status(None, "s1")

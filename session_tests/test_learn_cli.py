@@ -1,4 +1,4 @@
-"""`astra learn review-loadout`: a provider-drafted loadout cleanup, observed from the CLI."""
+"""`counterfoil learn review-loadout`: provider-drafted loadout cleanup, seen from the CLI."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main
-from astra_session.project import initialize
+from counterfoil_session.cli import main
+from counterfoil_session.project import initialize
 
 
 def _git(repository: Path, *arguments: str) -> None:
@@ -69,7 +69,7 @@ class LoadoutReviewCliTests(unittest.TestCase):
             }
         }
         manifest["default_loadout_id"] = "default"
-        (self.repository / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
+        (self.repository / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
         _git(self.repository, "add", ".")
         _git(self.repository, "commit", "-m", "base")
 
@@ -120,7 +120,7 @@ class LoadoutReviewCliTests(unittest.TestCase):
             {"outcome": "keep", "changes": [], "rationale": "Already lean."}
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(payload["schema"], "astra-loadout-review-v1")
+        self.assertEqual(payload["schema"], "counterfoil-loadout-review-v1")
         result = payload["result"]
         self.assertEqual(result["loadout_id"], "default")
         self.assertEqual(result["revision"], 1)
@@ -166,7 +166,7 @@ class LoadoutReviewCliTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual(code, 0, errors)
-        self.assertEqual(plan["schema"], "astra-loadout-save-plan-v1")
+        self.assertEqual(plan["schema"], "counterfoil-loadout-save-plan-v1")
         self.assertEqual(plan["result"]["revision"], 2)
         proposed = plan["result"]["plan"]
         sources = {

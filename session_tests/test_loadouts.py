@@ -12,7 +12,7 @@ from dataclasses import FrozenInstanceError, asdict
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.loadouts import (
+from counterfoil_session.loadouts import (
     ContextPackage,
     ContextSource,
     LoadoutDefinition,
@@ -20,9 +20,9 @@ from astra_session.loadouts import (
     preview_save_loadout,
     resolve_loadout,
 )
-from astra_session.method_upgrade import _sync_directory as real_sync_directory
-from astra_session.project import initialize, load_project, load_project_ref
-from astra_session.project_scope import resolve_project
+from counterfoil_session.method_upgrade import _sync_directory as real_sync_directory
+from counterfoil_session.project import initialize, load_project, load_project_ref
+from counterfoil_session.project_scope import resolve_project
 
 
 class LoadoutTests(unittest.TestCase):
@@ -37,20 +37,20 @@ class LoadoutTests(unittest.TestCase):
         self.content.mkdir(parents=True)
         (self.content / "brand.md").write_bytes("Café שלום\n".encode())
         (self.content / "product.txt").write_text("Product facts\n")
-        self.declaration = self.repository / ".astra/projects/alpha/project.json"
+        self.declaration = self.repository / ".counterfoil/projects/alpha/project.json"
         self.declaration.parent.mkdir(parents=True)
         (self.declaration.parent / "method.json").write_bytes(
-            (self.repository / ".astra/method.json").read_bytes()
+            (self.repository / ".counterfoil/method.json").read_bytes()
         )
         (self.declaration.parent / "METHOD.md").write_text("Alpha method\n")
         self.manifest = {
-            "schema": "astra-internal-project-v1",
+            "schema": "counterfoil-internal-project-v1",
             "project_id": "project-alpha",
             "slug": "alpha",
             "display_name": "Alpha",
             "content_scope": ["content/alpha"],
-            "method_file": ".astra/projects/alpha/method.json",
-            "guide_file": ".astra/projects/alpha/METHOD.md",
+            "method_file": ".counterfoil/projects/alpha/method.json",
+            "guide_file": ".counterfoil/projects/alpha/METHOD.md",
             "bindings": {},
             "context_packages": {},
             "loadouts": {},
@@ -245,7 +245,7 @@ class LoadoutTests(unittest.TestCase):
             load_project_ref(self.ref)
 
     def test_main_declaration_requires_all_loadout_fields(self) -> None:
-        path = self.repository / ".astra/project.json"
+        path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["loadouts"] = {}
         path.write_text(json.dumps(manifest))
@@ -253,7 +253,7 @@ class LoadoutTests(unittest.TestCase):
             load_project(self.repository)
 
     def test_main_declaration_rejects_duplicate_json_fields(self) -> None:
-        path = self.repository / ".astra/project.json"
+        path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["context_packages"] = {}
         manifest["loadouts"] = {}
@@ -277,7 +277,7 @@ class LoadoutTests(unittest.TestCase):
                     resolve_loadout(self.ref, "default", byte_limit=10_000)
 
     def test_main_loadout_cannot_select_internal_content_scope(self) -> None:
-        path = self.repository / ".astra/project.json"
+        path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["context_packages"] = {
             "other": self._package([self._source("alpha-brand", "content/alpha/brand.md")])
@@ -336,7 +336,7 @@ class LoadoutTests(unittest.TestCase):
         self.assertEqual(main.declaration_path.read_bytes(), declaration)
 
     def test_main_with_packages_but_no_saved_loadout_keeps_virtual_default(self) -> None:
-        path = self.repository / ".astra/project.json"
+        path = self.repository / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["context_packages"] = {
             "main": self._package([self._source("main-guide", "AGENTS.md")])
@@ -363,7 +363,7 @@ class LoadoutTests(unittest.TestCase):
     def test_save_preview_apply_changes_only_selected_declaration_and_pins_revision(
         self,
     ) -> None:
-        other = self.repository / ".astra/project.json"
+        other = self.repository / ".counterfoil/project.json"
         other_before = other.read_bytes()
         before = self.declaration.read_bytes()
         package = ContextPackage(
@@ -432,7 +432,7 @@ class LoadoutTests(unittest.TestCase):
             fsynced.append((metadata.st_dev, metadata.st_ino))
             real_fsync(descriptor)
 
-        with patch("astra_session.loadouts.os.fsync", side_effect=record_and_sync):
+        with patch("counterfoil_session.loadouts.os.fsync", side_effect=record_and_sync):
             apply_save_loadout(self.ref, plan, expected_digest=plan.digest)
         parent = journal_directory.parent.stat()
         journal = journal_directory.stat()
@@ -468,7 +468,7 @@ class LoadoutTests(unittest.TestCase):
             real_sync_directory(path)
 
         with patch(
-            "astra_session.loadouts._sync_directory",
+            "counterfoil_session.loadouts._sync_directory",
             side_effect=interrupt_first_parent_sync,
         ):
             with self.assertRaisesRegex(OSError, "parent sync interrupted"):
@@ -481,7 +481,7 @@ class LoadoutTests(unittest.TestCase):
             synced.append(path)
             real_sync_directory(path)
 
-        with patch("astra_session.loadouts._sync_directory", side_effect=record_sync):
+        with patch("counterfoil_session.loadouts._sync_directory", side_effect=record_sync):
             receipt = apply_save_loadout(self.ref, plan, expected_digest=plan.digest)
         self.assertEqual(receipt.new_revision, 1)
         self.assertIn(parent, synced)
@@ -708,7 +708,9 @@ class LoadoutTests(unittest.TestCase):
             make_default=True,
             retry_key="save-default",
         )
-        with patch("astra_session.project._write_text", side_effect=RuntimeError("crash")):
+        with patch(
+            "counterfoil_session.project._write_text", side_effect=RuntimeError("crash")
+        ):
             with self.assertRaisesRegex(RuntimeError, "crash"):
                 apply_save_loadout(self.ref, plan, expected_digest=plan.digest)
         self.assertEqual(load_project_ref(self.ref)["loadouts"], {})

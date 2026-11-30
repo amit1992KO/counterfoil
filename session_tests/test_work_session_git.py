@@ -16,22 +16,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.cli import main as cli_main
-from astra_session.git_workspace import git_command
-from astra_session.launch import launch
-from astra_session.lifecycle import apply_work_session_start, preview_work_session_start
-from astra_session.project import initialize
-from astra_session.project_scope import resolve_project
-from astra_session.replica import load_replica
-from astra_session.store import Store
-from astra_session.work_session_finish import (
+from counterfoil_session.cli import main as cli_main
+from counterfoil_session.git_workspace import git_command
+from counterfoil_session.launch import launch
+from counterfoil_session.lifecycle import apply_work_session_start, preview_work_session_start
+from counterfoil_session.project import initialize
+from counterfoil_session.project_scope import resolve_project
+from counterfoil_session.replica import load_replica
+from counterfoil_session.store import Store
+from counterfoil_session.work_session_finish import (
     apply_work_session_finish,
     cleanup_work_session,
     preview_work_session_cleanup,
     preview_work_session_finish,
     recover_work_session,
 )
-from astra_session.work_session_store import WorkSessionStore
+from counterfoil_session.work_session_store import WorkSessionStore
 
 
 def git(*argv: str, cwd: Path) -> str:
@@ -78,7 +78,7 @@ class GitStartTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
@@ -95,7 +95,7 @@ class GitStartTests(unittest.TestCase):
         publication: str = "local-only",
         remote: str | None = None,
     ) -> None:
-        manifest = json.loads((self.project / ".astra/project.json").read_text())
+        manifest = json.loads((self.project / ".counterfoil/project.json").read_text())
         manifest["work_session"] = {
             "integration_ref": integration_ref,
             "publication": publication,
@@ -104,7 +104,7 @@ class GitStartTests(unittest.TestCase):
                 {"id": "truth", "argv": ["git", "status", "--porcelain"], "timeout_seconds": 10}
             ],
         }
-        (self.project / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
 
     def preview(self, *, retry_key: str = "attempt-1", **kwargs: object):
         return preview_work_session_start(
@@ -193,7 +193,7 @@ class GitStartTests(unittest.TestCase):
         )
         self.assertEqual(cleanup["retention"], "checkout-retained-private-state")
         self.assertTrue(Path(receipt.worktree_path).is_dir())
-        self.assertTrue((Path(receipt.worktree_path) / ".astra/state").exists())
+        self.assertTrue((Path(receipt.worktree_path) / ".counterfoil/state").exists())
 
     def test_finish_refuses_dirty_stale_and_failed_checks(self) -> None:
         receipt = self.started_work()
@@ -291,7 +291,7 @@ class GitStartTests(unittest.TestCase):
                 state_root=self.state,
             )
         plan = self.finish_preview(receipt)
-        with patch.dict(os.environ, {"ASTRA_WORK_SESSION_WRITES": "disabled"}):
+        with patch.dict(os.environ, {"COUNTERFOIL_WORK_SESSION_WRITES": "disabled"}):
             with self.assertRaisesRegex(ValueError, "disabled"):
                 self.finish_apply(plan)
             with self.assertRaisesRegex(ValueError, "disabled"):
@@ -307,7 +307,7 @@ class GitStartTests(unittest.TestCase):
         git("init", "--bare", str(bare), cwd=self.root)
         git("remote", "add", "origin", str(bare), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "require remote publication", cwd=self.project)
         git("push", "-u", "origin", "main", cwd=self.project)
         return bare
@@ -363,7 +363,7 @@ class GitStartTests(unittest.TestCase):
             if phase == "after-remote-publication":
                 raise RuntimeError("crash after push")
 
-        with patch("astra_session.work_session_finish._checkpoint", side_effect=crash):
+        with patch("counterfoil_session.work_session_finish._checkpoint", side_effect=crash):
             with self.assertRaisesRegex(RuntimeError, "crash after push"):
                 self.finish_apply(plan)
         self.assertEqual(git("rev-parse", "main", cwd=self.project), old_main)
@@ -400,7 +400,8 @@ class GitStartTests(unittest.TestCase):
             return original(project, *arguments, **options)
 
         with patch(
-            "astra_session.work_session_finish.git_command", side_effect=lose_first_response
+            "counterfoil_session.work_session_finish.git_command",
+            side_effect=lose_first_response,
         ):
             finished = self.finish_apply(plan)
         self.assertEqual(pushes, 1)
@@ -416,7 +417,7 @@ class GitStartTests(unittest.TestCase):
             if phase == "after-local-integration":
                 raise RuntimeError("crash after local")
 
-        with patch("astra_session.work_session_finish._checkpoint", side_effect=crash):
+        with patch("counterfoil_session.work_session_finish._checkpoint", side_effect=crash):
             with self.assertRaisesRegex(RuntimeError, "crash after local"):
                 self.finish_apply(plan)
         self.assertEqual(git("rev-parse", "main", cwd=self.project), plan.candidate_oid)
@@ -444,12 +445,12 @@ class GitStartTests(unittest.TestCase):
         )
 
     def test_failed_configured_check_and_weakened_work_policy_block_finish(self) -> None:
-        manifest = json.loads((self.project / ".astra/project.json").read_text())
+        manifest = json.loads((self.project / ".counterfoil/project.json").read_text())
         manifest["work_session"]["required_checks"] = [
             {"id": "truth", "argv": ["false"], "timeout_seconds": 10}
         ]
-        (self.project / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
-        git("add", ".astra/project.json", cwd=self.project)
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "failing check", cwd=self.project)
         receipt = self.started_work()
         failed = self.finish_preview(receipt)
@@ -457,13 +458,13 @@ class GitStartTests(unittest.TestCase):
         self.assertNotEqual(
             WorkSessionStore(self.state).read(receipt.work_session_id).state.value, "finished"
         )
-        work_manifest = Path(receipt.worktree_path) / ".astra/project.json"
+        work_manifest = Path(receipt.worktree_path) / ".counterfoil/project.json"
         weakened = json.loads(work_manifest.read_text())
         weakened["work_session"]["required_checks"] = [
             {"id": "weakened", "argv": ["true"], "timeout_seconds": 10}
         ]
         work_manifest.write_text(json.dumps(weakened) + "\n")
-        git("add", ".astra/project.json", cwd=Path(receipt.worktree_path))
+        git("add", ".counterfoil/project.json", cwd=Path(receipt.worktree_path))
         git("commit", "-m", "weaken policy", cwd=Path(receipt.worktree_path))
         self.assertIn("work-branch-policy-changed", self.finish_preview(receipt).findings)
 
@@ -494,7 +495,7 @@ class GitStartTests(unittest.TestCase):
             if phase == "after-candidate-worktree":
                 raise RuntimeError("candidate crash")
 
-        with patch("astra_session.work_session_finish._checkpoint", side_effect=crash):
+        with patch("counterfoil_session.work_session_finish._checkpoint", side_effect=crash):
             with self.assertRaisesRegex(RuntimeError, "candidate crash"):
                 self.finish_preview(receipt)
         plan = self.finish_preview(receipt)
@@ -514,7 +515,7 @@ class GitStartTests(unittest.TestCase):
             if phase == "after-candidate-cleanup":
                 raise RuntimeError("cleanup crash")
 
-        with patch("astra_session.work_session_finish._checkpoint", side_effect=crash):
+        with patch("counterfoil_session.work_session_finish._checkpoint", side_effect=crash):
             with self.assertRaisesRegex(RuntimeError, "cleanup crash"):
                 cleanup_work_session(
                     selected,
@@ -533,7 +534,7 @@ class GitStartTests(unittest.TestCase):
             retry_key="cleanup-crash",
         )
         self.assertEqual(done["retention"], "checkout-retained-private-state")
-        self.assertTrue((Path(receipt.worktree_path) / ".astra/state").exists())
+        self.assertTrue((Path(receipt.worktree_path) / ".counterfoil/state").exists())
 
     def test_cleanup_apply_refuses_missing_path_with_live_git_metadata(self) -> None:
         receipt = self.started_work()
@@ -542,7 +543,7 @@ class GitStartTests(unittest.TestCase):
         plan = preview_work_session_cleanup(
             selected, receipt.work_session_id, state_root=self.state
         )
-        from astra_session.work_session_finish import _append
+        from counterfoil_session.work_session_finish import _append
 
         def crash_after_cleanup_intent(*args: object, **kwargs: object) -> None:
             _append(*args, **kwargs)
@@ -550,7 +551,8 @@ class GitStartTests(unittest.TestCase):
                 raise RuntimeError("cleanup intent committed")
 
         with patch(
-            "astra_session.work_session_finish._append", side_effect=crash_after_cleanup_intent
+            "counterfoil_session.work_session_finish._append",
+            side_effect=crash_after_cleanup_intent,
         ):
             with self.assertRaisesRegex(RuntimeError, "cleanup intent committed"):
                 cleanup_work_session(
@@ -652,7 +654,7 @@ class GitStartTests(unittest.TestCase):
                 git("push", "origin", "main", cwd=other)
             return original(project, *arguments, **options)
 
-        with patch("astra_session.work_session_finish.git_command", side_effect=race):
+        with patch("counterfoil_session.work_session_finish.git_command", side_effect=race):
             finished = self.finish_apply(plan)
         self.assertTrue(raced)
         self.assertNotEqual(finished.candidate_oid, plan.candidate_oid)
@@ -661,7 +663,7 @@ class GitStartTests(unittest.TestCase):
 
     def test_rollback_blocks_start_apply_before_state_creation(self) -> None:
         plan = self.preview(retry_key="rollback-start")
-        with patch.dict(os.environ, {"ASTRA_WORK_SESSION_WRITES": "disabled"}):
+        with patch.dict(os.environ, {"COUNTERFOIL_WORK_SESSION_WRITES": "disabled"}):
             with self.assertRaisesRegex(ValueError, "disabled"):
                 self.apply(plan, retry_key="rollback-start")
         self.assertFalse(self.state.exists())
@@ -680,7 +682,7 @@ class GitStartTests(unittest.TestCase):
                 git("add", "local-racer.txt", cwd=self.project)
                 git("commit", "-m", "local concurrent change", cwd=self.project)
 
-        with patch("astra_session.work_session_finish._checkpoint", side_effect=advance):
+        with patch("counterfoil_session.work_session_finish._checkpoint", side_effect=advance):
             finished = self.finish_apply(plan)
         self.assertTrue(advanced)
         self.assertNotEqual(finished.candidate_oid, plan.candidate_oid)
@@ -723,7 +725,7 @@ class GitStartTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual(code, 0)
-        self.assertEqual(finished["schema"], "astra-work-session-finish-receipt-v1")
+        self.assertEqual(finished["schema"], "counterfoil-work-session-finish-receipt-v1")
         code, recovery = command(
             "session",
             "recover",
@@ -733,7 +735,7 @@ class GitStartTests(unittest.TestCase):
             "--json",
         )
         self.assertEqual(code, 0)
-        self.assertEqual(recovery["schema"], "astra-work-session-finish-recovery-v1")
+        self.assertEqual(recovery["schema"], "counterfoil-work-session-finish-recovery-v1")
         self.assertFalse(recovery["requires_apply"])
         code, cleanup = command(
             "session",
@@ -748,13 +750,13 @@ class GitStartTests(unittest.TestCase):
 
     def test_main_policy_change_after_start_blocks_finish(self) -> None:
         receipt = self.started_work()
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["work_session"]["required_checks"] = [
             {"id": "weaker", "argv": ["git", "status"], "timeout_seconds": 10}
         ]
         manifest_path.write_text(json.dumps(manifest) + "\n")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "weaken main checks", cwd=self.project)
         blocked = self.finish_preview(receipt)
         self.assertIn("main-policy-changed", blocked.findings)
@@ -766,7 +768,9 @@ class GitStartTests(unittest.TestCase):
         before = store.read(receipt.saved_session_id)["launches"]
         snapshots = store.directory(receipt.saved_session_id) / "launch-snapshots"
         self.assertFalse(snapshots.exists())
-        with patch("astra_session.launch.provider_command", return_value=["/usr/bin/true"]):
+        with patch(
+            "counterfoil_session.launch.provider_command", return_value=["/usr/bin/true"]
+        ):
             with self.assertRaisesRegex(ValueError, "active|finished"):
                 launch(store, receipt.saved_session_id, "gemini")
         self.assertEqual(store.read(receipt.saved_session_id)["launches"], before)
@@ -775,7 +779,9 @@ class GitStartTests(unittest.TestCase):
     def test_legacy_managed_launch_while_active_can_exit_then_finish(self) -> None:
         receipt = self.started_work()
         store = Store(self.state)
-        with patch("astra_session.launch.provider_command", return_value=["/usr/bin/true"]):
+        with patch(
+            "counterfoil_session.launch.provider_command", return_value=["/usr/bin/true"]
+        ):
             self.assertEqual(launch(store, receipt.saved_session_id, "gemini"), 0)
         worker = store.read(receipt.saved_session_id)["launches"][0]
         self.assertEqual(worker["status"], "exited")
@@ -797,7 +803,7 @@ class GitStartTests(unittest.TestCase):
         receipt = self.started_work()
         arrived = threading.Event()
         resume = threading.Event()
-        from astra_session.launch import _persist_instruction_snapshot
+        from counterfoil_session.launch import _persist_instruction_snapshot
 
         def pause_snapshot(*args: object, **kwargs: object):
             arrived.set()
@@ -806,9 +812,12 @@ class GitStartTests(unittest.TestCase):
             return _persist_instruction_snapshot(*args, **kwargs)
 
         with (
-            patch("astra_session.launch.provider_command", return_value=["/usr/bin/true"]),
             patch(
-                "astra_session.launch._persist_instruction_snapshot", side_effect=pause_snapshot
+                "counterfoil_session.launch.provider_command", return_value=["/usr/bin/true"]
+            ),
+            patch(
+                "counterfoil_session.launch._persist_instruction_snapshot",
+                side_effect=pause_snapshot,
             ),
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
         ):
@@ -824,7 +833,7 @@ class GitStartTests(unittest.TestCase):
     def test_finish_rechecks_new_saved_worker_after_initial_binding(self) -> None:
         receipt = self.started_work()
         plan = self.finish_preview(receipt)
-        from astra_session.work_session_finish import _assert_plan
+        from counterfoil_session.work_session_finish import _assert_plan
 
         inserted = False
 
@@ -841,7 +850,8 @@ class GitStartTests(unittest.TestCase):
                 )
 
         with patch(
-            "astra_session.work_session_finish._assert_plan", side_effect=insert_after_check
+            "counterfoil_session.work_session_finish._assert_plan",
+            side_effect=insert_after_check,
         ):
             with self.assertRaisesRegex(ValueError, "worker|stale"):
                 self.finish_apply(plan)
@@ -905,7 +915,7 @@ class GitStartTests(unittest.TestCase):
         receipt = self.started_work()
         plan = self.finish_preview(receipt)
         self.finish_apply(plan)
-        candidate_private = Path(plan.candidate_path) / ".astra/state/private.marker"
+        candidate_private = Path(plan.candidate_path) / ".counterfoil/state/private.marker"
         candidate_private.parent.mkdir(parents=True)
         candidate_private.write_text("retain this private byte\n")
         with self.assertRaisesRegex(ValueError, "ignored|untracked"):
@@ -978,13 +988,13 @@ class GitStartTests(unittest.TestCase):
         checkout = Path(receipt.worktree_path)
         self.assertEqual(receipt.base_oid, head)
         self.assertEqual(receipt.policy_digest, plan.policy_digest)
-        self.assertEqual(receipt.branch_ref, f"refs/heads/astra/{plan.work_session_id}")
+        self.assertEqual(receipt.branch_ref, f"refs/heads/counterfoil/{plan.work_session_id}")
         self.assertEqual(git("rev-parse", "HEAD", cwd=checkout), head)
         self.assertEqual(
             (checkout / "work/item.json").read_bytes(), b'{"title":"Bounded work"}\n'
         )
         self.assertEqual(load_replica(checkout).replica_id, receipt.replica_id)
-        self.assertFalse((self.project / ".astra/state/replica.json").exists())
+        self.assertFalse((self.project / ".counterfoil/state/replica.json").exists())
         saved = Store(self.state).read(receipt.saved_session_id)
         self.assertEqual(saved["work_session_id"], plan.work_session_id)
         self.assertEqual(saved["project"], str(checkout))
@@ -995,9 +1005,9 @@ class GitStartTests(unittest.TestCase):
         self.assertEqual(self.apply(plan).as_dict(), receipt.as_dict())
 
     def test_missing_policy_and_cli_downgrade_are_refused(self) -> None:
-        manifest = json.loads((self.project / ".astra/project.json").read_text())
+        manifest = json.loads((self.project / ".counterfoil/project.json").read_text())
         del manifest["work_session"]
-        (self.project / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
         with self.assertRaisesRegex(ValueError, "policy-required"):
             self.preview()
         self.set_policy(publication="remote-required", remote="origin")
@@ -1023,20 +1033,20 @@ class GitStartTests(unittest.TestCase):
             if phase == "after-provision-intent":
                 work.write_text('{"title":"hidden race"}\n')
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=hidden_edit):
+        with patch("counterfoil_session.lifecycle._start_checkpoint", side_effect=hidden_edit):
             with self.assertRaisesRegex(ValueError, "Work owner|committed"):
                 self.apply(ready)
         self.assertFalse(Path(ready.worktree_path).exists())
-        self.assertEqual(git("branch", "--list", "astra/*", cwd=self.project), "")
+        self.assertEqual(git("branch", "--list", "counterfoil/*", cwd=self.project), "")
 
     def test_assume_unchanged_manifest_cannot_weaken_committed_policy(self) -> None:
-        manifest_path = self.project / ".astra/project.json"
+        manifest_path = self.project / ".counterfoil/project.json"
         original = manifest_path.read_bytes()
         changed = json.loads(manifest_path.read_text())
         changed["work_session"]["required_checks"] = [
             {"id": "weakened", "argv": ["true"], "timeout_seconds": 10}
         ]
-        git("update-index", "--assume-unchanged", ".astra/project.json", cwd=self.project)
+        git("update-index", "--assume-unchanged", ".counterfoil/project.json", cwd=self.project)
         manifest_path.write_text(json.dumps(changed) + "\n")
         self.assertEqual(git("status", "--porcelain", cwd=self.project), "")
 
@@ -1053,7 +1063,7 @@ class GitStartTests(unittest.TestCase):
                 manifest_path.write_text(json.dumps(changed) + "\n")
 
         with patch(
-            "astra_session.lifecycle._start_checkpoint", side_effect=weaken_after_intent
+            "counterfoil_session.lifecycle._start_checkpoint", side_effect=weaken_after_intent
         ):
             with self.assertRaisesRegex(ValueError, "Committed work-session policy"):
                 self.apply(ready, retry_key="late-policy-downgrade")
@@ -1076,7 +1086,7 @@ class GitStartTests(unittest.TestCase):
             )
 
         intent_plan = self.preview(retry_key="same-intent")
-        with patch("astra_session.lifecycle._start_checkpoint") as checkpoint:
+        with patch("counterfoil_session.lifecycle._start_checkpoint") as checkpoint:
             checkpoint.side_effect = lambda reached: (
                 (_ for _ in ()).throw(RuntimeError("paused"))
                 if reached == "after-provision-intent"
@@ -1124,12 +1134,12 @@ class GitStartTests(unittest.TestCase):
             retry_key=key,
         )
         self.assertNotEqual(other.work_session_id, cloned.work_session_id)
-        changed = json.loads((self.project / ".astra/project.json").read_text())
+        changed = json.loads((self.project / ".counterfoil/project.json").read_text())
         changed["work_session"]["required_checks"] = [
             {"id": "new-check", "argv": ["git", "status"], "timeout_seconds": 10}
         ]
-        (self.project / ".astra/project.json").write_text(json.dumps(changed) + "\n")
-        git("add", ".astra/project.json", cwd=self.project)
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(changed) + "\n")
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "policy revision", cwd=self.project)
         revised = preview_work_session_start(
             self.project,
@@ -1161,23 +1171,23 @@ class GitStartTests(unittest.TestCase):
             preview_work_session_start(
                 bare, self.work_ref, state_root=self.state, retry_key="attempt"
             )
-        manifest = json.loads((self.project / ".astra/project.json").read_text())
+        manifest = json.loads((self.project / ".counterfoil/project.json").read_text())
         manifest["bindings"]["work"] = {"kind": "sqlite", "path": manifest["database"]}
-        (self.project / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
         with self.assertRaisesRegex(ValueError, "private-owner-not-portable"):
             self.preview()
 
     def test_runtime_contract_is_refused_even_for_tracked_file_work(self) -> None:
-        manifest = json.loads((self.project / ".astra/project.json").read_text())
+        manifest = json.loads((self.project / ".counterfoil/project.json").read_text())
         manifest["runtime_contract"] = {
-            "schema": "astra-runtime-v2",
+            "schema": "counterfoil-runtime-v2",
             "record_schema": 2,
             "replica_id": "00000000-0000-4000-8000-000000000000",
             "runtime_id": "runtime:00000000-0000-4000-8000-000000000000",
-            "database": ".astra/state/runtime-v2.db",
-            "legacy_database": ".astra/state/work.db",
+            "database": ".counterfoil/state/runtime-v2.db",
+            "legacy_database": ".counterfoil/state/work.db",
         }
-        (self.project / ".astra/project.json").write_text(json.dumps(manifest) + "\n")
+        (self.project / ".counterfoil/project.json").write_text(json.dumps(manifest) + "\n")
         with self.assertRaisesRegex(ValueError, "runtime-v2-worktree-unsupported"):
             self.preview()
 
@@ -1194,7 +1204,7 @@ class GitStartTests(unittest.TestCase):
     def test_named_non_main_integration_ref_is_authoritative(self) -> None:
         git("branch", "-m", "develop", cwd=self.project)
         self.set_policy(integration_ref="refs/heads/develop")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "use develop", cwd=self.project)
 
         plan = self.preview()
@@ -1227,19 +1237,21 @@ class GitStartTests(unittest.TestCase):
         owners.write_text(
             json.dumps(
                 {
-                    "schema": "astra-owners-v1",
+                    "schema": "counterfoil-owners-v1",
                     "bindings": {"work": {"kind": "files", "path": "work"}},
                 }
             )
         )
         initialize(nested, owners=owners)
-        nested_manifest = json.loads((nested / ".astra/project.json").read_text())
+        nested_manifest = json.loads((nested / ".counterfoil/project.json").read_text())
         nested_manifest["work_session"] = (
             self.manifest["work_session"]
             if "work_session" in self.manifest
-            else json.loads((self.project / ".astra/project.json").read_text())["work_session"]
+            else json.loads((self.project / ".counterfoil/project.json").read_text())[
+                "work_session"
+            ]
         )
-        (nested / ".astra/project.json").write_text(json.dumps(nested_manifest) + "\n")
+        (nested / ".counterfoil/project.json").write_text(json.dumps(nested_manifest) + "\n")
         git("add", ".", cwd=nested)
         git("commit", "-m", "nested", cwd=nested)
         with self.assertRaisesRegex(ValueError, "Nested|nested"):
@@ -1252,7 +1264,7 @@ class GitStartTests(unittest.TestCase):
         git("init", "--bare", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "require remote", cwd=self.project)
         git("push", "-u", "origin", "main", cwd=self.project)
         remote_oid = git(
@@ -1278,7 +1290,7 @@ class GitStartTests(unittest.TestCase):
         git("init", "--bare", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "require remote", cwd=self.project)
         git("push", "-u", "origin", "main", cwd=self.project)
         git("remote", "set-url", "origin", str(self.root / "missing.git"), cwd=self.project)
@@ -1300,7 +1312,7 @@ class GitStartTests(unittest.TestCase):
         git("init", "--bare", str(remote), cwd=self.root)
         git("remote", "add", "origin", str(remote), cwd=self.project)
         self.set_policy(publication="remote-required", remote="origin")
-        git("add", ".astra/project.json", cwd=self.project)
+        git("add", ".counterfoil/project.json", cwd=self.project)
         git("commit", "-m", "require remote", cwd=self.project)
         git("push", "-u", "origin", "main", cwd=self.project)
         plan = self.preview()
@@ -1316,7 +1328,9 @@ class GitStartTests(unittest.TestCase):
             if reached == "after-provision-intent":
                 git("push", "--force", "origin", f"{unrelated}:refs/heads/main", cwd=other)
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=force_after_intent):
+        with patch(
+            "counterfoil_session.lifecycle._start_checkpoint", side_effect=force_after_intent
+        ):
             with self.assertRaisesRegex(ValueError, "fetch|[Rr]emote|Git"):
                 self.apply(plan)
         self.assertEqual(
@@ -1370,7 +1384,7 @@ class GitStartTests(unittest.TestCase):
                     '{"title":"changed"}\n'
                 )
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=alter):
+        with patch("counterfoil_session.lifecycle._start_checkpoint", side_effect=alter):
             with self.assertRaisesRegex(ValueError, "Work owner bytes differ"):
                 self.apply(plan)
         changed = (Path(plan.worktree_path) / "work/item.json").read_bytes()
@@ -1404,7 +1418,7 @@ class GitStartTests(unittest.TestCase):
                             git("commit", "-m", "late work commit", cwd=target)
 
                 with patch(
-                    "astra_session.lifecycle._start_checkpoint", side_effect=change_target
+                    "counterfoil_session.lifecycle._start_checkpoint", side_effect=change_target
                 ):
                     with self.assertRaisesRegex(ValueError, "checkout|Work|dirty|HEAD|changed"):
                         self.apply(plan, retry_key=mutation)
@@ -1418,14 +1432,14 @@ class GitStartTests(unittest.TestCase):
         fake.write_text(
             "#!/bin/sh\n"
             "exec python3 -c 'import os,sys,time; "
-            'open(os.environ["ASTRA_TEST_PID_FILE"],"w").write(str(os.getpid())); '
+            'open(os.environ["COUNTERFOIL_TEST_PID_FILE"],"w").write(str(os.getpid())); '
             'sys.stdout.buffer.write(b"x"*2000000); sys.stdout.flush(); time.sleep(20)\'\n'
         )
         fake.chmod(0o700)
         started = time.monotonic()
         with (
-            patch("astra_session.git_workspace._GIT", str(fake)),
-            patch.dict(os.environ, {"ASTRA_TEST_PID_FILE": str(pid_file)}),
+            patch("counterfoil_session.git_workspace._GIT", str(fake)),
+            patch.dict(os.environ, {"COUNTERFOIL_TEST_PID_FILE": str(pid_file)}),
             self.assertRaisesRegex(ValueError, "output exceeds bound"),
         ):
             git_command(self.project, "status", timeout=5)
@@ -1451,7 +1465,7 @@ class GitStartTests(unittest.TestCase):
 
     def test_corrupt_saved_session_after_intent_is_preserved_for_recovery(self) -> None:
         plan = self.preview()
-        with patch("astra_session.lifecycle._start_checkpoint") as checkpoint:
+        with patch("counterfoil_session.lifecycle._start_checkpoint") as checkpoint:
             checkpoint.side_effect = lambda reached: (
                 (_ for _ in ()).throw(RuntimeError("saved"))
                 if reached == "after-saved-session-creation"
@@ -1476,7 +1490,7 @@ class GitStartTests(unittest.TestCase):
                 git("add", "new.txt", cwd=self.project)
                 git("commit", "-m", "advance main", cwd=self.project)
 
-        with patch("astra_session.lifecycle._start_checkpoint", side_effect=advance):
+        with patch("counterfoil_session.lifecycle._start_checkpoint", side_effect=advance):
             with self.assertRaisesRegex(ValueError, "stale|changed|main"):
                 self.apply(plan)
         self.assertEqual(
@@ -1497,7 +1511,7 @@ class GitStartTests(unittest.TestCase):
             with self.subTest(phase=phase):
                 key = phase.replace("after-", "")
                 plan = self.preview(retry_key=key)
-                with patch("astra_session.lifecycle._start_checkpoint") as checkpoint:
+                with patch("counterfoil_session.lifecycle._start_checkpoint") as checkpoint:
                     checkpoint.side_effect = lambda reached, selected=phase: (
                         (_ for _ in ()).throw(RuntimeError(selected))
                         if reached == selected

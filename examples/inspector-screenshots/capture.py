@@ -21,11 +21,11 @@ WORK_REF = "record:bounded-handoff"
 
 sys.path.insert(0, str(ROOT))
 
-from astra_session.app import make_server  # noqa: E402
-from astra_session.project import initialize, primitive_store  # noqa: E402
-from astra_session.project_scope import resolve_project  # noqa: E402
-from astra_session.replica import initialize_project_replica  # noqa: E402
-from astra_session.store import Store  # noqa: E402
+from counterfoil_session.app import make_server  # noqa: E402
+from counterfoil_session.project import initialize, primitive_store  # noqa: E402
+from counterfoil_session.project_scope import resolve_project  # noqa: E402
+from counterfoil_session.replica import initialize_project_replica  # noqa: E402
+from counterfoil_session.store import Store  # noqa: E402
 
 
 def _git(project: Path, *args: str) -> None:
@@ -120,7 +120,7 @@ def capture(chrome: Path, output: Path) -> None:
         raise ValueError("--chrome must name an executable Chrome binary")
     output = output.expanduser().absolute()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="astra-inspector-capture-") as directory:
+    with tempfile.TemporaryDirectory(prefix="counterfoil-inspector-capture-") as directory:
         root = Path(directory).resolve()
         staged = root / "inspector.png"
         store, session_id = _fixture(root)
@@ -153,13 +153,13 @@ def capture(chrome: Path, output: Path) -> None:
                 conn.request(
                     "GET",
                     f"/api/workstreams?{query}",
-                    headers={"X-Astra-Token": server.astra_token},
+                    headers={"X-Counterfoil-Token": server.counterfoil_token},
                 )
                 response = conn.getresponse()
                 response.read()
                 if response.status != 200:
                     raise RuntimeError("Synthetic scoped inspector read is unavailable")
-            url = f"http://127.0.0.1:{port}/#token={server.astra_token}"
+            url = f"http://127.0.0.1:{port}/#token={server.counterfoil_token}"
             process = subprocess.Popen(
                 [
                     str(chrome),

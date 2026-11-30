@@ -6,16 +6,16 @@ Status: approved 2026-09-29. Build 1 of 3 adopted from a review of an existing s
 
 ## Problem
 
-`astra discover` (`astra_session/observer.py:179`) knows two providers, returns bare
+`counterfoil discover` (`counterfoil_session/observer.py:179`) knows two providers, returns bare
 `{provider, path}` rows, and matches Claude logs by the lossy folder encoding, so
-`Headless astra 6` and `Headless-astra-6` collide. `astra worker register` requires the
+`Headless counterfoil 6` and `Headless-counterfoil-6` collide. `counterfoil worker register` requires the
 operator to supply a provider session ID by hand. That review showed a better pattern:
 a data-driven source registry, per-session working-directory attribution with explicit
 confidence, and a repository fingerprint that recognizes other checkouts of one repo.
 
 ## Goals
 
-1. Find native provider sessions that belong to an Astra project, with a stated
+1. Find native provider sessions that belong to a Counterfoil project, with a stated
    confidence for each match, without reading message bodies.
 2. Let an external worker bind itself (`--self`) without a hand-typed session ID, and
    refuse rather than guess when identity is ambiguous.
@@ -33,14 +33,14 @@ confidence, and a repository fingerprint that recognizes other checkouts of one 
 
 ## Units
 
-### `astra_session/repo_fingerprint.py`
+### `counterfoil_session/repo_fingerprint.py`
 
 - `normalize_remote(url: str) -> str | None`: lowercase host; strip scheme, user info,
   port, trailing `/` and `.git`; convert scp form `git@host:owner/repo` to
   `host/owner/repo`; keep path case-insensitive for `github.com`, `gitlab.com` and
   `bitbucket.org` hosts only. Returns `None` for local paths and unparseable input.
 - `fingerprint_key(state_dir: Path) -> bytes`: reads or creates `fingerprint.key`
-  (32 random bytes) in Astra's private state directory; directory 0700, file 0600,
+  (32 random bytes) in Counterfoil's private state directory; directory 0700, file 0600,
   created atomically (temp file + fsync + rename). The key is per user and machine so
   two clones on one machine match; refuses a symlinked or group/world-readable key.
 - `repository_fingerprint(checkout: Path, key: bytes) -> RepositoryFingerprint | None`:
@@ -50,7 +50,7 @@ confidence, and a repository fingerprint that recognizes other checkouts of one 
   relative_cwd)` where `fingerprint = "rfp1:" + HMAC-SHA256(key, normalized)[:32 hex]`;
   `fingerprint` is `None` when there is no usable remote.
 
-### `astra_session/native_sessions.py`
+### `counterfoil_session/native_sessions.py`
 
 - `SessionSource` (frozen): `provider`, `roots: Callable[[], tuple[Path, ...]]`,
   `file_glob`, `verification` (`documented` | `observed`).
@@ -95,7 +95,7 @@ rows only. `assessment_sources.py` is unchanged.
 
 ## CLI
 
-`astra discover [project] [--json] [--all] [--provider claude|codex] [--since 7d]`
+`counterfoil discover [project] [--json] [--all] [--provider claude|codex] [--since 7d]`
 
 - Human output: one row per session — agent, short ID, updated time, confidence, title —
   then an omissions line. The existing line "Discovery is project matching; it does not
@@ -103,7 +103,7 @@ rows only. `assessment_sources.py` is unchanged.
 - JSON: `{"sessions": [...], "omissions": {...}}`; each session keeps `provider` and
   `path` keys.
 
-`astra worker register --self` (mutually exclusive with `--provider-session-id`):
+`counterfoil worker register --self` (mutually exclusive with `--provider-session-id`):
 
 1. `CLAUDE_CODE_SESSION_ID` is set: provider `claude`, `identity_source:
    "provider-environment"`.
@@ -144,5 +144,5 @@ New `session_tests/test_native_sessions.py` and `session_tests/test_repo_fingerp
 
 ## Docs
 
-- `docs/ASTRA-SESSION.md`, "Workers started outside Astra": `--self` and confidence.
+- `docs/COUNTERFOIL-SESSION.md`, "Workers started outside Counterfoil": `--self` and confidence.
 - `AGENTS.md` architecture list: the two new modules and their tests.

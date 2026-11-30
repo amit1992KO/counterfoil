@@ -13,16 +13,16 @@ from unittest.mock import patch
 from textual.pilot import Pilot
 from textual.widgets import Input, OptionList, Static
 
-from astra_session.guide import GuideAnswer
-from astra_session.project import initialize, primitive_store
-from astra_session.session_binding import RefusalKind, SessionBindingRefusal
-from astra_session.store import Store
-from astra_session.tui import AstraTui as WorkspaceTui
-from astra_session.tui import run_tui
-from astra_session.tui_state import new_single_session, read_multi_session
+from counterfoil_session.guide import GuideAnswer
+from counterfoil_session.project import initialize, primitive_store
+from counterfoil_session.session_binding import RefusalKind, SessionBindingRefusal
+from counterfoil_session.store import Store
+from counterfoil_session.tui import CounterfoilTui as WorkspaceTui
+from counterfoil_session.tui import run_tui
+from counterfoil_session.tui_state import new_single_session, read_multi_session
 
 
-class AstraTui(WorkspaceTui):
+class CounterfoilTui(WorkspaceTui):
     """Exercise historical flows after explicitly entering the preserved Resume route."""
 
     @asynccontextmanager
@@ -35,7 +35,7 @@ class AstraTui(WorkspaceTui):
 class TuiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.guide = patch(
-            "astra_session.tui.ask_guide",
+            "counterfoil_session.tui.ask_guide",
             return_value=GuideAnswer(
                 "This exact session is ready to inspect.",
                 ("session",),
@@ -63,7 +63,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             store = Store(root / "state")
             first = new_single_session(store, project, "Draft release")
             new_single_session(store, project, "Source review")
-            app = AstraTui(store, project)
+            app = CounterfoilTui(store, project)
             async with app.run_test(size=(80, 24)) as pilot:
                 self.assertEqual(app.view, "launcher")
                 await pilot.press("/")
@@ -87,7 +87,9 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             store = Store(root / "state")
             bound = new_single_session(store, project, "Bound by launch")
             new_single_session(store, project, "Another session")
-            app = WorkspaceTui(store, project, environment={"ASTRA_SESSION_ID": bound["id"]})
+            app = WorkspaceTui(
+                store, project, environment={"COUNTERFOIL_SESSION_ID": bound["id"]}
+            )
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()
                 self.assertEqual(app.view, "home")
@@ -106,12 +108,12 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             northstar = self.project(root, "northstar")
             store = Store(root / "state")
             foreign = new_single_session(store, northstar, "Northstar work")
-            environment = {"ASTRA_SESSION_ID": foreign["id"]}
-            with patch("astra_session.tui.AstraTui.run") as run:
+            environment = {"COUNTERFOIL_SESSION_ID": foreign["id"]}
+            with patch("counterfoil_session.tui.CounterfoilTui.run") as run:
                 with self.assertRaises(SessionBindingRefusal) as refused:
                     run_tui(store, atlas, environment=environment)
             self.assertIs(refused.exception.kind, RefusalKind.FOREIGN_PROJECT)
-            self.assertIn("env -u ASTRA_SESSION_ID", str(refused.exception))
+            self.assertIn("env -u COUNTERFOIL_SESSION_ID", str(refused.exception))
             run.assert_not_called()
             self.assertEqual(len(store.sessions()), 1)
 
@@ -122,7 +124,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             store = Store(root / "state")
             bound = new_single_session(store, project, "Bound by launch")
             new_single_session(store, self.project(root, "northstar"), "Elsewhere")
-            app = WorkspaceTui(store, None, environment={"ASTRA_SESSION_ID": bound["id"]})
+            app = WorkspaceTui(store, None, environment={"COUNTERFOIL_SESSION_ID": bound["id"]})
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()
                 self.assertEqual(app.view, "home")
@@ -134,7 +136,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             project = self.project(root, "atlas")
             store = Store(root / "state")
             new_single_session(store, project, "Only session")
-            for environment in (None, {}, {"ASTRA_SESSION_ID": ""}):
+            for environment in (None, {}, {"COUNTERFOIL_SESSION_ID": ""}):
                 with self.subTest(environment=environment):
                     app = WorkspaceTui(store, project, environment=environment)
                     async with app.run_test(size=(80, 24)) as pilot:
@@ -150,7 +152,9 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             store = Store(root / "state")
             bound = new_single_session(store, project, "Bound by launch")
             chosen = new_single_session(store, project, "Chosen by hand")
-            app = WorkspaceTui(store, project, environment={"ASTRA_SESSION_ID": bound["id"]})
+            app = WorkspaceTui(
+                store, project, environment={"COUNTERFOIL_SESSION_ID": bound["id"]}
+            )
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()
                 self.assertEqual(app.session_id, bound["id"])
@@ -171,7 +175,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             project = self.project(root, "atlas")
             store = Store(root / "state")
             gone = new_single_session(store, project, "Removed after listing")
-            app = AstraTui(store, project)
+            app = CounterfoilTui(store, project)
             async with app.run_test(size=(80, 24)) as pilot:
                 self.assertEqual(app.view, "launcher")
                 shutil.rmtree(store.directory(gone["id"]))
@@ -181,7 +185,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(app.session_id)
                 detail = str(app.query_one("#launcher-detail", Static).render())
                 self.assertIn(f"Session {gone['id']} is not saved in", detail)
-                self.assertIn("run astra sessions", detail)
+                self.assertIn("run counterfoil sessions", detail)
 
     async def test_new_single_creates_fresh_id_without_path_typing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -189,7 +193,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             project = self.project(root, "atlas")
             store = Store(root / "state")
             old = new_single_session(store, project, "")
-            app = AstraTui(store, project)
+            app = CounterfoilTui(store, project)
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.press("n")
                 self.assertEqual(app.view, "home")
@@ -204,7 +208,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             second = self.project(root, "northstar")
             store = Store(root / "state")
             new_single_session(store, second, "Existing northstar work")
-            app = AstraTui(store, first)
+            app = CounterfoilTui(store, first)
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.press("m")
                 listing = app.query_one("#create-projects", OptionList)
@@ -263,8 +267,8 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
                 ],
                 "coverage": {},
             }
-            with patch("astra_session.tui.assessment.work_listing", return_value=listing):
-                app = AstraTui(store, project)
+            with patch("counterfoil_session.tui.assessment.work_listing", return_value=listing):
+                app = CounterfoilTui(store, project)
                 async with app.run_test(size=(80, 24)) as pilot:
                     await pilot.press("enter")
                     await pilot.press("tab")
@@ -276,7 +280,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.focus_kind, "providers")
                     with (
                         patch.object(app, "suspend", return_value=nullcontext()),
-                        patch("astra_session.tui.launch", return_value=0) as launch,
+                        patch("counterfoil_session.tui.launch", return_value=0) as launch,
                     ):
                         app._choose_focus("codex")
                     self.assertEqual(launch.call_args.args[1:3], (session["id"], "codex"))
@@ -289,7 +293,7 @@ class TuiTests(unittest.IsolatedAsyncioTestCase):
             store = Store(root / "state")
             new_single_session(store, project)
             for size in ((60, 20), (80, 24)):
-                app = AstraTui(store, project)
+                app = CounterfoilTui(store, project)
                 async with app.run_test(size=size) as pilot:
                     await pilot.press("enter")
                     await pilot.pause()

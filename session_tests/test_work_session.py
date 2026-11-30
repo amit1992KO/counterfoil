@@ -13,9 +13,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-import astra_session.work_session_store as journal_module
-from astra_session.work_session import LifecycleEvent, WorkSessionIdentity, WorkSessionState
-from astra_session.work_session_store import (
+import counterfoil_session.work_session_store as journal_module
+from counterfoil_session.work_session import (
+    LifecycleEvent,
+    WorkSessionIdentity,
+    WorkSessionState,
+)
+from counterfoil_session.work_session_store import (
     LifecycleConflict,
     LifecycleIntegrityError,
     RetryConflict,
@@ -435,7 +439,7 @@ class WorkSessionTests(unittest.TestCase):
 
     def test_directory_is_fsynced_before_generation_advances(self) -> None:
         self._create()
-        import astra_session.work_session_store as module
+        import counterfoil_session.work_session_store as module
 
         actual_fsync = os.fsync
         observed: list[str] = []
@@ -459,7 +463,7 @@ class WorkSessionTests(unittest.TestCase):
         self.assertLess(observed.index("dir-sync"), observed.index("generation"))
 
     def test_new_journal_directories_are_synced_before_first_receipt_returns(self) -> None:
-        import astra_session.work_session_store as module
+        import counterfoil_session.work_session_store as module
 
         actual_fsync = os.fsync
         synced_directories: list[int] = []
@@ -526,7 +530,9 @@ class WorkSessionTests(unittest.TestCase):
                 raise OSError("crash-before-stage-fsync")
             actual_fsync(fd)
 
-        with patch("astra_session.work_session_store.os.fsync", side_effect=fail_stage_sync):
+        with patch(
+            "counterfoil_session.work_session_store.os.fsync", side_effect=fail_stage_sync
+        ):
             with self.assertRaisesRegex(OSError, "crash-before-stage-fsync"):
                 self._create()
         events_dir = self.state / "work-sessions" / self.identity.work_session_id / "events"
@@ -548,8 +554,8 @@ class WorkSessionTests(unittest.TestCase):
             actual_link(source, target, **kwargs)
 
         with (
-            patch("astra_session.work_session_store.os.fsync", side_effect=track_fsync),
-            patch("astra_session.work_session_store.os.link", side_effect=track_link),
+            patch("counterfoil_session.work_session_store.os.fsync", side_effect=track_fsync),
+            patch("counterfoil_session.work_session_store.os.link", side_effect=track_link),
         ):
             recovered = self._create()
         self.assertEqual(recovered.sequence, 1)
@@ -571,7 +577,7 @@ class WorkSessionTests(unittest.TestCase):
             actual_fsync(fd)
 
         with patch(
-            "astra_session.work_session_store.os.fsync", side_effect=fail_recovered_sync
+            "counterfoil_session.work_session_store.os.fsync", side_effect=fail_recovered_sync
         ):
             with self.assertRaisesRegex(OSError, "stage-sync-failed"):
                 self._create()
@@ -599,7 +605,7 @@ class WorkSessionTests(unittest.TestCase):
             synced.append(os.fstat(fd).st_ino)
             actual_fsync(fd)
 
-        with patch("astra_session.work_session_store.os.fsync", side_effect=track_fsync):
+        with patch("counterfoil_session.work_session_store.os.fsync", side_effect=track_fsync):
             with patch.object(self.store, "_advance_generation", side_effect=OSError("index")):
                 self._create()
         self.assertIn(journal_inode, synced)

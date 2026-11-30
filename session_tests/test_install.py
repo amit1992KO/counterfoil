@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session import __version__
-from astra_session.builtin_skill import load as load_builtin_skill
-from astra_session.install import install
+from counterfoil_session import __version__
+from counterfoil_session.builtin_skill import load as load_builtin_skill
+from counterfoil_session.install import install
 
 
 class InstallTests(unittest.TestCase):
@@ -24,25 +24,30 @@ class InstallTests(unittest.TestCase):
                 [str(binary), "--version"], cwd=root, text=True, capture_output=True
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f"Astra {__version__}", result.stdout)
+            self.assertIn(f"Counterfoil {__version__}", result.stdout)
             self.assertTrue(os.access(binary, os.X_OK))
-            self.assertTrue((prefix / "share/astra/app/astra_session/web/app.js").is_file())
+            self.assertTrue(
+                (prefix / "share/counterfoil/app/counterfoil_session/web/app.js").is_file()
+            )
             installed_skill = (
                 prefix
-                / "share/astra/app/astra_session/builtin_skills/astra-work-session/SKILL.md"
+                / "share/counterfoil/app/counterfoil_session"
+                / "builtin_skills/counterfoil-work-session/SKILL.md"
             )
             self.assertTrue(installed_skill.is_file())
             self.assertEqual(
                 hashlib.sha256(installed_skill.read_bytes()).hexdigest(),
-                load_builtin_skill("astra-work-session").sha256,
+                load_builtin_skill("counterfoil-work-session").sha256,
             )
             self.assertEqual(install(prefix, allow_dirty=True), binary)
-            self.assertTrue((prefix / "share/astra/previous/install-receipt.json").is_file())
+            self.assertTrue(
+                (prefix / "share/counterfoil/previous/install-receipt.json").is_file()
+            )
 
     def test_foreign_executable_is_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             prefix = Path(directory)
-            binary = prefix / "bin/astra"
+            binary = prefix / "bin/counterfoil"
             binary.parent.mkdir()
             binary.write_text("foreign executable")
             with self.assertRaises(ValueError):

@@ -2,13 +2,13 @@
 
 ## Outcome
 
-Astra becomes a seamless project sidecar in which the project and every Evergreen
+Counterfoil becomes a seamless project sidecar in which the project and every Evergreen
 entity have the same harness contract through separate durable runtimes. An agent can
 open a project, work with one or many entities, retrieve additional knowledge on
 demand, communicate between entity runtimes, and resume later without manually
 managing sessions, context packs, promotion states, or harness internals.
 
-The project and its entities remain structurally bounded by Astra. Storage, queries,
+The project and its entities remain structurally bounded by Counterfoil. Storage, queries,
 runtime projections, prompt injection, and provider-native context have separate
 limits. A launch limit never becomes a limit on the project's total entity or
 knowledge structure.
@@ -74,11 +74,11 @@ task or invocation. Creating a document, revision, task, session, provider worke
 spontaneous subagent does not create an Evergreen entity.
 
 Entity creation is normally a consequence of a successful write through an existing
-authoritative owner. Astra creates the runtime identity and continuity handle without
+authoritative owner. Counterfoil creates the runtime identity and continuity handle without
 requiring a separate setup wizard. A persistent agent receives a runtime only when it
 is explicitly modeled as an Evergreen entity; temporary workers remain invocations.
 
-Before asking an authoritative owner to create an entity, Astra durably records a
+Before asking an authoritative owner to create an entity, Counterfoil durably records a
 registration intent with deterministic entity/runtime identities, the exact owner
 reference, and a stable retry key. The journal advances through `prepared`,
 `owner-uncertain`, `owner-confirmed`, and `runtime-registered`; owners that share an
@@ -218,7 +218,7 @@ serialize through that registry, validate the complete proposed ancestor chain, 
 atomically publish one new structural revision. Concurrent reciprocal reparenting
 therefore has one winner or two explicit conflicts, never a cycle.
 
-A parent may edit the child's shared Astra-governed state. With independent runtimes,
+A parent may edit the child's shared Counterfoil-governed state. With independent runtimes,
 the parent does not mutate child storage directly. It sends an attributed command:
 
 ```text
@@ -234,7 +234,7 @@ structural registry and child locks in one fixed order and commits against the s
 structural revision. A queued command from a former parent is refused as
 `stale-parent` after reparenting.
 
-External-owner records are never changed through parent direct-edit authority. Astra
+External-owner records are never changed through parent direct-edit authority. Counterfoil
 routes the proposed change through the external owner's independently authorized edit
 request path. Parentage is captured when the request is created and checked again when
 the response is applied, but it is not represented as an atomic commit fence unless
@@ -244,7 +244,7 @@ condition and the owner cannot enforce it, the operation returns `needs-owner` o
 remain pending for exact-version reconciliation.
 
 Parent authority does not include agent-private state, credentials, provider-owned
-state, or records whose authoritative owner is external to Astra. Those operations
+state, or records whose authoritative owner is external to Counterfoil. Those operations
 follow their own authority path.
 
 A child or a user operating through it may request an edit from any runtime in the
@@ -298,20 +298,20 @@ messages.
 
 ## Provider-native ownership
 
-Astra does not recreate capabilities already owned by a provider. Native sessions and
+Counterfoil does not recreate capabilities already owned by a provider. Native sessions and
 history, streaming, approvals, authentication, tools, subagents, compaction,
 checkpoints, permission controls, and provider-specific instruction discovery remain
 inside the provider when its installed, versioned interface supplies them.
 
 Each adapter maintains a versioned capability record backed by both the installed
 surface and current authoritative provider documentation. A native capability is
-delegated through that surface. Astra adds only the project, replica, runtime,
+delegated through that surface. Counterfoil adds only the project, replica, runtime,
 projection, message, invocation-attribution, and receipt boundaries the provider does
 not own. It may normalize a minimal event view for the TUI, but it does not implement a
 second provider history, approval engine, authentication flow, tool runner, subagent
 manager, compactor, or checkpoint system.
 
-If the installed provider lacks a required capability, Astra exposes a truthful
+If the installed provider lacks a required capability, Counterfoil exposes a truthful
 fallback or marks the workflow unsupported. Absence is not permission to build an
 imitation. Same-runtime continuation uses an exact native session identity when
 supported. Cross-runtime continuation still requires independently verified private
@@ -345,7 +345,7 @@ Changing the primary working entity checkpoints the current invocation and opens
 new runtime-bound invocation. The adapter may continue the same native provider
 conversation only when it can prove context isolation: prior runtime-private and
 agent-private content is excluded from the new invocation unless independently
-permitted by the new projection. Otherwise Astra starts a fresh native provider
+permitted by the new projection. Otherwise Counterfoil starts a fresh native provider
 conversation with a filtered projection and performs a transparent, receipt-bound
 handoff while the TUI preserves one visible conversation. Every new governing
 projection receives its own injection receipt.
@@ -365,14 +365,14 @@ truncated or replaced with an unmarked summary.
 
 The existing distinction remains:
 
-- Astra measures the exact projection it injects.
+- Counterfoil measures the exact projection it injects.
 - Provider system instructions, tool schemas/results, skill catalogs/bodies,
   conversation history, later reads, output reserve, and native model windows remain
   provider-owned or unknown unless directly observed.
 
 ## Seamless CLI and TUI experience
 
-Normal entry remains one command. Astra resolves the project, active or referenced
+Normal entry remains one command. Counterfoil resolves the project, active or referenced
 entity, current work, and intended agent from exact existing associations. It asks
 only when ambiguity affects correctness, authority, or the target of a write.
 

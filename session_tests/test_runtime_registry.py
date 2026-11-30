@@ -11,22 +11,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import project
-from astra_session.owner_adapters import (
+from counterfoil_session import project
+from counterfoil_session.owner_adapters import (
     LocalOwnerAdapter,
     OwnerCreateRequest,
     OwnerRecord,
     ReadOnlyOwnerAdapter,
 )
-from astra_session.owner_config import runtime_owner_binding
-from astra_session.replica import load_or_create_replica
-from astra_session.runtime_contracts import RegistrationState
-from astra_session.runtime_migration import (
+from counterfoil_session.owner_config import runtime_owner_binding
+from counterfoil_session.replica import load_or_create_replica
+from counterfoil_session.runtime_contracts import RegistrationState
+from counterfoil_session.runtime_migration import (
     apply_runtime_migration,
     preview_runtime_migration,
 )
-from astra_session.runtime_registry import RuntimeRegistry, runtime_id_for
-from astra_session.runtime_store import RuntimeStore
+from counterfoil_session.runtime_registry import RuntimeRegistry, runtime_id_for
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 @dataclass
@@ -126,7 +126,7 @@ class RegistryFixture(unittest.TestCase):
                     self.project_runtime_id,
                     "project-one",
                     "project",
-                    json.dumps({"manifest": ".astra/project.json"}),
+                    json.dumps({"manifest": ".counterfoil/project.json"}),
                     "active",
                     "2026-09-21T00:00:00+00:00",
                 ),
@@ -154,7 +154,7 @@ class RuntimeRegistryTests(RegistryFixture):
         manifest = {
             "bindings": {
                 "work": {"kind": "files", "path": "external/work.json"},
-                "evidence": {"kind": "sqlite", "path": ".astra/state/work.db"},
+                "evidence": {"kind": "sqlite", "path": ".counterfoil/state/work.db"},
             }
         }
         self.assertEqual(
@@ -435,7 +435,7 @@ class RegistrationRecoveryTests(RegistryFixture):
                 raise InjectedCrash(boundary)
 
         with patch(
-            "astra_session.runtime_registry._registration_checkpoint",
+            "counterfoil_session.runtime_registry._registration_checkpoint",
             side_effect=checkpoint,
         ):
             with self.assertRaisesRegex(InjectedCrash, boundary):
@@ -565,7 +565,7 @@ class RegistrationRecoveryTests(RegistryFixture):
                 raise InjectedCrash(boundary)
 
         with patch(
-            "astra_session.runtime_registry._registration_checkpoint",
+            "counterfoil_session.runtime_registry._registration_checkpoint",
             side_effect=checkpoint,
         ):
             with self.assertRaisesRegex(InjectedCrash, "after-owner-confirmed"):
@@ -784,7 +784,7 @@ class RegistrationRecoveryTests(RegistryFixture):
                     raise RuntimeError("test checkpoint timed out")
 
         with patch(
-            "astra_session.runtime_registry._registration_checkpoint",
+            "counterfoil_session.runtime_registry._registration_checkpoint",
             side_effect=checkpoint,
         ):
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
@@ -821,7 +821,7 @@ class RegistrationRecoveryTests(RegistryFixture):
                 sessions = self.root / f"invalid-cutover-sessions-{number}"
                 preview = preview_runtime_migration(selected, sessions)
                 apply_runtime_migration(selected, preview["expected_digest"], sessions)
-                database_path = selected / ".astra/state/runtime-v2.db"
+                database_path = selected / ".counterfoil/state/runtime-v2.db"
                 with closing(sqlite3.connect(database_path)) as database, database:
                     if mutation == "missing":
                         database.execute(

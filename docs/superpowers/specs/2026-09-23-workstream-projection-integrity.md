@@ -25,7 +25,7 @@ independently.
 
 ## Scope contract
 
-Add an `astra-workstream-page-v1` read model with an explicit scope:
+Add a `counterfoil-workstream-page-v1` read model with an explicit scope:
 
 ```text
 scope = work | project

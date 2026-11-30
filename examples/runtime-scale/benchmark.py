@@ -220,7 +220,7 @@ def benchmark(database: Path, *, fixture_only: bool, samples: int = 30) -> dict[
             )
         ]
     receipt: dict[str, object] = {
-        "schema": "astra-runtime-scale-receipt-v1",
+        "schema": "counterfoil-runtime-scale-receipt-v1",
         "fixture_only": fixture_only,
         "database": str(database),
         "counts": counts,
@@ -242,7 +242,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Build an offline Evergreen runtime scale fixture"
     )
-    parser.add_argument("--database", type=Path, default=Path("/tmp/astra-runtime-scale.db"))
+    parser.add_argument(
+        "--database", type=Path, default=Path("/tmp/counterfoil-runtime-scale.db")
+    )
     parser.add_argument("--json", type=Path)
     parser.add_argument("--fixture-only", action="store_true")
     parser.add_argument("--samples", type=int, default=30)

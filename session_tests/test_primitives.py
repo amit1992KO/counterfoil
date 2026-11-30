@@ -6,7 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from astra_session.primitives import PrimitiveStore
+from counterfoil_session.primitives import PrimitiveStore
 
 
 class PrimitiveTests(unittest.TestCase):
@@ -94,18 +94,18 @@ class PrimitiveTests(unittest.TestCase):
             with self.subTest(key=key):
                 with closing(sqlite3.connect(self.path)) as db, db:
                     prior = db.execute(
-                        "SELECT value FROM astra_meta WHERE key=?", (key,)
+                        "SELECT value FROM counterfoil_meta WHERE key=?", (key,)
                     ).fetchone()[0]
-                    db.execute("DELETE FROM astra_meta WHERE key=?", (key,))
+                    db.execute("DELETE FROM counterfoil_meta WHERE key=?", (key,))
                 with self.assertRaises(ValueError):
                     self.store.initialize()
                 with closing(sqlite3.connect(self.path)) as db, db:
                     self.assertIsNone(
                         db.execute(
-                            "SELECT value FROM astra_meta WHERE key=?", (key,)
+                            "SELECT value FROM counterfoil_meta WHERE key=?", (key,)
                         ).fetchone()
                     )
-                    db.execute("INSERT INTO astra_meta VALUES (?, ?)", (key, prior))
+                    db.execute("INSERT INTO counterfoil_meta VALUES (?, ?)", (key, prior))
 
     def test_unreadable_database_schema_has_friendly_error(self) -> None:
         self.path.write_bytes(b"not a database")

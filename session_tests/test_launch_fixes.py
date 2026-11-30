@@ -16,8 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.app import Inspector, make_server
-from astra_session.launch import (
+from counterfoil_session.app import Inspector, make_server
+from counterfoil_session.launch import (
     ProcessProbe,
     launch,
     matching_codex_log,
@@ -25,8 +25,8 @@ from astra_session.launch import (
     process_probe,
     provider_command,
 )
-from astra_session.project import initialize
-from astra_session.store import Store
+from counterfoil_session.project import initialize
+from counterfoil_session.store import Store
 
 
 class LaunchFixTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class LaunchFixTests(unittest.TestCase):
         self.session = self.store.create(self.project)
 
     def test_codex_config_overrides_forward_but_claude_continue_rejects(self) -> None:
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             for args in (
                 ["-c", 'model_reasoning_effort="high"'],
                 ["--config", "x=1"],
@@ -49,13 +49,13 @@ class LaunchFixTests(unittest.TestCase):
                 command = provider_command("codex", self.session, "marker", args)
                 self.assertEqual(command[2:-1], args)
                 self.assertEqual(command[1], "--dangerously-bypass-approvals-and-sandbox")
-                self.assertIn("Astra attachment marker.", command[-1])
+                self.assertIn("Counterfoil attachment marker.", command[-1])
             for arg in ("-c", "--continue", "--continue=true"):
                 with self.subTest(arg=arg), self.assertRaisesRegex(ValueError, "new worker"):
                     provider_command("claude", self.session, "marker", [arg])
 
     def test_session_identity_flags_reject_equals_bypass(self) -> None:
-        with patch("astra_session.launch.shutil.which", return_value="/native/provider"):
+        with patch("counterfoil_session.launch.shutil.which", return_value="/native/provider"):
             for provider in ("claude", "codex"):
                 for args in (
                     ["--resume", "old"],
@@ -75,7 +75,8 @@ class LaunchFixTests(unittest.TestCase):
         initialize(self.project)
         session = self.store.create(self.project, project_bound=True)
         with patch(
-            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+            "counterfoil_session.launch.provider_command",
+            return_value=[sys.executable, "-c", "pass"],
         ):
             self.assertEqual(launch(self.store, session["id"], "codex"), 0)
 
@@ -90,7 +91,8 @@ class LaunchFixTests(unittest.TestCase):
 
     def test_unbound_session_keeps_session_only_budget_after_project_adoption(self) -> None:
         with patch(
-            "astra_session.launch.provider_command", return_value=[sys.executable, "-c", "pass"]
+            "counterfoil_session.launch.provider_command",
+            return_value=[sys.executable, "-c", "pass"],
         ):
             self.assertEqual(launch(self.store, self.session["id"], "codex"), 0)
             initialize(self.project)
@@ -104,18 +106,18 @@ class LaunchFixTests(unittest.TestCase):
     def test_project_bound_launch_keeps_pending_setup_refusal(self) -> None:
         initialize(self.project)
         session = self.store.create(self.project, project_bound=True)
-        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+        (self.project / ".counterfoil/state/.setup-apply.json").write_text("{}")
 
         with self.assertRaisesRegex(ValueError, "setup apply"):
             launch(self.store, session["id"], "codex")
 
     def test_unbound_launch_keeps_pending_setup_refusal_after_adoption(self) -> None:
         initialize(self.project)
-        (self.project / ".astra/state/.setup-apply.json").write_text("{}")
+        (self.project / ".counterfoil/state/.setup-apply.json").write_text("{}")
 
         with (
             patch(
-                "astra_session.launch.provider_command",
+                "counterfoil_session.launch.provider_command",
                 side_effect=AssertionError(
                     "pending setup must refuse before provider preparation"
                 ),
@@ -125,7 +127,7 @@ class LaunchFixTests(unittest.TestCase):
             launch(self.store, self.session["id"], "codex")
 
     def test_pending_setup_refuses_before_legacy_inventory_fallback(self) -> None:
-        pending = self.project / ".astra/state/.setup-apply.json"
+        pending = self.project / ".counterfoil/state/.setup-apply.json"
         pending.parent.mkdir(parents=True)
         pending.write_text("{}")
         legacy = dict(self.session, method_source="project", project_id="legacy-project")
@@ -133,7 +135,7 @@ class LaunchFixTests(unittest.TestCase):
 
         with (
             patch(
-                "astra_session.launch.provider_command",
+                "counterfoil_session.launch.provider_command",
                 side_effect=AssertionError(
                     "pending setup must refuse before provider preparation"
                 ),
@@ -149,13 +151,18 @@ class LaunchFixTests(unittest.TestCase):
         meta = {"type": "session_meta", "payload": {"cwd": str(self.project)}}
         user = {
             "type": "response_item",
-            "payload": {"role": "user", "content": [{"text": "Astra attachment marker."}]},
+            "payload": {
+                "role": "user",
+                "content": [{"text": "Counterfoil attachment marker."}],
+            },
         }
         path.write_text(json.dumps(meta) + "\n" + json.dumps(user) + "\n")
         environment = {"CODEX_HOME": str(self.root / "codex-home")}
         with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "wrong-home")}):
             self.assertEqual(
-                matching_codex_log(self.project, "Astra attachment marker.", 0, environment),
+                matching_codex_log(
+                    self.project, "Counterfoil attachment marker.", 0, environment
+                ),
                 path,
             )
             self.assertIsNone(matching_codex_log(self.project, "unrelated", 0, environment))
@@ -173,7 +180,9 @@ class LaunchFixTests(unittest.TestCase):
     def test_live_probe_has_stable_kernel_start_identity_without_arguments(self) -> None:
         if sys.platform != "darwin" and not sys.platform.startswith("linux"):
             self.skipTest("Kernel start identity supported on macOS and Linux")
-        with patch("astra_session.launch.subprocess.run", side_effect=AssertionError("No ps")):
+        with patch(
+            "counterfoil_session.launch.subprocess.run", side_effect=AssertionError("No ps")
+        ):
             first = process_probe(os.getpid())
             second = process_probe(os.getpid())
         self.assertEqual(first.state, "present")
@@ -197,7 +206,7 @@ class LaunchFixTests(unittest.TestCase):
         ):
             with (
                 self.subTest(probe=probe),
-                patch("astra_session.launch.process_probe", return_value=probe),
+                patch("counterfoil_session.launch.process_probe", return_value=probe),
             ):
                 result = observed_launch(receipt)
                 self.assertEqual(result["status"], expected_status)
@@ -206,7 +215,8 @@ class LaunchFixTests(unittest.TestCase):
                 self.assertIsNone(result["exit_code"])
                 self.assertIsNone(result["ended_at"])
         with patch(
-            "astra_session.launch.process_probe", return_value=ProcessProbe("present", "new")
+            "counterfoil_session.launch.process_probe",
+            return_value=ProcessProbe("present", "new"),
         ):
             legacy = observed_launch(dict(receipt, process_fingerprint=None))
         self.assertEqual(legacy["status"], "unknown")
@@ -214,7 +224,9 @@ class LaunchFixTests(unittest.TestCase):
 
     def test_recorded_exit_is_preserved_without_probe(self) -> None:
         receipt = {"status": "failed", "pid": 123, "exit_code": 7, "ended_at": "recorded-time"}
-        with patch("astra_session.launch.process_probe", side_effect=AssertionError("History")):
+        with patch(
+            "counterfoil_session.launch.process_probe", side_effect=AssertionError("History")
+        ):
             result = observed_launch(receipt)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["exit_code"], 7)
@@ -238,8 +250,9 @@ class LaunchFixTests(unittest.TestCase):
         helper.write_text(
             "import sys\nfrom pathlib import Path\nfrom unittest.mock import patch\n"
             f"sys.path.insert(0, {str(package_root)!r})\n"
-            "from astra_session.launch import launch\nfrom astra_session.store import Store\n"
-            "with patch('astra_session.launch.provider_command', "
+            "from counterfoil_session.launch import launch\n"
+            "from counterfoil_session.store import Store\n"
+            "with patch('counterfoil_session.launch.provider_command', "
             f"return_value=[sys.executable, {str(worker)!r}]):\n"
             f"    launch(Store(Path({str(self.store.root)!r})), "
             f"{self.session['id']!r}, 'claude')\n"
@@ -269,7 +282,7 @@ class LaunchFixTests(unittest.TestCase):
                 time.monotonic() < deadline and observed_launch(receipt)["status"] == "running"
             ):
                 time.sleep(0.02)
-            with patch("astra_session.observer.snapshot", return_value={"sources": []}):
+            with patch("counterfoil_session.observer.snapshot", return_value={"sources": []}):
                 state = Inspector(self.store, self.session["id"]).state()
             result = state["launches"][0]
             self.assertEqual(result["status"], "not-running")
@@ -303,7 +316,7 @@ class InspectorStopTests(unittest.TestCase):
             def post(payload: object, **headers: str) -> tuple[int, dict]:
                 fields = {
                     "Content-Type": "application/json",
-                    "X-Astra-Token": server.astra_token,
+                    "X-Counterfoil-Token": server.counterfoil_token,
                 }
                 fields.update(headers)
                 request = urllib.request.Request(
@@ -318,7 +331,7 @@ class InspectorStopTests(unittest.TestCase):
 
             worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
             try:
-                self.assertEqual(post({}, **{"X-Astra-Token": "invalid"})[0], 401)
+                self.assertEqual(post({}, **{"X-Counterfoil-Token": "invalid"})[0], 401)
                 self.assertEqual(post({}, Origin="https://example.test")[0], 403)
                 self.assertEqual(post({}, Host="invalid.test")[0], 403)
                 for payload in ({"pid": worker.pid}, [], None):

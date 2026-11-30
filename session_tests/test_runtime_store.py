@@ -11,13 +11,13 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.runtime_contracts import (
+from counterfoil_session.runtime_contracts import (
     InvocationPrincipal,
     RecordScope,
     RuntimeAddress,
     SemanticClass,
 )
-from astra_session.runtime_store import RuntimeStore
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 class RuntimeStoreTests(unittest.TestCase):
@@ -319,7 +319,7 @@ class RuntimeStoreTests(unittest.TestCase):
             return connection
 
         view = self.store.for_invocation(self.address, self.principal)
-        with patch("astra_session.runtime_store.sqlite3.connect", tracing_connect):
+        with patch("counterfoil_session.runtime_store.sqlite3.connect", tracing_connect):
             view.page_history("record-0020", cursor=None, limit=100)
         production_query = next(
             statement
@@ -369,7 +369,7 @@ class RuntimeStoreTests(unittest.TestCase):
                 )
 
         with (
-            patch("astra_session.runtime_store.os.link", observed_link),
+            patch("counterfoil_session.runtime_store.os.link", observed_link),
             concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool,
         ):
             winner_future = pool.submit(initialize_winner_and_write)
@@ -402,7 +402,7 @@ class RuntimeStoreTests(unittest.TestCase):
                 replaced = True
             return real_connect(*args, **kwargs)
 
-        with patch("astra_session.runtime_store.sqlite3.connect", replacing_connect):
+        with patch("counterfoil_session.runtime_store.sqlite3.connect", replacing_connect):
             with self.assertRaisesRegex(ValueError, "changed|Symlink|regular file"):
                 with self.store.transaction():
                     pass
@@ -426,7 +426,7 @@ class RuntimeStoreTests(unittest.TestCase):
         self.assertEqual(metadata["replica_id"], "replica-one")
 
     def test_journal_is_rechecked_after_waiting_for_the_shared_state_lock(self) -> None:
-        import astra_session.runtime_store as runtime_store_module
+        import counterfoil_session.runtime_store as runtime_store_module
 
         real_lock = runtime_store_module.state_directory_lock
         waiting = threading.Event()

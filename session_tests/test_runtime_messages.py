@@ -9,12 +9,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session.owner_adapters import (
+from counterfoil_session.owner_adapters import (
     LocalOwnerAdapter,
     OwnerCreateRequest,
     OwnerRecord,
 )
-from astra_session.runtime_contracts import (
+from counterfoil_session.runtime_contracts import (
     CrossReplicaEnvelope,
     MessageEnvelope,
     MessageKind,
@@ -22,9 +22,9 @@ from astra_session.runtime_contracts import (
     RecordPin,
     RuntimeAddress,
 )
-from astra_session.runtime_messages import MessageService
-from astra_session.runtime_registry import RuntimeRegistry
-from astra_session.runtime_store import RuntimeStore
+from counterfoil_session.runtime_messages import MessageService
+from counterfoil_session.runtime_registry import RuntimeRegistry
+from counterfoil_session.runtime_store import RuntimeStore
 
 
 def _digest(value: object) -> str:
@@ -65,7 +65,7 @@ class MessagingFixture(unittest.TestCase):
                     self.project_runtime_id,
                     "project-one",
                     "project",
-                    json.dumps({"manifest": ".astra/project.json"}),
+                    json.dumps({"manifest": ".counterfoil/project.json"}),
                     "active",
                     "2026-09-21T00:00:00+00:00",
                 ),
@@ -704,7 +704,7 @@ class AuthorityTests(MessagingFixture):
 
         with (
             patch(
-                "astra_session.runtime_messages._effect_checkpoint",
+                "counterfoil_session.runtime_messages._effect_checkpoint",
                 side_effect=RuntimeError("crash after record"),
             ),
             self.assertRaisesRegex(RuntimeError, "crash after record"),

@@ -1,11 +1,12 @@
 """Session-addressed commands bind through the Session binding, not a local helper.
 
 resume, attach, status, inspect, serve, stop-inspector, observe and worker name a Saved
-session and no Project: an attached shell, then the explicit ID, then ASTRA_SESSION_ID, then
+session and no Project: an attached shell, then the explicit ID, then
+COUNTERFOIL_SESSION_ID, then
 the only saved session, with existence and readability as the only checks. The binding
 rule itself is specified in ``test_session_binding.py``. These tests keep only what belongs
 to the CLI entry seam: which session a command acts on, the refusal an operator reads (exit
-code 1, ``Astra: <message>``, nothing launched), and the worker command's attached shell.
+code 1, ``Counterfoil: <message>``, nothing launched), and the worker command's attached shell.
 """
 
 from __future__ import annotations
@@ -19,10 +20,10 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from astra_session import project
-from astra_session.cli import main, parser, worker_dispatch
-from astra_session.launch import register_external_worker
-from astra_session.store import Store
+from counterfoil_session import project
+from counterfoil_session.cli import main, parser, worker_dispatch
+from counterfoil_session.launch import register_external_worker
+from counterfoil_session.store import Store
 
 GHOST = "20260101-absent0000"
 
@@ -44,9 +45,12 @@ class SessionAddressedCommandCase(unittest.TestCase):
     def run_cli(
         self, *argv: str, environment: str | None = None, store: Store | None = None
     ) -> tuple[int, str, str]:
-        """Run ``astra`` in-process; ``environment`` is the ASTRA_SESSION_ID it inherits."""
+        """Run ``counterfoil`` in-process.
+
+        ``environment`` is the COUNTERFOIL_SESSION_ID it inherits.
+        """
         chosen = store or self.store
-        variables = {} if environment is None else {"ASTRA_SESSION_ID": environment}
+        variables = {} if environment is None else {"COUNTERFOIL_SESSION_ID": environment}
         with (
             patch.dict(os.environ, variables),
             redirect_stdout(StringIO()) as output,
@@ -60,43 +64,45 @@ class WhichSessionTests(SessionAddressedCommandCase):
     def test_the_only_saved_session_is_bound_without_naming_it(self) -> None:
         code, output, errors = self.run_cli("status")
         self.assertEqual((code, errors), (0, ""))
-        self.assertIn(f"Astra {self.first} ", output)
+        self.assertIn(f"Counterfoil {self.first} ", output)
 
     def test_the_environment_names_the_session_when_several_are_saved(self) -> None:
         second = self.second()
         code, output, _ = self.run_cli("status", environment=second)
         self.assertEqual(code, 0)
-        self.assertIn(f"Astra {second} ", output)
+        self.assertIn(f"Counterfoil {second} ", output)
         self.assertNotIn(self.first, output)
 
     def test_an_explicit_id_beats_the_environment(self) -> None:
         second = self.second()
         code, output, _ = self.run_cli("status", self.first, environment=second)
         self.assertEqual(code, 0)
-        self.assertIn(f"Astra {self.first} ", output)
+        self.assertIn(f"Counterfoil {self.first} ", output)
 
     def test_an_empty_environment_counts_as_absent(self) -> None:
         code, output, _ = self.run_cli("status", environment="")
         self.assertEqual(code, 0)
-        self.assertIn(f"Astra {self.first} ", output)
+        self.assertIn(f"Counterfoil {self.first} ", output)
 
     def test_several_sessions_and_no_name_are_listed_never_chosen(self) -> None:
         second = self.second()
         code, output, errors = self.run_cli("status")
         self.assertEqual((code, output), (1, ""))
         self.assertIn(
-            "2 saved sessions; name one (SESSION or ASTRA_SESSION_ID). "
-            "Astra does not choose for you:",
+            "2 saved sessions; name one (SESSION or COUNTERFOIL_SESSION_ID). "
+            "Counterfoil does not choose for you:",
             errors,
         )
         self.assertIn(f"  {self.first}  {self.project}", errors)
         self.assertIn(f"  {second}  {self.project}", errors)
 
-    def test_an_empty_store_points_at_astra_open(self) -> None:
+    def test_an_empty_store_points_at_counterfoil_open(self) -> None:
         empty = Store(self.root / "empty-state")
         code, output, errors = self.run_cli("status", store=empty)
         self.assertEqual((code, output), (1, ""))
-        self.assertEqual(errors, "Astra: No sessions yet. Run astra open /path/to/project\n")
+        self.assertEqual(
+            errors, "Counterfoil: No sessions yet. Run counterfoil open /path/to/project\n"
+        )
 
     def test_no_project_is_asked_for_so_another_projects_session_still_binds(self) -> None:
         second = self.second()
@@ -108,13 +114,13 @@ class WhichSessionTests(SessionAddressedCommandCase):
         os.chdir(elsewhere)
         code, output, _ = self.run_cli("status", environment=second)
         self.assertEqual(code, 0)
-        self.assertIn(f"Astra {second} ", output)
+        self.assertIn(f"Counterfoil {second} ", output)
 
     def test_a_legacy_session_with_no_project_binding_stays_usable(self) -> None:
         legacy = self.store.create(self.project, "legacy")["id"]
         code, output, _ = self.run_cli("status", legacy)
         self.assertEqual(code, 0)
-        self.assertIn(f"Astra {legacy} ", output)
+        self.assertIn(f"Counterfoil {legacy} ", output)
 
 
 class RefusalTests(SessionAddressedCommandCase):
@@ -122,14 +128,16 @@ class RefusalTests(SessionAddressedCommandCase):
         code, output, errors = self.run_cli("status", GHOST)
         self.assertEqual((code, output), (1, ""))
         self.assertIn(f"Session {GHOST} is not saved in {self.store.root}", errors)
-        self.assertIn("run astra sessions", errors)
+        self.assertIn("run counterfoil sessions", errors)
 
     def test_an_unknown_environment_session_says_how_to_unset_it(self) -> None:
         code, output, errors = self.run_cli("status", environment=GHOST)
         self.assertEqual((code, output), (1, ""))
-        self.assertIn(f"ASTRA_SESSION_ID {GHOST} is not saved in {self.store.root}", errors)
-        self.assertIn("run astra sessions", errors)
-        self.assertIn("env -u ASTRA_SESSION_ID", errors)
+        self.assertIn(
+            f"COUNTERFOIL_SESSION_ID {GHOST} is not saved in {self.store.root}", errors
+        )
+        self.assertIn("run counterfoil sessions", errors)
+        self.assertIn("env -u COUNTERFOIL_SESSION_ID", errors)
 
     def test_a_malformed_id_is_refused_by_name_not_as_a_raw_error(self) -> None:
         for source in ("argument", "environment"):
@@ -140,14 +148,14 @@ class RefusalTests(SessionAddressedCommandCase):
                     code, output, errors = self.run_cli("status", environment="../escape")
                 self.assertEqual((code, output), (1, ""))
                 self.assertIn("Invalid session ID '../escape'", errors)
-                self.assertIn("run astra sessions", errors)
+                self.assertIn("run counterfoil sessions", errors)
 
     def test_a_session_file_that_cannot_be_parsed_is_refused_with_the_way_out(self) -> None:
         (self.store.directory(self.first) / "session.json").write_text("{not json")
         code, output, errors = self.run_cli("status", self.first)
         self.assertEqual((code, output), (1, ""))
         self.assertIn(f"Session {self.first} cannot be read", errors)
-        self.assertIn("run astra sessions", errors)
+        self.assertIn("run counterfoil sessions", errors)
 
     def test_a_json_entry_prints_the_refusal_kind_and_keeps_the_message_on_stderr(self) -> None:
         for environment, kind in ((GHOST, "unknown-session"), (None, "ambiguous")):
@@ -159,20 +167,20 @@ class RefusalTests(SessionAddressedCommandCase):
                 )
                 self.assertEqual(code, 1)
                 self.assertEqual(
-                    json.loads(output), {"schema": "astra-cli-error-v1", "error": kind}
+                    json.loads(output), {"schema": "counterfoil-cli-error-v1", "error": kind}
                 )
-                self.assertTrue(errors.startswith("Astra: "))
+                self.assertTrue(errors.startswith("Counterfoil: "))
 
     def test_every_session_addressed_command_stops_before_acting(self) -> None:
         log = self.root / "worker.jsonl"
         log.write_text("")
         with (
-            patch("astra_session.cli.shell") as shell,
-            patch("astra_session.cli.launch") as launch,
-            patch("astra_session.cli.ensure_server") as ensure_server,
-            patch("astra_session.cli.inspect_session") as inspect_session,
-            patch("astra_session.cli.stop_inspector") as stop_inspector,
-            patch("astra_session.app.serve") as serve,
+            patch("counterfoil_session.cli.shell") as shell,
+            patch("counterfoil_session.cli.launch") as launch,
+            patch("counterfoil_session.cli.ensure_server") as ensure_server,
+            patch("counterfoil_session.cli.inspect_session") as inspect_session,
+            patch("counterfoil_session.cli.stop_inspector") as stop_inspector,
+            patch("counterfoil_session.app.serve") as serve,
         ):
             for argv, named in (
                 (("resume",), "environment"),
@@ -198,15 +206,15 @@ class RefusalTests(SessionAddressedCommandCase):
 class BoundSessionReachesTheEntryTests(SessionAddressedCommandCase):
     def test_resume_enters_the_bound_session(self) -> None:
         second = self.second()
-        with patch("astra_session.cli.shell", return_value=0) as shell:
+        with patch("counterfoil_session.cli.shell", return_value=0) as shell:
             self.assertEqual(self.run_cli("resume", environment=second)[0], 0)
             self.assertEqual(self.run_cli("resume", self.first, environment=second)[0], 0)
         self.assertEqual([call.args[1] for call in shell.call_args_list], [second, self.first])
 
     def test_attach_launches_the_provider_into_the_named_session(self) -> None:
         with (
-            patch("astra_session.cli.ensure_server") as ensure_server,
-            patch("astra_session.cli.launch", return_value=0) as launch,
+            patch("counterfoil_session.cli.ensure_server") as ensure_server,
+            patch("counterfoil_session.cli.launch", return_value=0) as launch,
         ):
             code, _, _ = self.run_cli("attach", self.first, "claude", "--", "--print")
         self.assertEqual(code, 0)
@@ -236,7 +244,7 @@ class WorkerSessionTests(SessionAddressedCommandCase):
         self, *argv: str, session_id: str | None, environment: str | None = None
     ) -> list:
         """Run ``worker list --json`` the way a resumed shell does, or at the top level."""
-        variables = {} if environment is None else {"ASTRA_SESSION_ID": environment}
+        variables = {} if environment is None else {"COUNTERFOIL_SESSION_ID": environment}
         with patch.dict(os.environ, variables), redirect_stdout(StringIO()) as output:
             args = parser().parse_args(["worker", "list", "--json", *argv])
             self.assertEqual(worker_dispatch(args, self.store, session_id or self.first), 0)

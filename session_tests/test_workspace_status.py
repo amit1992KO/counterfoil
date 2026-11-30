@@ -10,13 +10,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_session.git_workspace import inspect_git_identity
-from astra_session.primitives import PrimitiveStore
-from astra_session.project import initialize, load_project
-from astra_session.work_session import WorkSessionIdentity
-from astra_session.work_session_store import WorkSessionStore
-from astra_session.workspace_registry import apply_registry_change, preview_registry_change
-from astra_session.workspace_status import workspace_status
+from counterfoil_session.git_workspace import inspect_git_identity
+from counterfoil_session.primitives import PrimitiveStore
+from counterfoil_session.project import initialize, load_project
+from counterfoil_session.work_session import WorkSessionIdentity
+from counterfoil_session.work_session_store import WorkSessionStore
+from counterfoil_session.workspace_registry import (
+    apply_registry_change,
+    preview_registry_change,
+)
+from counterfoil_session.workspace_status import workspace_status
 
 
 class WorkspaceStatusTests(unittest.TestCase):
@@ -35,7 +38,7 @@ class WorkspaceStatusTests(unittest.TestCase):
             capture_output=True,
         )
         self.main_id = initialize(self.entry)["project_id"]
-        manifest_path = self.entry / ".astra/project.json"
+        manifest_path = self.entry / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["work_session"] = {
             "integration_ref": "refs/heads/main",
@@ -59,20 +62,20 @@ class WorkspaceStatusTests(unittest.TestCase):
     ) -> None:
         content = self.entry / "content" / slug
         content.mkdir(parents=True)
-        directory = self.entry / ".astra/projects" / slug
+        directory = self.entry / ".counterfoil/projects" / slug
         directory.mkdir(parents=True)
         (directory / "METHOD.md").write_text("Method\n")
         (directory / "method.json").write_bytes(
-            (self.entry / ".astra/method.json").read_bytes()
+            (self.entry / ".counterfoil/method.json").read_bytes()
         )
         manifest = {
-            "schema": "astra-internal-project-v1",
+            "schema": "counterfoil-internal-project-v1",
             "project_id": f"project-{slug}",
             "slug": slug,
             "display_name": slug.title(),
             "content_scope": [f"content/{slug}"],
-            "method_file": f".astra/projects/{slug}/method.json",
-            "guide_file": f".astra/projects/{slug}/METHOD.md",
+            "method_file": f".counterfoil/projects/{slug}/method.json",
+            "guide_file": f".counterfoil/projects/{slug}/METHOD.md",
             "bindings": {},
             "context_packages": (
                 {
@@ -107,7 +110,7 @@ class WorkspaceStatusTests(unittest.TestCase):
         (directory / "project.json").write_text("{broken" if corrupt else json.dumps(manifest))
 
     def test_status_is_byte_preserving_and_empty_valid_database_has_no_timestamp(self) -> None:
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         PrimitiveStore(database, self.main_id).initialize()
         before = self._snapshot()
         view = workspace_status(self.state, self.entry)
@@ -119,7 +122,7 @@ class WorkspaceStatusTests(unittest.TestCase):
         self.assertIsNone(main.last_updated_at)
 
     def test_wal_database_status_does_not_create_sidecars(self) -> None:
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         PrimitiveStore(database, self.main_id).initialize()
         connection = sqlite3.connect(database)
         try:
@@ -136,7 +139,7 @@ class WorkspaceStatusTests(unittest.TestCase):
         self.assertFalse(Path(f"{database}-shm").exists())
 
     def test_live_wal_is_reported_unobserved_without_stale_revision_claim(self) -> None:
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         PrimitiveStore(database, self.main_id).initialize()
         writer = sqlite3.connect(database)
         try:
@@ -267,14 +270,14 @@ class WorkspaceStatusTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        (self.entry / ".astra/project.json").write_text("{broken")
+        (self.entry / ".counterfoil/project.json").write_text("{broken")
         view = workspace_status(self.state, self.entry)
         self.assertEqual(view.project("project-good").availability, "degraded")
         self.assertEqual(view.project("project-good").default_loadout_state, "available")
         self.assertEqual(view.project("invalid:main").availability, "unavailable")
 
     def test_latest_durable_record_revision_wins_over_mtime(self) -> None:
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         store = PrimitiveStore(database, self.main_id)
         store.initialize()
         store.put(
@@ -299,7 +302,7 @@ class WorkspaceStatusTests(unittest.TestCase):
         )
 
     def test_corrupt_database_is_typed_and_does_not_mutate(self) -> None:
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         database.write_bytes(b"not sqlite")
         before = database.read_bytes()
         status = workspace_status(self.state, self.entry).project(self.main_id)
@@ -491,14 +494,14 @@ class WorkspaceStatusTests(unittest.TestCase):
         self._internal("holiday")
         status = workspace_status(self.state, self.entry).project("project-holiday")
         self.assertIn("pending-integration", {reason.code for reason in status.reasons})
-        manifest_path = self.entry / ".astra/project.json"
+        manifest_path = self.entry / ".counterfoil/project.json"
         manifest = load_project(self.entry)
         manifest["runtime_contract"] = {
-            "schema": "astra-runtime-v2",
+            "schema": "counterfoil-runtime-v2",
             "record_schema": 2,
             "replica_id": "00000000-0000-4000-8000-000000000000",
             "runtime_id": "runtime:00000000-0000-4000-8000-000000000000",
-            "database": ".astra/state/runtime-v2.db",
+            "database": ".counterfoil/state/runtime-v2.db",
             "legacy_database": manifest["database"],
         }
         manifest_path.write_text(json.dumps(manifest))
@@ -530,7 +533,7 @@ class WorkspaceStatusTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        database = self.entry / ".astra/state/work.db"
+        database = self.entry / ".counterfoil/state/work.db"
         store = PrimitiveStore(database, self.main_id)
         store.initialize()
         store.put(
@@ -583,7 +586,7 @@ class WorkspaceStatusTests(unittest.TestCase):
             retry_key="active",
             payload={
                 "receipt": {
-                    "schema": "astra-work-session-start-receipt-v1",
+                    "schema": "counterfoil-work-session-start-receipt-v1",
                     "work_session_id": work_id,
                     "saved_session_id": "saved-example",
                     "project_id": self.main_id,
@@ -709,7 +712,7 @@ class WorkspaceStatusTests(unittest.TestCase):
             .declaration_state,
             "pending-integration",
         )
-        path = self.entry / ".astra/project.json"
+        path = self.entry / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         manifest["work_session"]["integration_ref"] = "refs/heads/feature"
         path.write_text(json.dumps(manifest))
@@ -754,14 +757,14 @@ class WorkspaceStatusTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        manifest_path = integrated / ".astra/project.json"
+        manifest_path = integrated / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         encoded = json.dumps(manifest)
         manifest_path.write_text(
             encoded[:-1] + ', "work_session":' + json.dumps(manifest["work_session"]) + "}"
         )
         subprocess.run(
-            ["git", "add", ".astra/project.json"],
+            ["git", "add", ".counterfoil/project.json"],
             cwd=integrated,
             check=True,
             capture_output=True,
@@ -820,12 +823,12 @@ class WorkspaceStatusTests(unittest.TestCase):
         )
         (self.entry / "feature-only-owner").mkdir()
         (self.entry / "feature-only-owner/work.json").write_text("{}\n")
-        manifest_path = integration / ".astra/project.json"
+        manifest_path = integration / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["bindings"]["work"] = {"kind": "files", "path": "feature-only-owner"}
         manifest_path.write_text(json.dumps(manifest))
         subprocess.run(
-            ["git", "add", ".astra/project.json"],
+            ["git", "add", ".counterfoil/project.json"],
             cwd=integration,
             check=True,
             capture_output=True,
@@ -885,12 +888,12 @@ class WorkspaceStatusTests(unittest.TestCase):
         owner = integration / "integration-only-owner"
         owner.mkdir()
         (owner / "work.json").write_text("{}\n")
-        manifest_path = integration / ".astra/project.json"
+        manifest_path = integration / ".counterfoil/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["bindings"]["work"] = {"kind": "files", "path": "integration-only-owner"}
         manifest_path.write_text(json.dumps(manifest))
         subprocess.run(
-            ["git", "add", ".astra/project.json", "integration-only-owner/work.json"],
+            ["git", "add", ".counterfoil/project.json", "integration-only-owner/work.json"],
             cwd=integration,
             check=True,
             capture_output=True,
@@ -916,7 +919,7 @@ class WorkspaceStatusTests(unittest.TestCase):
         self.assertNotIn("policy-unverified", {reason.code for reason in status.reasons})
 
     def test_missing_policy_keeps_internal_integration_unknown(self) -> None:
-        path = self.entry / ".astra/project.json"
+        path = self.entry / ".counterfoil/project.json"
         manifest = json.loads(path.read_text())
         del manifest["work_session"]
         path.write_text(json.dumps(manifest))
@@ -942,7 +945,7 @@ class WorkspaceStatusTests(unittest.TestCase):
 
     def test_existing_invalid_optional_context_is_not_omitted(self) -> None:
         self._internal("holiday")
-        manifest_path = self.entry / ".astra/projects/holiday/project.json"
+        manifest_path = self.entry / ".counterfoil/projects/holiday/project.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["context_packages"] = {
             "optional": {
@@ -984,8 +987,8 @@ class WorkspaceStatusTests(unittest.TestCase):
         self.assertIn("workspace-state-invalid", {reason.code for reason in view.reasons})
 
     def test_symlink_private_project_state_is_unavailable(self) -> None:
-        private = self.entry / ".astra/state"
-        saved = self.entry / ".astra/saved-state"
+        private = self.entry / ".counterfoil/state"
+        saved = self.entry / ".counterfoil/saved-state"
         private.rename(saved)
         private.symlink_to(saved, target_is_directory=True)
         status = workspace_status(self.state, self.entry).project(self.main_id)

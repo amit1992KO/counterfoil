@@ -7,26 +7,26 @@ build checks and repairs.
 
 ## Problem
 
-`astra doctor` (`cli.py:650-655`) prints the version, the Python path, the state root, and the
+`counterfoil doctor` (`cli.py:650-655`) prints the version, the Python path, the state root, and the
 output of `shutil.which` for six executables. It always exits 0. It does not check the install,
 the skill copies, state-dir permissions, the fingerprint key, or the current project. When one
 of these is wrong, nothing tells the operator what broke or which command fixes it. For the
-parts Astra owns, Astra should repair the problem itself: safely, only after the operator
+parts Counterfoil owns, Counterfoil should repair the problem itself: safely, only after the operator
 confirms, and so that an interrupted repair can resume.
 
 ## Goals
 
-1. One read-only command reports every Astra-owned precondition and names the owner command for
+1. One read-only command reports every Counterfoil-owned precondition and names the owner command for
    each failure.
 2. The safe repairs (skill copies, state-dir modes, the fingerprint key) run only after a
-   confirmation step bound to a digest, the same pattern as `astra setup` and `astra method
+   confirmation step bound to a digest, the same pattern as `counterfoil setup` and `counterfoil method
    upgrade`.
 3. A repair that is interrupted resumes on the next run. A step counts as done only when its
    check passes now.
 
 ## Non-goals
 
-- Auth, login, or account checks. Astra never queries provider auth state
+- Auth, login, or account checks. Counterfoil never queries provider auth state
   (`docs/PROVIDER-CAPABILITIES.md`).
 - Writing provider config or native session stores.
 - Rewriting install or init. Both already recover on their own.
@@ -38,10 +38,10 @@ confirms, and so that an interrupted repair can resume.
 
 | Command | Writes | Output |
 |---|---|---|
-| `astra doctor` | nothing | check lines, then the repair plan and `plan_digest: <hex>` when a repair is available |
-| `astra doctor --json` | nothing | one `astra-doctor-v1` JSON object |
-| `astra doctor --probe` | nothing | also runs each found provider's `--version` (5 s limit each) |
-| `astra doctor --repair --expected-digest D` | only the planned repairs | the results of each repair step, then a fresh check |
+| `counterfoil doctor` | nothing | check lines, then the repair plan and `plan_digest: <hex>` when a repair is available |
+| `counterfoil doctor --json` | nothing | one `counterfoil-doctor-v1` JSON object |
+| `counterfoil doctor --probe` | nothing | also runs each found provider's `--version` (5 s limit each) |
+| `counterfoil doctor --repair --expected-digest D` | only the planned repairs | the results of each repair step, then a fresh check |
 
 `--repair` without `--expected-digest`, or with a digest that differs from the freshly computed
 plan, writes nothing, prints the current plan and digest, and exits 2. `--probe` combines with
@@ -63,13 +63,13 @@ Checks run in this order. A check whose dependency failed is `skip` with the rea
 |---|---|---|---|
 | `runtime` | — | Python ≥ 3.11; prints `__version__`, the project state root (`store.state_root()`) and the user state dir (`repo_fingerprint.user_state_dir()`) | fail, report only |
 | `executables` | — | `shutil.which` for git, claude, codex, gemini, tmux, cmux; with `--probe`, the bounded `--version` output | git missing is fail; a provider missing is warn; always prints "Executable presence does not establish account or connector access." |
-| `install` | — | `install-receipt.json` next to the running package exists and parses, has format 2, and its version equals `__version__`; the shim carries its marker; `astra` on PATH resolves to that shim | fail with fix `python3 -m astra_session.install`. When running from a source checkout (no receipt next to the package), the status is warn: "running from source" |
-| `source-drift` | `install` | the receipt's `source_revision` and dirty flag compared with the source checkout HEAD, when that checkout still exists | warn with fix `python3 -m astra_session.install` |
+| `install` | — | `install-receipt.json` next to the running package exists and parses, has format 2, and its version equals `__version__`; the shim carries its marker; `counterfoil` on PATH resolves to that shim | fail with fix `python3 -m counterfoil_session.install`. When running from a source checkout (no receipt next to the package), the status is warn: "running from source" |
+| `source-drift` | `install` | the receipt's `source_revision` and dirty flag compared with the source checkout HEAD, when that checkout still exists | warn with fix `python3 -m counterfoil_session.install` |
 | `skills` | `install` (ok or warn) | a read-only plan per provider target from build 2 | `installed`/`updated` pending → fail with a repair step; `conflict`/`locally-modified` → warn, report only; `provider-absent` → ok ("not installed"); `error` → fail, report only |
 | `state-dirs` | — | for both state roots that exist: owned by the current user, not a symlink, no group or other permission bits | wrong mode on a user-owned real directory → fail with a repair step (chmod 0700); wrong owner or a symlink → fail, report only |
 | `fingerprint-key` | `state-dirs` | `repo_fingerprint`'s key reader accepts the key | missing → fail with a repair step (create it); wrong mode on a user-owned regular file → fail with a repair step (chmod 0600); wrong owner, wrong length, or not a regular file → fail, report only. The key is never regenerated or overwritten |
-| `project` | — | only inside an Astra project: the manifest loads, bridges are valid, the method revision is current | fail with fix `astra init .` or `astra method upgrade` |
-| `interrupted` | — | the adoption journal (`.astra/.adoption.json`) and setup apply journal (`.astra/state/.setup-apply.json`) of the current project | warn with the owner command (`astra init .` or `astra setup`); never replayed |
+| `project` | — | only inside a Counterfoil project: the manifest loads, bridges are valid, the method revision is current | fail with fix `counterfoil init .` or `counterfoil method upgrade` |
+| `interrupted` | — | the adoption journal (`.counterfoil/.adoption.json`) and setup apply journal (`.counterfoil/state/.setup-apply.json`) of the current project | warn with the owner command (`counterfoil init .` or `counterfoil setup`); never replayed |
 
 ## Repair plan and digest
 
@@ -100,7 +100,7 @@ matches the state the operator reviewed.
    step is one the current inputs could plan (a state root, the key, or a provider's skill
    dir); otherwise the resume is refused with exit 2.
 3. `--repair` when the plan is empty is refused with exit 2 ("nothing to repair").
-4. Write the journal (`astra-doctor-repair-v1`: `plan_digest`, the full plan, `started_at`,
+4. Write the journal (`counterfoil-doctor-repair-v1`: `plan_digest`, the full plan, `started_at`,
    `completed: []`) by temp file and `os.replace` relative to the state dir descriptor, mode 0600.
    An `OSError` here refuses the repair (exit 2).
 5. Run each step in order. Just before a step, re-run its check. If the check already passes,
@@ -135,20 +135,20 @@ finished. Whether a step is done is always decided by its check now.
 
 ## Units
 
-### `astra_session/skill_install.py` (build 2, extended)
+### `counterfoil_session/skill_install.py` (build 2, extended)
 
 - `plan_skill(skill, target) -> SkillInstall`: the same decision as `install_skill` for one
   target, without writing. The outcomes `installed` and `updated` mean "would install" and
   "would update". `install_skill` calls it, so the two cannot drift.
 
-### `astra_session/doctor.py` (new)
+### `counterfoil_session/doctor.py` (new)
 
 - `CheckResult`, `RepairStep` (frozen dataclasses), `DoctorReport(checks, plan, plan_digest)`.
 - `run_checks(*, cwd, environ=None, probe=False) -> DoctorReport`: read-only.
 - `apply_repairs(report, expected_digest, *, state_dir=None) -> RepairResult`.
 - `render_text(report) -> str`, `to_json(report) -> dict`.
 
-### `astra_session/cli.py`
+### `counterfoil_session/cli.py`
 
 - The `doctor` subparser gains `--json`, `--probe`, `--repair`, `--expected-digest`. The
   handler calls `doctor.run_checks` or `doctor.apply_repairs` and returns their exit code.
@@ -160,8 +160,8 @@ finished. Whether a step is done is always decided by its check now.
 - A repair step never raises: it becomes `failed` and its dependents are skipped.
 - Doctor never follows a symlink when it chmods or creates. It deletes only its own files (the
   journal, its journal and key temp files) and, through the skill installer, directories that
-  hold exactly Astra's two skill files and partial staging directories (the installer's sweep
-  of Astra-marked leftovers, and the old copy when it updates its own).
+  hold exactly Counterfoil's two skill files and partial staging directories (the installer's sweep
+  of Counterfoil-marked leftovers, and the old copy when it updates its own).
 - `apply_repairs` and the doctor CLI never raise: an unusable path, journal or terminal
   encoding is a refusal (exit 2, JSON object under `--json`) or a recorded failure. JSON and
   the journal are ASCII-escaped; text output backslash-escapes unencodable characters.
@@ -169,7 +169,7 @@ finished. Whether a step is done is always decided by its check now.
 ## Testing
 
 New `session_tests/test_doctor.py` (unittest style, synthetic homes via `patch.object(Path,
-"home")`, explicit `environ`, `ASTRA_STATE_DIR` and `XDG_STATE_HOME` under a temp dir):
+"home")`, explicit `environ`, `COUNTERFOIL_STATE_DIR` and `XDG_STATE_HOME` under a temp dir):
 
 - each check's ok, warn, and fail rows, including "running from source";
 - the plain run writes nothing: the snapshot of the synthetic home before and after is equal;
@@ -189,7 +189,7 @@ New `session_tests/test_doctor.py` (unittest style, synthetic homes via `patch.o
 
 ## Docs
 
-- `docs/ASTRA-SESSION.md`: the `astra doctor` section covers the checks, the repair flow with
+- `docs/COUNTERFOIL-SESSION.md`: the `counterfoil doctor` section covers the checks, the repair flow with
   the digest, resume, and the exit codes.
 - `README.md:81`: one line on `--repair`.
 - `AGENTS.md` architecture list: `doctor.py` and its tests.

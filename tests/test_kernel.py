@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from astra_harness.adapters import Proposal, step
-from astra_harness.demo import LATER, NOW, body, run_demo, seed
-from astra_harness.kernel import (
+from counterfoil_harness.adapters import Proposal, step
+from counterfoil_harness.demo import LATER, NOW, body, run_demo, seed
+from counterfoil_harness.kernel import (
     Harness,
     Ref,
     Store,
@@ -294,7 +294,7 @@ class KernelTests(unittest.TestCase):
 
         self.assertEqual(migrated["id"], legacy.id)
         self.assertEqual(migrated["semantic_class"], "knowledge")
-        self.assertEqual(migrated["legacy"]["schema"], "astra-kernel-record-v1")
+        self.assertEqual(migrated["legacy"]["schema"], "counterfoil-kernel-record-v1")
         self.assertEqual(migrated["legacy"]["status"], legacy.status)
         self.assertEqual(migrated["legacy"]["body"], legacy.as_dict())
         self.assertNotIn("status", migrated)

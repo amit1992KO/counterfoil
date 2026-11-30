@@ -22,8 +22,8 @@ Single-context repo:
 │   ├── 0001-independent-runtime-per-evergreen-entity.md
 │   ├── 0002-managed-work-sessions.md
 │   └── 0003-launch-environment-binds-never-falls-back.md
-├── astra_harness/
-└── astra_session/
+├── counterfoil_harness/
+└── counterfoil_session/
 ```
 
 ## Use the glossary's vocabulary
