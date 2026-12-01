@@ -1,6 +1,6 @@
 # Counterfoil
 
-[![ci](https://github.com/cheeky-amit/counterfoil/actions/workflows/ci.yml/badge.svg)](https://github.com/cheeky-amit/counterfoil/actions/workflows/ci.yml)
+[![ci](https://github.com/amit1992KO/counterfoil/actions/workflows/ci.yml/badge.svg)](https://github.com/amit1992KO/counterfoil/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
@@ -48,7 +48,7 @@ Counterfoil's receipts prove local facts. They never stand in for the provider's
 Python 3.11+ and a POSIX terminal are required; macOS is the exercised development host.
 
 ```sh
-git clone https://github.com/cheeky-amit/counterfoil.git
+git clone https://github.com/amit1992KO/counterfoil.git
 cd counterfoil
 python3 -m pip install 'textual>=8,<9'
 python3 -m counterfoil_session.install
@@ -286,6 +286,12 @@ python3 -m pytest session_tests -q         # 1,357 session tests, about 15 minut
 
 CI runs the same four commands on macOS with Python 3.11 and 3.14. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for conventions.
+
+## Author
+
+Built by [Amit Kolton](https://github.com/amit1992KO). Related:
+[Squad OS](https://github.com/amit1992KO/squad-os), agent teams derived from a goal and
+held to evidence.
 
 ## License
 

@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Counterfoil"
+abstract: "Keeps AI coding work tied to the right project and records exactly what context each model launch was given."
+authors:
+  - family-names: "Kolton"
+    given-names: "Amit"
+repository-code: "https://github.com/amit1992KO/counterfoil"
+license: MIT
