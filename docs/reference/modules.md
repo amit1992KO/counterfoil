@@ -72,7 +72,7 @@ commit, and a new module gets an entry. The short top-level layout is in
   - It never writes the project; any change goes through `counterfoil loadout save` preview/apply.
   - `keep` is a valid outcome, and dropping a required source, unknown sources and unknown change kinds are refused.
   - `session_tests/test_learn_cli.py` covers it at the CLI with a fake provider.
-- [`docs/concepts/project-entry.md`](../concepts/project-entry.md): project-owned entry and provisioning design; implementation and preservation evidence was kept as local receipts and is not published.
+- [`docs/concepts/project-entry.md`](../concepts/project-entry.md): project-owned entry and provisioning design.
 
 ## Runtime v2
 

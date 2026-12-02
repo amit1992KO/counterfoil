@@ -47,16 +47,9 @@ Dated records of validation runs, newest first. File counts and test counts desc
 
 ### 2026-10-07 — Audit repair
 
-This source package repaired evidence admission, managed-launch identity and recovery, saved-authority runtime composition and selected-project UI behavior. It did not change the application or method version. It claimed no installed activation, real provider behavior, downstream remote acceptance, external delivery or semantic purpose achievement. The source architecture stayed provider-neutral, and no fixed WS00–WS05 sequence was introduced.
+An audit-driven repair of evidence admission, managed-launch identity and recovery, saved-authority runtime composition and selected-project UI behavior. The application and method versions did not change. It claimed no installed activation, real provider behavior, remote acceptance, external delivery or semantic outcome. The source architecture stayed provider-neutral, and no fixed WS00–WS05 sequence was introduced.
 
-Focused package receipts (local files under the ignored `outputs/` directory, not published) record the following.
-
-- A: 146 assessment, native, entry, project-isolation and review tests.
-- B: 172 distinct journal, managed, session, Git and internal tests.
-- C: 165 runtime service tests.
-- D: selected-project, guide and UI regressions.
-
-The follow-up G repairs fixed unconditional guide group cleanup, added exact runtime-TUI and terminal-open composition, inherited correlation, responsive first mount and captured graph joins. The coordinator's final assembled session and application suite passed **1,274 tests in 983.116 seconds**. Independent E and F reviews accepted the final local source boundaries. The focused counts overlap, so they are not summed into that suite count.
+Focused suites ran 146 assessment, native, entry, project-isolation and review tests; 172 journal, managed-session, Git and internal-project tests; 165 runtime service tests; and the selected-project, guide and UI regressions. Follow-up repairs fixed unconditional guide group cleanup and added exact runtime-TUI and terminal-open composition, inherited correlation, a responsive first mount and captured graph joins. The full session and application suite then passed **1,274 tests in 983.116 seconds**. The focused counts overlap, so they are not summed into that suite count. Two independent reviews accepted the final source boundaries.
 
 | Mechanical comparison | Before | Local repair | Limit |
 |---|---:|---:|---|
@@ -66,9 +59,9 @@ The follow-up G repairs fixed unconditional guide group cleanup, added exact run
 
 The same deciding boundaries stayed tested: transitive mandatory hashes, excluded-owner coverage and qualified review, exact ProjectRef and private state, unchanged grants, source and launch freshness, uncertain process state, expired-lease rollback and exact recovery. The improvements are synthetic operation-count and materialization observations. They are not production latency, cost or business-success claims.
 
-The coordinator's final source check matched **10/10 original source hashes** with no source-file diff. **62 reference-kernel tests** and **7 JavaScript tests** passed. Whole-tree Ruff format (**145 files**), Ruff lint, Biome (**3 web files**) and diff whitespace checks passed. Earlier A–D integration fixture failures remain in their diagnostic logs and were superseded by the final assembled suite. The mocked and synthetic acceptance fixtures need no provider or real terminal.
+The final source check matched **10/10 original source hashes** with no source-file diff. **62 reference-kernel tests** and **7 JavaScript tests** passed. Whole-tree Ruff format (**145 files**), Ruff lint, Biome (**3 web files**) and diff whitespace checks passed. Earlier integration fixture failures were superseded by the final assembled suite. The mocked and synthetic acceptance fixtures need no provider or real terminal.
 
-The historical screenshots stayed historical. The synthetic 17–18 captures were regenerated at 80×24 and 60×20 and visually inspected. The capture helper now awaits actual initial worker completion and keeps its readiness assertions; visible cache age can vary. These captures do not prove an installed UI or provider execution. Downstream packages carry their own source, test and activation limits and are not added to Counterfoil's application test count.
+The historical screenshots stayed historical. The synthetic 17–18 captures were regenerated at 80×24 and 60×20 and visually inspected. The capture helper now awaits actual initial worker completion and keeps its readiness assertions; visible cache age can vary. These captures do not prove an installed UI or provider execution.
 
 ### 2026-09-24 — 0.8.0 integration
 
@@ -91,7 +84,7 @@ Neither the TUI nor the inspector images prove provider execution or compliance,
 
 ### 2026-09-21 — 0.7.0 context-budget and setup checks
 
-Task 4 first observed five failing Textual interaction tests for absent setup routes and budget presentation. Follow-up regressions observed navigation away during apply and a private plan directory symlink escape before their fixes. The final local checkout passed Ruff formatting and linting across 62 Python files, **60 reference-kernel tests** and **293 session and application tests**. The session tests include exact prompt byte, heuristic and transport checks, proposal schema, captured source pins, fixed native runner boundaries, stale, concurrent and crash recovery, and the 17 fast-entry and TUI tests. Native runner tests use fixture executables, so this is not live model proof.
+Test-first development first observed five failing Textual interaction tests for absent setup routes and budget presentation. Follow-up regressions observed navigation away during apply and a private plan directory symlink escape before their fixes. The final local checkout passed Ruff formatting and linting across 62 Python files, **60 reference-kernel tests** and **293 session and application tests**. The session tests include exact prompt byte, heuristic and transport checks, proposal schema, captured source pins, fixed native runner boundaries, stale, concurrent and crash recovery, and the 17 fast-entry and TUI tests. Native runner tests use fixture executables, so this is not live model proof.
 
 TUI checks exercised `/context` and provider summaries, explicit unknown capability and window state, opening `/setup` without writes or provider calls, provider-off preview, scrollable diffs, asynchronous generation, session-bound late results, separate digest confirmation, private recovery-copy admission, retained exact CLI recovery commands and held navigation during apply. The interaction cases cover 60×20, 80×24 and wide layouts. Review regressions additionally cover reopening a retained recovery plan while its real pending journal blocks project loading, refusing a rebound saved session, synchronizing the visible ledger with generation's snapshot and restoring visible compact detail focus after cancellation.
 

@@ -619,7 +619,7 @@ def _projection_launch_guard(receipt: InvocationReceipt, view: RuntimeReadView) 
         or projection.work_ref != receipt.work_ref
         or projection.byte_count != receipt.projection.byte_count
     ):
-        raise ValueError("Task 7 projection authority does not match invocation")
+        raise ValueError("Persisted projection authority does not match invocation")
     return view.guard_projection_launch(built)
 
 

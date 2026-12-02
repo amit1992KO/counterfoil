@@ -7,8 +7,8 @@
 **Durable projects, disposable model sessions, and a receipt for everything in between.**
 
 Counterfoil is a terminal tool that sits in front of Claude Code, Codex and Gemini CLI. It
-keeps one durable runtime per project, treats every model launch as a temporary invocation
-inside it, and writes an exact-byte receipt of what that launch was given.
+keeps project state durable outside any one model session, starts each session from a
+previewed, revalidated plan, and writes an exact-byte receipt of what that launch was given.
 
 A counterfoil is the stub an issuer keeps after handing over a receipt. That is the whole
 claim: Counterfoil records what was supplied to a model. It never claims the model read it.
@@ -30,7 +30,7 @@ The project outlives every launch, each launch leaves a receipt, and the provide
 
 | | |
 |---|---|
-| **Projects outlive sessions** | One durable runtime per project and per Evergreen entity. A launch is a temporary invocation inside it. |
+| **Projects outlive sessions** | Project state, Work and receipts persist across launches; each model session is disposable. Projects that opt into Evergreen entity runtimes get one durable runtime per entity. |
 | **Every launch has a receipt** | The exact bytes supplied to that launch. Runtime projections also record what was left out, and why. |
 | **Nothing starts by accident** | Opening the Workspace starts no provider. A managed start is previewed first and applied only after fresh validation; a changed source or checkout refuses a stale apply. |
 | **Native stays native** | Authentication, tools, permissions and session history stay with the provider's own CLI. Counterfoil does not recreate them. |

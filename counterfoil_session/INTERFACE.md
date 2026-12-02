@@ -375,7 +375,7 @@ state or provider controls. A receipt is
 `{schema,project_id,replica_id,invocation_id,target_runtime_id,target_entity_id,expected_revision,retry_key}`.
 The canonical facade method is `RuntimeFacade.invocation_focus(InvocationFocusRequest)` and its
 mutation port is `RuntimeMutationServices.invocation_focus(InvocationFocusRequest)`. The owner
-creates the new runtime-bound invocation and terminal handoff preparation; no Task 9 route runs a provider.
+creates the new runtime-bound invocation and terminal handoff preparation; no runtime TUI route runs a provider.
 Provider executable, argv, cwd, environment, native session, prompt, permissions,
 approval, authentication, history, tool, subagent, compaction and checkpoint controls are absent.
 
