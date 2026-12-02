@@ -7,34 +7,34 @@ Choose the guide that matches the work:
 | Document | Purpose |
 |---|---|
 | [Counterfoil bounded-context glossary](../CONTEXT.md) | Project, Evergreen entity, runtime, messaging, agent and launch-projection language |
-| [Evergreen entity runtime design](superpowers/specs/2026-09-21-evergreen-entity-runtimes-design.md) | Approved parent-child runtime, messaging, authority, retrieval and migration contract |
-| [Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md) | Current CLI/TUI entry, paging, projections, messaging, recovery and provider boundary |
-| [Architecture decisions](adr/) | Accepted repo-scoped decisions and their trade-offs |
-| [TUI walkthrough](TUI.md) | Workspace-first entry, managed start preview, exact saved-session Resume, and current/historical Textual captures |
-| [Adoption](ADOPTION.md) | Explicit owners, supported formats and project boundaries |
-| [Session guide](COUNTERFOIL-SESSION.md) | Workspace/project/loadout CLI, managed start and finish, recovery, providers, observer, review and method commands |
-| [Provider capabilities](PROVIDER-CAPABILITIES.md) | Counterfoil versus provider ownership, version-pinned baseline, and supplied-versus-loaded skill limits |
+| [Evergreen entity runtime design](design/specs/2026-09-21-evergreen-entity-runtimes-design.md) | Approved parent-child runtime, messaging, authority, retrieval and migration contract |
+| [Evergreen runtime operations](guide/runtime-operations.md) | Current CLI/TUI entry, paging, projections, messaging, recovery and provider boundary |
+| [Architecture decisions](design/adr/) | Accepted repo-scoped decisions and their trade-offs |
+| [TUI walkthrough](guide/tui.md) | Workspace-first entry, managed start preview, exact saved-session Resume, and current/historical Textual captures |
+| [Adoption](guide/adoption.md) | Explicit owners, supported formats and project boundaries |
+| [Session guide](guide/cli.md) | Workspace/project/loadout CLI, managed start and finish, recovery, providers, observer, review and method commands |
+| [Provider capabilities](reference/provider-capabilities.md) | Counterfoil versus provider ownership, version-pinned baseline, and supplied-versus-loaded skill limits |
 | [Runnable examples](../examples/README.md) | Temporary offline projects and reference-kernel exercises |
-| [Implementation status](MODEL-IMPLEMENTATION-STATUS.md) | Historical 0.3.1 behavior; current checks are in Verification |
-| [Model operating design](MODEL-OPERATING-DESIGN.md) | WS00–WS05 responsibilities in the portable application |
-| [Project entry design](COUNTERFOIL-PROJECT-ENTRY-DESIGN.md) | Adoption, identity and state ownership |
-| [Portable design constraints](PROJECT-LEARNINGS.md) | Reusable mechanisms and conditional checks |
-| [Verification](VERIFICATION.md) | Reproducible checks and acceptance scope |
+| [Implementation status](archive/implementation-status-0.3.1.md) | Historical 0.3.1 behavior; current checks are in Verification |
+| [Model operating design](concepts/method.md) | WS00–WS05 responsibilities in the portable application |
+| [Project entry design](concepts/project-entry.md) | Adoption, identity and state ownership |
+| [Portable design constraints](concepts/design-constraints.md) | Reusable mechanisms and conditional checks |
+| [Verification](reference/verification.md) | Reproducible checks and acceptance scope |
 | [Interface](../counterfoil_session/INTERFACE.md) | Exact API, schema and path contracts |
 | [Check fixture contract](../session_tests/fixtures/assessment/README.md) | Typed check families and assertion provenance |
-| [Operational model](OPERATING-MODEL.md) | General contract and explicitly proposed host capabilities |
+| [Operational model](archive/operating-model-v1.md) | General contract and explicitly proposed host capabilities |
 | [Agent protocol](../protocol/AGENT-PROTOCOL.md) | Explicitly adopted host/reasoner template |
 | [Record contract](../protocol/RECORD-CONTRACT.md) | Separate reference-kernel record API |
-| [Grounding](GROUNDING-INCREMENT.md) | Reference claims-v1 capture and content-bound delivery |
-| [Reference limits](REFERENCE-LIMITS.md) | Mechanical guarantees versus semantic judgment |
-| [Conformance](CONFORMANCE.md) | Structural cases and optional real-task evaluation |
+| [Grounding](reference/grounding.md) | Reference claims-v1 capture and content-bound delivery |
+| [Reference limits](concepts/limits.md) | Mechanical guarantees versus semantic judgment |
+| [Conformance](reference/conformance.md) | Structural cases and optional real-task evaluation |
 
 ## Current terminal flow
 
-Bare interactive `counterfoil` opens the TUI when Textual is installed. The [TUI walkthrough](TUI.md)
+Bare interactive `counterfoil` opens the TUI when Textual is installed. The [TUI walkthrough](guide/tui.md)
 explains the read-only Workspace overview, exact managed-start preview and apply, saved-session
 Resume, provider-free legacy fresh entry, scoped AI guidance, and evidence/review controls.
-`counterfoil --plain` retains the line-oriented entry. The detailed [session guide](COUNTERFOIL-SESSION.md)
+`counterfoil --plain` retains the line-oriented entry. The detailed [session guide](guide/cli.md)
 is the command reference for workspace registry, project creation, loadout resolution,
 managed start/finish/recovery, `bootstrap`, provider attachment, observation, and compatibility.
 The authenticated inspector has separate Work and project-overview projections with backend

@@ -5,7 +5,7 @@ for compatibility and are not runtime-v2 lifecycle instructions.
 
 The source ZIP includes an adversarial conceptual review. Its “Pass” labels are
 proposed expectations. The runnable reference tests below supply separate structural evidence.
-Application 0.3.1 validation and its scope are recorded in [verification](VERIFICATION.md).
+Application 0.3.1 validation and its scope are recorded in [verification](verification.md).
 
 ## Mechanical cases exercised by the reference
 

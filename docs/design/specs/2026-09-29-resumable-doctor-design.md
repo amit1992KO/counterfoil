@@ -27,7 +27,7 @@ confirms, and so that an interrupted repair can resume.
 ## Non-goals
 
 - Auth, login, or account checks. Counterfoil never queries provider auth state
-  (`docs/PROVIDER-CAPABILITIES.md`).
+  (`docs/reference/provider-capabilities.md`).
 - Writing provider config or native session stores.
 - Rewriting install or init. Both already recover on their own.
 - Replaying another owner's journal (adoption, setup, migration).
@@ -189,7 +189,7 @@ New `session_tests/test_doctor.py` (unittest style, synthetic homes via `patch.o
 
 ## Docs
 
-- `docs/COUNTERFOIL-SESSION.md`: the `counterfoil doctor` section covers the checks, the repair flow with
+- `docs/guide/cli.md`: the `counterfoil doctor` section covers the checks, the repair flow with
   the digest, resume, and the exit codes.
 - `README.md:81`: one line on `--repair`.
 - `AGENTS.md` architecture list: `doctor.py` and its tests.

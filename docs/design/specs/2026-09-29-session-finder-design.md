@@ -144,5 +144,5 @@ New `session_tests/test_native_sessions.py` and `session_tests/test_repo_fingerp
 
 ## Docs
 
-- `docs/COUNTERFOIL-SESSION.md`, "Workers started outside Counterfoil": `--self` and confidence.
+- `docs/guide/cli.md`, "Workers started outside Counterfoil": `--self` and confidence.
 - `AGENTS.md` architecture list: the two new modules and their tests.

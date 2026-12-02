@@ -18,8 +18,7 @@ _CLAUDE_DOCS = "https://docs.anthropic.com/en/docs/claude-code/cli-reference"
 _CLAUDE_CHECKPOINT_DOCS = "https://code.claude.com/docs/en/checkpointing"
 _GEMINI_DOCS = "https://geminicli.com/docs/"
 _DESIGN_PROOF = (
-    "docs/superpowers/specs/"
-    "2026-09-21-evergreen-entity-runtimes-design.md#provider-native-ownership"
+    "docs/design/specs/2026-09-21-evergreen-entity-runtimes-design.md#provider-native-ownership"
 )
 _CODEX_PROBE = "session_tests/fixtures/providers/codex-0.155.1.json"
 _CLAUDE_PROBE = "session_tests/fixtures/providers/claude-2.1.257.json"

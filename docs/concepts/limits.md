@@ -9,12 +9,12 @@ limits on total project knowledge. Parent/child messages retain owner authority,
 request is not an edit grant. Terminal-first handoffs prove only Counterfoil's local reservation,
 projection identity and terminal-launch acceptance; provider-native sessions, history, events,
 approvals, auth, tools, subagents, compaction, checkpoints and permissions remain outside Counterfoil.
-The full operator contract is [Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md).
+The full operator contract is [Evergreen runtime operations](../guide/runtime-operations.md).
 
 The reference is deliberately a local substrate for evaluating the operational
 contract. The complete design has a broader boundary.
 
-The reference shipped alongside application 0.3.1 includes an opt-in [grounding contract](GROUNDING-INCREMENT.md). In that mode,
+The reference shipped alongside application 0.3.1 includes an opt-in [grounding contract](../reference/grounding.md). In that mode,
 the file adapter captures actual bytes; source freshness traces are host-owned; domain
 rules enforce permitted uses, evidence bases, source modalities, age and named owners;
 claim conflicts require explicit resolution; acceptance checks retain mismatches; and
@@ -88,4 +88,4 @@ states; inspecting a catalog or setup card does not observe them.
   the host must verify real file contents and bind external versions/hashes in production.
 
 These limits are not hidden work completed by prompts. They define the next integration
-and production acceptance gates in the [conformance guidance](CONFORMANCE.md).
+and production acceptance gates in the [conformance guidance](../reference/conformance.md).

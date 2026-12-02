@@ -39,5 +39,5 @@ Counterfoil installs no provider credentials, connector registrations or remote 
 inspector authenticates loopback requests and keeps viewed work separate from launch assignment.
 
 Ownership is not a semantic parser, a security sandbox or a permission grant. The supported
-structures and boundaries are in [adoption](ADOPTION.md) and the
-[interface](../counterfoil_session/INTERFACE.md). Exact commands are in the [session guide](COUNTERFOIL-SESSION.md).
+structures and boundaries are in [adoption](../guide/adoption.md) and the
+[interface](../../counterfoil_session/INTERFACE.md). Exact commands are in the [session guide](../guide/cli.md).

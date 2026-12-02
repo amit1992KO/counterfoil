@@ -2,7 +2,7 @@
 
 After adoption, Evergreen entities use independent lazy runtime identities in the project
 replica. Registration and migration are explicit and preview-first; adoption never creates a
-provider session or silently promotes legacy records. See the [runtime operations contract](EVERGREEN-RUNTIME-OPERATIONS.md).
+provider session or silently promotes legacy records. See the [runtime operations contract](runtime-operations.md).
 
 Counterfoil 0.8.0 shares an executable while each project owns its identity, method and data.
 For a new project with no external owners, `counterfoil init .` provisions missing primitives
@@ -44,7 +44,7 @@ Prepare a UTF-8 JSON file and pass it with `counterfoil init . --owners owners.j
 
 Every example content path must already exist under the project. Omit unneeded entries;
 only `schema` is required. The configuration file itself may be outside the project.
-The [owner example](../examples/owner-declarations/prepare_example.py) prepares a runnable
+The [owner example](../../examples/owner-declarations/prepare_example.py) prepares a runnable
 nested layout rather than requiring these placeholder files.
 
 Bindings may name `work`, `evidence`, `claim`, `inquiry`, `change`, `handoff`, `review`,
@@ -85,7 +85,7 @@ Observer record projection is capped at 80 files. Ledgers use event objects with
 and review details. Rosters support `roles:[{lane,name,onboarded_skills:[{id}]}]`. Unsupported
 formats and undeclared roster coverage remain explicit. Evidence links are observed; sibling
 reports and directory names supply no implicit authority. A graph stays with its owner.
-See the [interface](../counterfoil_session/INTERFACE.md) for exact admission and receipt contracts.
+See the [interface](../../counterfoil_session/INTERFACE.md) for exact admission and receipt contracts.
 
 ## Preserve project boundaries
 
@@ -104,7 +104,7 @@ Provider availability and whole-repository coverage remain unknown unless separa
 Apply rechecks all pins and journals the transaction. While `.counterfoil/state/.setup-apply.json`
 exists, project loading fails closed. The TUI retains a private plan copy and exact CLI recovery
 command. Recovery requires the same digest and only restores matching journaled bytes;
-unknown external edits are retained for reconciliation. See [setup recovery](TUI.md#project-local-setup).
+unknown external edits are retained for reconciliation. See [setup recovery](tui.md#project-local-setup).
 
 Adoption creates a stable identity, method files and managed native entry blocks while
 preserving existing instruction text. Method 2.1.0 is the new-adoption default, independently

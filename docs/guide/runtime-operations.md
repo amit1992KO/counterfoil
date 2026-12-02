@@ -81,8 +81,8 @@ replica fork has a new identity and cannot silently share runtime authority.
 
 The local reference assumes a trusted same-user host. It does not authenticate arbitrary
 Python callers, isolate credentials, prove provider attention, or infer semantic truth from
-green structural checks. See [provider ownership](PROVIDER-CAPABILITIES.md), the
-[wire interface](../counterfoil_session/INTERFACE.md), and [verification limits](REFERENCE-LIMITS.md).
+green structural checks. See [provider ownership](../reference/provider-capabilities.md), the
+[wire interface](../../counterfoil_session/INTERFACE.md), and [verification limits](../concepts/limits.md).
 
 ## Saved authority and bounded read work
 

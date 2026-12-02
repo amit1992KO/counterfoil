@@ -7,8 +7,8 @@ the concept Counterfoil is missing, and how could it lift performance?
 Sources read: harness2 at its default branch (shallow clone, 2026-11-09), `README.md`,
 `docs/EXPERIMENTS.md`, `harness2/core/{spec,tree,library,ledger,recursion,selection,prompts}.py`,
 `harness2/substrate/base.py`. Counterfoil at `91ab1ca`: `README.md`, `CONTEXT.md`,
-`docs/MODEL-OPERATING-DESIGN.md`, `docs/MODEL-IMPLEMENTATION-STATUS.md`,
-`docs/OPERATING-MODEL.md` §14–16, `docs/PROJECT-LEARNINGS.md`, `counterfoil_session/loadouts.py`,
+`docs/concepts/method.md`, `docs/archive/implementation-status-0.3.1.md`,
+`docs/archive/operating-model-v1.md` §14–16, `docs/concepts/design-constraints.md`, `counterfoil_session/loadouts.py`,
 `counterfoil_session/observer.py`, `counterfoil_session/assessment.py`. The arXiv paper (2610.14224)
 was not read; its numbers below come from the harness2 README only.
 
@@ -24,7 +24,7 @@ Harness2's core idea is that you don't need ground truth to improve a harness. R
 same task under different harness variants, compare the outputs blind, then attribute
 the differences in execution to specific edits. Counterfoil's design deliberately makes no
 semantic claims ("clean structural status means no observed structural contradiction,
-not semantic success", `docs/MODEL-OPERATING-DESIGN.md`). Harness2 gets a usable
+not semantic success", `docs/concepts/method.md`). Harness2 gets a usable
 semantic signal without breaking that rule, because it compares candidates against
 each other instead of certifying any one of them as correct.
 

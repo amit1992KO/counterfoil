@@ -65,7 +65,7 @@ bundled installer; `counterfoil doctor` then reports the install as running from
 > (`--dangerously-skip-permissions` and `--dangerously-bypass-approvals-and-sandbox`; Codex
 > also runs without its native sandbox). Pass a native permission option after `--` to
 > override it, for example `counterfoil claude -- --permission-mode plan`. Gemini and custom
-> adapters keep their native defaults. The [session guide](docs/COUNTERFOIL-SESSION.md) lists
+> adapters keep their native defaults. The [session guide](docs/guide/cli.md) lists
 > the exact flags. The short AI orientation in the work view remains read-only.
 
 ## Adopt a project
@@ -78,7 +78,7 @@ counterfoil init .
 counterfoil
 ```
 
-`counterfoil init` creates missing Counterfoil project files and managed entry blocks. If a project already has a work registry or graph, declare its owner before adoption; see the [adoption guide](docs/ADOPTION.md). Private session metadata defaults to `~/.local/state/counterfoil`, outside the checkout.
+`counterfoil init` creates missing Counterfoil project files and managed entry blocks. If a project already has a work registry or graph, declare its owner before adoption; see the [adoption guide](docs/guide/adoption.md). Private session metadata defaults to `~/.local/state/counterfoil`, outside the checkout.
 
 For a project with a committed `work_session` policy and Git-tracked Work, the CLI and
 Workspace TUI can preview an isolated managed start. The CLI also previews a checked
@@ -89,7 +89,7 @@ Provider exit is not finish. `local-only` finish makes no remote-publication cla
 local main checkout. Durable lifecycle intents and receipts support exact retry and
 recovery after interruption. Temporary candidate cleanup is separate; the finished
 work checkout and private `.counterfoil/state` remain. See [managed start, finish, recovery,
-and rollback](docs/COUNTERFOIL-SESSION.md#checked-finish-and-publication).
+and rollback](docs/guide/cli.md#checked-finish-and-publication).
 
 Loadouts pin project-owned context packages and requested skill IDs. A built-in
 `counterfoil-work-session` skill may be supplied with its exact bytes and hash, but that
@@ -180,7 +180,7 @@ single-project session. Opening setup starts no provider and writes nothing. Cho
 for a deterministic local preview, or explicitly generate a bounded Claude/Codex headless
 proposal. Review the four managed target diffs and limits, then press **a** and type the displayed
 12-character plan digest prefix to apply. The shared service rechecks the exact plan before
-writing. Owner recommendations remain proposals. See [setup and recovery](docs/TUI.md#project-local-setup).
+writing. Owner recommendations remain proposals. See [setup and recovery](docs/guide/tui.md#project-local-setup).
 
 ![Historical synthetic 0.7.0 provider-off setup diff; no apply was performed](docs/images/tui/13-headless-setup.svg)
 
@@ -199,7 +199,7 @@ writing. Owner recommendations remain proposals. See [setup and recovery](docs/T
 The action list includes new session, project context, check, review, handoff preview, evidence,
 project switch, refresh, and native provider launch. **Check** saves a structural assessment of
 selected work. **Review** records a human verdict against the exact current assessment digest.
-**Handoff preview** checks readiness without writing a packet. The [TUI guide](docs/TUI.md)
+**Handoff preview** checks readiness without writing a packet. The [TUI guide](docs/guide/tui.md)
 shows these views and their evidence boundaries.
 
 ## Direct terminal paths remain
@@ -253,8 +253,8 @@ Every command serves the project's WS00–WS05 method, recorded per project in
 
 `counterfoil check` serves WS00 and WS01 with structural findings, `counterfoil review` binds a human
 verdict to that check's exact digest, and `counterfoil handoff` carries the reviewed result forward
-under WS04. See the [operating design](docs/MODEL-OPERATING-DESIGN.md) and
-[verification record](docs/VERIFICATION.md).
+under WS04. See the [operating design](docs/concepts/method.md) and
+[verification record](docs/reference/verification.md).
 
 ## Status
 
@@ -271,9 +271,9 @@ Astra. Regenerate the current pair with
 Captures prove local rendering only, not fit inside a host terminal app, provider receipt/compliance,
 remote credentials/publication, semantic acceptance, or hosted behavior.
 
-More: [TUI walkthrough](docs/TUI.md) · [session and CLI guide](docs/COUNTERFOIL-SESSION.md) · [documentation index](docs/README.md) · [offline examples](examples/README.md). The original WS00–WS05 materials in `sources/` are preserved unchanged.
+More: [TUI walkthrough](docs/guide/tui.md) · [session and CLI guide](docs/guide/cli.md) · [documentation index](docs/README.md) · [offline examples](examples/README.md). The original WS00–WS05 materials in `sources/` are preserved unchanged.
 
-For the current independent-runtime contract, see [Evergreen runtime operations](docs/EVERGREEN-RUNTIME-OPERATIONS.md).
+For the current independent-runtime contract, see [Evergreen runtime operations](docs/guide/runtime-operations.md).
 
 ## Development
 

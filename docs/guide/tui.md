@@ -7,7 +7,7 @@ and unknown provider health. Moving the highlight or refreshing does not start a
 activate a runtime, write Git state, or create a session. The layout keeps the project list,
 selected-project detail, and action hints visible at 60×20, 80×24, and 120×32.
 
-![Synthetic 0.8.0 Workspace start preview with a normalized managed digest field](images/tui/17-work-session-start.svg)
+![Synthetic 0.8.0 Workspace start preview with a normalized managed digest field](../images/tui/17-work-session-start.svg)
 
 Captures labeled historical below predate the rename and show the project's earlier name,
 Astra.
@@ -40,7 +40,7 @@ non-force push before local main advances. Cleanup is separate and retains the f
 work checkout and private state. The capture below shows a synthetic blocked lifecycle
 row, not a completed finish or an interactive finish screen.
 
-![Synthetic 0.8.0 Workspace blocked managed lifecycle row](images/tui/18-work-session-finish-blocked.svg)
+![Synthetic 0.8.0 Workspace blocked managed lifecycle row](../images/tui/18-work-session-finish-blocked.svg)
 
 The **p** form takes a project ID, slug, display name, and existing content scope. Preview
 writes nothing and shows its complete digest. Paste that exact digest to apply; changed
@@ -57,7 +57,7 @@ cited evidence, and explicit operator action.
 
 ## Open a session
 
-![Historical synthetic Resume picker at 112 by 28 cells, showing legacy new and bootstrap keys](images/tui/08-bonded-launcher.svg)
+![Historical synthetic Resume picker at 112 by 28 cells, showing legacy new and bootstrap keys](../images/tui/08-bonded-launcher.svg)
 
 Bare `counterfoil` opens Workspace on an interactive terminal with Textual installed. Press **r**
 for Resume. If the current directory belongs to an adopted project, that project's saved
@@ -80,7 +80,7 @@ enter one, then submit an optional purpose.
 
 Fresh entry prepares the current project context without calling the AI guide or opening a native provider. Home reports the exact fresh session ID and `context prepared · no provider started`. Ask a question or explicitly choose a provider when ready. A fresh single session started from a coordination child belongs to that active project; the existing coordination session remains available in the picker.
 
-![Historical synthetic 0.7.0 fresh-session home, with its no-provider receipt](images/tui/09-fresh-session-home.svg)
+![Historical synthetic 0.7.0 fresh-session home, with its no-provider receipt](../images/tui/09-fresh-session-home.svg)
 
 Press **b** on the launcher to bootstrap a project. Edit the parent directory (initially `~/Projects`) and enter one project directory name. **Enter** on the name creates and adopts a new directory, then creates a fresh session and opens its home without the guide. Existing destinations are refused and the form keeps the error visible for correction.
 
@@ -88,7 +88,7 @@ If adoption succeeds but session creation fails, the form names the created proj
 If a database error interrupts adoption, the form names the retained target and shows an exact
 `counterfoil init PATH` recovery command to use after resolving the database error.
 
-![Historical synthetic 0.7.0 bootstrap form, using only an example temporary parent](images/tui/11-bootstrap-project.svg)
+![Historical synthetic 0.7.0 bootstrap form, using only an example temporary parent](../images/tui/11-bootstrap-project.svg)
 
 Press **m** for a coordination session:
 
@@ -102,7 +102,7 @@ The visible brief names its source IDs, one suggested next action, and an unreso
 
 Type a question directly into **Ask Counterfoil**. `/` opens a searchable action picker. **Tab** opens work; moving the highlight inspects a row, while **Enter** explicitly assigns that exact work reference to the next launch. **Ctrl+P** opens the two-choice native provider picker. Native Claude or Codex temporarily owns the terminal; Counterfoil restores its view on exit. `counterfoil codex` and `counterfoil claude` remain direct bypasses from the shell.
 
-At 60 and 80 columns, the interface remains one column. The prompt, assignment, source IDs, limits, and command hint remain visible. A long path or record can be inspected in the focused help or detail view; display shortening never changes the saved identity. The [80-column capture](images/tui/06-compact-workbench.svg) is included for Orca and terminal-pane comparison.
+At 60 and 80 columns, the interface remains one column. The prompt, assignment, source IDs, limits, and command hint remain visible. A long path or record can be inspected in the focused help or detail view; display shortening never changes the saved identity. The [80-column capture](../images/tui/06-compact-workbench.svg) is included for Orca and terminal-pane comparison.
 
 ## Act with evidence in view
 
@@ -148,7 +148,7 @@ immutable invocation segments. Changing focus from A to B and back to A appends 
 segments; it does not relabel old text, copy private projection content, or claim that one provider
 conversation crossed the runtime boundary.
 
-![Historical synthetic 120-column A to B to A runtime conversation with a compact status pane](images/tui/14-entity-runtime.svg)
+![Historical synthetic 120-column A to B to A runtime conversation with a compact status pane](../images/tui/14-entity-runtime.svg)
 
 The runtime commands are progressive disclosure:
 
@@ -163,12 +163,12 @@ Pages show initial loading, retained-row loading, bounded empty, incomplete **Mo
 retryable error states. Opaque cursors are returned unchanged, and a session/focus/filter epoch
 discards late results. A dormant target may have durable pending mail without a provider process:
 
-![Historical synthetic 80-column dormant mailbox with pending delivery and no provider-start claim](images/tui/15-runtime-messages.svg)
+![Historical synthetic 80-column dormant mailbox with pending delivery and no provider-start claim](../images/tui/15-runtime-messages.svg)
 
 Named use gates block only their named consequential operation. The compact intervention names one
 operation and one recovery action while leaving ordinary work available:
 
-![Historical synthetic 60-column staged-use intervention with one recovery action](images/tui/16-staged-context.svg)
+![Historical synthetic 60-column staged-use intervention with one recovery action](../images/tui/16-staged-context.svg)
 
 The default provider flow is terminal-first and manual. `prepared` means Counterfoil prepared exact local
 handoff material. `launcher-accepted` means the terminal launcher accepted the open request; it
@@ -197,7 +197,7 @@ Use `/context` or **Project context** in the action palette. The source list use
 Details render project text literally and expose the exact path, role, availability, declared status, SHA-256 digest, modification time in Unix nanoseconds, and current method revision/digest. Arrow and page keys scroll details; **r** refreshes while the list or detail owns focus, and `/` returns to search. Missing entry cards remain visible as unavailable. Invalid or missing declared context follows the shared service's validation and reports a visible inventory error. Prepared local sources do not establish that a provider received, acknowledged, or followed them.
 A project context change during collection refuses the inventory; refresh to collect it again.
 
-![Historical synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](images/tui/10-project-context.svg)
+![Historical synthetic 0.7.0 prepared-context inventory; no source content is executed or interpreted](../images/tui/10-project-context.svg)
 
 ## Inspect the Counterfoil budget
 
@@ -210,7 +210,7 @@ overlap and cannot be added to recover prompt size. Availability, selected/requi
 loaded/called and applied/validated are separate evidence states; missing evidence is unknown,
 not zero or proof that an installed skill was used.
 
-![Historical synthetic 0.7.0 context budget detail](images/tui/12-context-budget.svg)
+![Historical synthetic 0.7.0 context budget detail](../images/tui/12-context-budget.svg)
 
 ## Project-local setup
 
@@ -250,7 +250,7 @@ revalidate the plan; retrying apply still checks the shared service's exact pins
 replaces the plan and visible budget together. Cancelling confirmation restores detail focus
 so compact-screen scrolling remains usable.
 
-![Historical synthetic provider-off setup diff; no provider or apply action](images/tui/13-headless-setup.svg)
+![Historical synthetic provider-off setup diff; no provider or apply action](../images/tui/13-headless-setup.svg)
 
 Setup only writes managed local blocks after confirmation. It does not change owner mappings,
 install tools or skills, authenticate, modify home configuration or perform external actions.
@@ -274,12 +274,12 @@ hash checks validate structure and freshness, not the wisdom of the proposed tex
 
 `counterfoil --plain` opens the line-oriented shell. Bare `counterfoil` also uses that path if Textual is missing or input/output are not interactive terminals. `counterfoil tui` requires the full-screen interface and reports when it cannot start.
 
-For the automatic guide, set `COUNTERFOIL_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native Claude and Codex launches default to YOLO permissions, with explicit native permission options taking precedence; see [provider launch details](COUNTERFOIL-SESSION.md#provider-injection). The guide's ability to answer does not establish model compliance with injected instructions.
+For the automatic guide, set `COUNTERFOIL_TUI_GUIDE=claude`, `codex`, or `off`. The default tries a short-lived, tool-disabled Claude call and then an ephemeral read-only Codex call. Native Claude and Codex launches default to YOLO permissions, with explicit native permission options taking precedence; see [provider launch details](cli.md#provider-injection). The guide's ability to answer does not establish model compliance with injected instructions.
 
 ## Screenshot provenance
 
 The current `17`–`18` SVGs are Textual captures generated by
-[the capture script](../examples/tui-screenshots/capture.py) from a temporary synthetic Git
+[the capture script](../../examples/tui-screenshots/capture.py) from a temporary synthetic Git
 project and private state. `17` shows a real managed start preview without applying it;
 `18` shows a synthetic blocked lifecycle after a deliberately failing finish-check fixture.
 The latter is a status visualization, not a production claim that every failed preview
@@ -295,5 +295,5 @@ remote credentials/publication, semantic acceptance, hosted behavior, or Orca la
 are retained **historical 0.7.0 or earlier** captures; `01`–`07` are **historical 0.5.0**.
 They do not document the current Workspace first screen. The browser inspector has its own
 temporary authenticated capture script; its PNG is likewise only rendering evidence.
-See [verification](VERIFICATION.md) for the tested boundary and
-[session guide](COUNTERFOIL-SESSION.md) for the full CLI.
+See [verification](../reference/verification.md) for the tested boundary and
+[session guide](cli.md) for the full CLI.

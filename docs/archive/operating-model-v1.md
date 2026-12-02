@@ -7,7 +7,7 @@
 This general contract accompanies Counterfoil 0.3.1 and its separate reference kernel.
 Proposed scheduling, tool mediation and external execution capabilities below are not
 installed application features. “Must” describes a host contract, not instructions activated
-by reading this document. See [current status](MODEL-IMPLEMENTATION-STATUS.md).
+by reading this document. See [current status](implementation-status-0.3.1.md).
 
 ## 1. What becomes operational
 

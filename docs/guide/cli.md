@@ -1,12 +1,12 @@
 # Counterfoil 0.7.0 — one command, a method owned by each project
 
 The current Evergreen runtime operator contract is collected in
-[Evergreen runtime operations](EVERGREEN-RUNTIME-OPERATIONS.md). It defines one logical,
+[Evergreen runtime operations](runtime-operations.md). It defines one logical,
 lazy runtime per Evergreen entity over one replica-local store; the store and per-operation
 page limits do not cap project knowledge.
 
 For a visual tour of the current terminal screens, begin with the
-[illustrated TUI guide](TUI.md). This page is the detailed command and state reference.
+[illustrated TUI guide](tui.md). This page is the detailed command and state reference.
 
 From a project directory, including an IDE terminal, zsh, tmux or cmux:
 
@@ -232,7 +232,7 @@ The first source that names a session wins:
 An attached ID and a different explicit ID are refused as an attached conflict; an explicit ID
 beats the environment without conflict. A named ID is never replaced by a fallback: when it is
 refused the command stops. In particular a mismatched `COUNTERFOIL_SESSION_ID` never falls back to the
-Standing session ([ADR 0003](adr/0003-launch-environment-binds-never-falls-back.md)).
+Standing session ([ADR 0003](../design/adr/0003-launch-environment-binds-never-falls-back.md)).
 
 When an entry targets a Project, a session belongs to it only if its repository path, Project ID,
 method source (`project`) and declaration route all match the current Project. An internal
@@ -1473,4 +1473,4 @@ and retain existing grants. `terminal prepare` v1 is a `manual-preview` with inv
 provider/version and uses the existing capability-backed terminal service. Launcher
 acceptance never proves provider start, authentication, terminal visibility or compliance.
 These additions are locally tested transport/adapter boundaries; final integrated checks
-and installed/live acceptance remain distinct in [verification](VERIFICATION.md).
+and installed/live acceptance remain distinct in [verification](../reference/verification.md).

@@ -65,7 +65,7 @@ project identity, readiness/digest, blocked count, action hints and unknown prov
 health. Two independent script runs produced byte-identical SVGs. The SVG normalizer
 replaces variable IDs, paths, times and digest text with fixed synthetic placeholders;
 the screenshots are display evidence, not original receipt artifacts. The
-[synthetic inspector PNG](images/inspector/01-work-scoped-inspector.png) is likewise an
+[synthetic inspector PNG](../images/inspector/01-work-scoped-inspector.png) is likewise an
 authenticated local browser rendering of exact selected Work and scoped workstream counts,
 not proof of provider behavior, remote publication, semantic acceptance, or hosted behavior.
 
@@ -155,7 +155,7 @@ visible prompt/assignment at 60×20 and 80×24 terminal cells. The session filte
 coordination-child suppression were checked in the picker. These are local interaction
 checks; they do not establish how a particular Orca build renders the terminal.
 
-The [TUI guide](TUI.md) contains seven SVG captures from the running Textual app using
+The [TUI guide](../guide/tui.md) contains seven SVG captures from the running Textual app using
 temporary synthetic projects. Their `demo` answer is deterministic fixture text, not a
 live model response. The capture script neither reads user session state nor starts a
 provider. Visual review found and corrected a Rich markup issue that hid bracketed
@@ -226,7 +226,7 @@ Tests establish the cases asserted, not universal correctness or semantic compet
 
 ## Synthetic and compatibility checks
 
-The [offline examples](../examples/README.md) create temporary unrelated project layouts.
+The [offline examples](../../examples/README.md) create temporary unrelated project layouts.
 The owner helper checks CLI listing, observer projection and declared context. The review
 helper prepares intentionally flawed synthetic comparisons without starting a model/server.
 The complete command walkthrough saves a scoped review, packs and verifies a handoff.
@@ -250,4 +250,4 @@ A retained remote-verification assertion is dated evidence, never a fresh remote
 Execution, capture, remote verification and artifact acceptance remain distinct. Meaningful
 acceptance examines the actual output, source relevance, missing evidence, source-change
 recovery and whether another session can continue within the handed-off limits. Use the
-[conformance cases](CONFORMANCE.md) to design that task-specific review.
+[conformance cases](conformance.md) to design that task-specific review.

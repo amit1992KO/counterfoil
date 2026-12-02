@@ -62,6 +62,6 @@ learning, test a fitting case and a superficially similar counterexample, record
 reuse outcome. Compare useful output and process cost with the same model without Counterfoil.
 
 These evaluations are optional task-specific acceptance work, not claims established by
-schema tests or prerequisites for starting the CLI. See [conformance](CONFORMANCE.md) for
-cases, [status](MODEL-IMPLEMENTATION-STATUS.md) for implemented scope, and
-[general operational contracts](OPERATING-MODEL.md) for capabilities a stronger host may add.
+schema tests or prerequisites for starting the CLI. See [conformance](../reference/conformance.md) for
+cases, [status](../archive/implementation-status-0.3.1.md) for implemented scope, and
+[general operational contracts](../archive/operating-model-v1.md) for capabilities a stronger host may add.

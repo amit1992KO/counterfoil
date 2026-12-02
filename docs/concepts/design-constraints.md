@@ -21,6 +21,6 @@ material question. An absent undeclared family adds no obligation. An explicit
 domain coverage and no semantic certification.
 
 These mechanisms support unrelated projects without prescribing their roles or tools.
-Use the [check contract](../session_tests/fixtures/assessment/README.md) for exact fields,
-the [adoption guide](ADOPTION.md) for inputs, and the [runnable examples](../examples/README.md)
+Use the [check contract](../../session_tests/fixtures/assessment/README.md) for exact fields,
+the [adoption guide](../guide/adoption.md) for inputs, and the [runnable examples](../../examples/README.md)
 for synthetic evidence. Domain acceptance and current connector health stay with the owner.

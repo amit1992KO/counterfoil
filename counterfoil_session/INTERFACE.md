@@ -33,7 +33,7 @@ Frontend must use textContent / safe DOM for untrusted values, no unsafe markdow
 ### Session binding
 
 `session_binding.py` is the one rule that selects the Saved session an entry path acts on.
-Everything below is public; the operator-facing rule is in `docs/COUNTERFOIL-SESSION.md` ("Session
+Everything below is public; the operator-facing rule is in `docs/guide/cli.md` ("Session
 binding").
 
 - `BindingRequest(store, intent, environment, project=None, attached=None, explicit=None,
@@ -468,7 +468,7 @@ Provider generation remains navigable, and late results cannot cross session ide
 
 These reports are measurements and proposals, not project work records, skill-load evidence
 or semantic acceptance. The service contract and recovery limits are in
-[the session guide](../docs/COUNTERFOIL-SESSION.md#project-local-setup-service).
+[the session guide](../docs/guide/cli.md#project-local-setup-service).
 
 ## Evidence assessment service
 

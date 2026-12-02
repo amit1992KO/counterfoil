@@ -40,5 +40,5 @@ not proof of the state of an external service or of model compliance.
 
 The contract still relies on an authored domain file and semantic review. It does not
 authenticate provenance, establish causal truth, run a provider, schedule refreshes or
-authorize external actions. Use `docs/REFERENCE-LIMITS.md` for the full boundary and
-`docs/CONFORMANCE.md` for acceptance cases.
+authorize external actions. Use `docs/concepts/limits.md` for the full boundary and
+`docs/reference/conformance.md` for acceptance cases.

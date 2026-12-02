@@ -62,9 +62,9 @@ by this decision. It does not copy provider runtime logic.
 
 Local fixtures:
 
-- [`codex-0.155.1.json`](../session_tests/fixtures/providers/codex-0.155.1.json)
-- [`claude-2.1.257.json`](../session_tests/fixtures/providers/claude-2.1.257.json)
-- [`gemini-unavailable.json`](../session_tests/fixtures/providers/gemini-unavailable.json)
+- [`codex-0.155.1.json`](../../session_tests/fixtures/providers/codex-0.155.1.json)
+- [`claude-2.1.257.json`](../../session_tests/fixtures/providers/claude-2.1.257.json)
+- [`gemini-unavailable.json`](../../session_tests/fixtures/providers/gemini-unavailable.json)
 
 Authoritative documentation checked on 2026-09-22:
 
