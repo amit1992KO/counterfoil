@@ -1,4 +1,4 @@
-# Application interface — Counterfoil 0.7.0
+# Application interface
 
 Application release, independently pinned method versions and stable wire schemas are
 separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.

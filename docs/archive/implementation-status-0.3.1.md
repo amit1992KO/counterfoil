@@ -1,4 +1,7 @@
-# Current implementation status
+# Implementation status at 0.3.1
+
+> Archived. This records the 0.3.1 release. Current checks are in
+> [verification](../reference/verification.md).
 
 Application and package release: **0.3.1**. New projects pin method **2.1.0**;
 existing project methods remain pinned until explicit application or upgrade. The stable

@@ -1,5 +1,7 @@
 # Evergreen entity runtimes
 
+Status: implemented · 2026-09-21 · Shipped in 0.7.0
+
 ## Outcome
 
 Counterfoil becomes a seamless project sidecar in which the project and every Evergreen

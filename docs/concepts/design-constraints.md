@@ -1,7 +1,6 @@
 # Portable design constraints
 
-A reusable mechanism names its inputs, deciding rule, owner and limits. A project name,
-directory layout, metric or tool is not a universal policy. Counterfoil 0.3.1 retains these constraints:
+This page lists the design constraints Counterfoil applies so that its mechanisms work across unrelated projects. Each constraint says what Counterfoil does and where that behavior stops. A reusable mechanism names its inputs, deciding rule, owner and limits. A project name, directory layout, metric or tool is not a universal policy.
 
 | Constraint | Application behavior | Limit |
 |---|---|---|
@@ -14,13 +13,6 @@ directory layout, metric or tool is not a universal policy. Counterfoil 0.3.1 re
 | Bind continuation to exact evidence | Pin sources, method and review; preserve required dependency closure and full-envelope budget | The system cannot detect an undeclared deciding dependency |
 | Evaluate reuse where it occurs | Require declared fit, result and evidence for supplied learning checks | Citation alone is not demonstrated application or useful transfer |
 
-`checks.applicable` can name `capabilities`, `comparisons`, `accounting` and `learning`.
-A family is evaluated when supplied or named; missing input for a named family creates a
-material question. An absent undeclared family adds no obligation. An explicit
-`not_applicable` needs a reason and remains an owner assertion. Empty checks provide no
-domain coverage and no semantic certification.
+`checks.applicable` can name `capabilities`, `comparisons`, `accounting` and `learning`. Counterfoil evaluates a family when its input is supplied or named. Missing input for a named family creates a material question. An undeclared family that is absent adds no obligation. An explicit `not_applicable` needs a reason and remains an owner assertion. Empty checks provide no domain coverage and no semantic certification.
 
-These mechanisms support unrelated projects without prescribing their roles or tools.
-Use the [check contract](../../session_tests/fixtures/assessment/README.md) for exact fields,
-the [adoption guide](../guide/adoption.md) for inputs, and the [runnable examples](../../examples/README.md)
-for synthetic evidence. Domain acceptance and current connector health stay with the owner.
+Use the [check contract](../../session_tests/fixtures/assessment/README.md) for exact fields, the [adoption guide](../guide/adoption.md) for inputs and the [runnable examples](../../examples/README.md) for synthetic evidence. Domain acceptance and current connector health stay with the owner. For what checks prove overall, see [limits](limits.md).

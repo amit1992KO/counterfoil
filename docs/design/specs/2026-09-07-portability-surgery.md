@@ -1,5 +1,7 @@
 # Counterfoil 0.3.1 portability surgery
 
+Status: implemented · 2026-09-07 · Shipped in 0.3.1
+
 The portable application must not treat a pilot project's organization, filenames,
 record schema, company vocabulary, or judgments as universal Counterfoil policy. Learning
 means retaining a reusable mechanism with declared inputs and limits. A renamed

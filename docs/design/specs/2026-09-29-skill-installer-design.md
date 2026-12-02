@@ -1,8 +1,9 @@
 # Skill installer — design
 
-Status: approved 2026-09-29. This is build 2 of 3 adopted from a review of an existing session CLI
-(internal analysis, not published). Build 1
-(session finder, PR #10) is merged. Build 3 (resumable doctor) gets its own spec.
+Status: implemented · 2026-09-29 · Shipped in 0.8.0
+
+This is build 2 of 3 adopted from a review of another session CLI. Build 1
+(session finder) is merged. Build 3 (resumable doctor) gets its own spec.
 
 ## Problem
 

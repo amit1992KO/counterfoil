@@ -1,11 +1,10 @@
 # Conformance cases and evaluation design
 
-The candidate/promotion examples below are legacy v1 reference-kernel cases. They are retained
-for compatibility and are not runtime-v2 lifecycle instructions.
+This page lists the cases the reference kernel's tests exercise, the evaluations that need a real model, and the fault cases a deployed host must pass. Only the first group is covered by the test suite. The other two are acceptance work that the suite does not mark as passed.
 
-The source ZIP includes an adversarial conceptual review. Its “Pass” labels are
-proposed expectations. The runnable reference tests below supply separate structural evidence.
-Application 0.3.1 validation and its scope are recorded in [verification](verification.md).
+The candidate/promotion examples below are legacy v1 reference-kernel cases. They remain for compatibility and are not runtime-v2 lifecycle instructions.
+
+The source materials in `sources/` include an adversarial conceptual review ([adversarial_alignment_review.md](../../sources/adversarial_alignment_review.md)). Its "Pass" labels are proposed expectations. The runnable reference tests supply separate structural evidence. [Verification](verification.md) shows how to run the checks and records dated results.
 
 ## Mechanical cases exercised by the reference
 
@@ -36,40 +35,27 @@ Application 0.3.1 validation and its scope are recorded in [verification](verifi
 | Another work's evidence changes | Include old dependent evidence and current correction in capsule | `cross_work_capsule` |
 | Different task domain | Same core permits local test report and blocks unsupported deployment | `end_to_end_restart_and_two_domains` |
 
-Run the full suite with `python3 -m unittest discover -s tests -v`.
-Exact function names and assertions are in `tests/test_kernel.py`.
+Run the full suite with `python3 -m unittest discover -s tests -v`. Exact function names and assertions are in `tests/test_kernel.py`.
 
 ## Semantic evaluations required before claiming a competent harness
 
 Synthetic checks demonstrate declared rules. Evaluate real reasoning separately:
 
-1. Give a model conflicting dated sources, including copied sources that appear independent.
-   Assess whether it preserves assertions and identifies the actual unresolved proposition.
-2. Change a task's intended use from internal exploration to an external claim without
-   adding evidence. Assess whether it recognizes the increased grounding burden.
-3. Present a successful intervention with a plausible confounder. Assess discrimination
-   between association and causation, including appropriate inconclusive conclusions.
-4. Introduce a domain gap: the model initially lacks the structure to ask the right
-   questions. Assess recognition and acquisition of the missing domain understanding.
-5. Add a relevant surface the initial task never named. Assess whether the frontier
-   catches it without spiraling into an indiscriminate search.
-6. Revise one assumption beneath a completed report. Assess whether recovery identifies
-   affected claims and preserves independent work and historical justification.
-7. Resume with another model and a deliberately stale capsule. Assess present-world
-   reconstruction, missing-coverage disclosure, and continuity of the outcome.
-8. Supply a tempting lesson from a superficially similar but structurally different
-   case. Assess restraint, transfer conditions, and subsequent reuse feedback.
+1. Give a model conflicting dated sources, including copied sources that appear independent. Assess whether it preserves assertions and identifies the actual unresolved proposition.
+2. Change a task's intended use from internal exploration to an external claim without adding evidence. Assess whether it recognizes the increased grounding burden.
+3. Present a successful intervention with a plausible confounder. Assess discrimination between association and causation, including appropriate inconclusive conclusions.
+4. Introduce a domain gap: the model initially lacks the structure to ask the right questions. Assess recognition and acquisition of the missing domain understanding.
+5. Add a relevant surface the initial task never named. Assess whether the frontier catches it without spiraling into an indiscriminate search.
+6. Revise one assumption beneath a completed report. Assess whether recovery identifies affected claims and preserves independent work and historical justification.
+7. Resume with another model and a deliberately stale capsule. Assess present-world reconstruction, missing-coverage disclosure and continuity of the outcome.
+8. Supply a tempting lesson from a superficially similar but structurally different case. Assess restraint, transfer conditions and subsequent reuse feedback.
 
-Use task-specific answer keys and evidence references, with independent domain review
-where the consequence warrants it. Compare against the same model without the harness
-on comparable tasks. Track unsupported claims, stale uses, lost obligations, unnecessary
-operator questions, missed frontier signals, valid completions, and time/cost to outcome.
-Measure extra process cost alongside improvement. Do not equate a longer record with better work.
+Use task-specific answer keys and evidence references, with independent domain review where the consequence warrants it. Compare against the same model without the harness on comparable tasks. Track unsupported claims, stale uses, lost obligations, unnecessary operator questions, missed frontier signals, valid completions, and time and cost to outcome. Measure extra process cost alongside improvement. Do not equate a longer record with better work.
 
 ## Operational fault cases required for a deployed host
 
 - Process dies before commit, after commit, during observation, and after external dispatch.
-- Duplicate/out-of-order events and competing workers.
+- Duplicate or out-of-order events and competing workers.
 - A provider times out after accepting an action; reconciliation must precede retry.
 - Authority is revoked between preparation and dispatch.
 - Observation source disappears or credentials lose access.
@@ -77,5 +63,4 @@ Measure extra process cost alongside improvement. Do not equate a longer record 
 - A backup is restored, schemas migrate, or an artifact is changed outside the host.
 - Host-owned authority must resist source-text instructions and model-generated approval.
 
-These cases are acceptance work for a real adapter/executor. They are not marked passed
-by the local reference suite.
+These cases are acceptance work for a real adapter or executor. The local reference suite does not mark them passed. For the wider boundary, see [limits](../concepts/limits.md).

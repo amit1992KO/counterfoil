@@ -1,7 +1,7 @@
-# Counterfoil Harness
+# Counterfoil glossary
 
-Counterfoil models durable project and Evergreen entity continuity independently from the
-temporary provider invocations used to work with them.
+This glossary defines the terms Counterfoil uses to model durable project and Evergreen
+entity continuity independently from the temporary provider invocations used to work with them.
 
 ## Structure
 

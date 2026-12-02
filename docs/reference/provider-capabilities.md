@@ -1,52 +1,30 @@
 # Provider capability ownership
 
-Evergreen runtime identity, scoped projections, record/message continuity, invocation
-attribution and receipts are Counterfoil-owned primitives. They do not replace provider-native
-sessions, history, streaming, approvals, authentication, tools, subagents, compaction,
-checkpoints or permissions. The default runtime path opens a local terminal for an operator to
-invoke an already authenticated subscription CLI; it does not run an API or provider process.
+This page says which capabilities belong to the provider and which belong to Counterfoil, so that no one rebuilds a provider feature inside Counterfoil. It is the deletion gate for provider integration work, and it records the version-pinned baseline behind each decision.
 
-This document is the deletion gate for provider integration work. Counterfoil adapts
-provider-native behavior; it does not implement a second provider session, history,
-event stream, approval engine, authentication flow, tool runner, subagent manager,
-compactor, or checkpoint system.
-Provider-specific configuration and instruction discovery is also an explicit boundary;
-Counterfoil does not infer it from a binary name or recreate it when the installed adapter
-surface is unproven.
+Evergreen runtime identity, scoped projections, record/message continuity, invocation attribution and receipts are Counterfoil-owned primitives. They do not replace provider-native sessions, history, streaming, approvals, authentication, tools, subagents, compaction, checkpoints or permissions. The default runtime path opens a local terminal for an operator to invoke an already authenticated subscription CLI. It runs no API or provider process.
 
-`capabilities_for(provider, version)` returns a frozen, declarative manifest. A
-`native` capability is provider-owned and has decision `delegate`. A `counterfoil`
-capability is Counterfoil-owned and may have decision `build`. An `unsupported` capability
-has decision `fallback`: the caller must report the limitation or use a fresh native
-session. Unsupported never means permission to emulate the provider.
+Counterfoil adapts provider-native behavior. It does not implement a second provider session, history, event stream, approval engine, authentication flow, tool runner, subagent manager, compactor or checkpoint system. Provider-specific configuration and instruction discovery is also a boundary: Counterfoil does not infer it from a binary name, and it does not recreate it when the installed adapter surface is unproven.
 
-The `verified` flag means that the ownership and installed adapter surface were
-verified. It does not claim successful model behavior. Cross-runtime private-context
-isolation is false for every baseline below because no A-private -> B sentinel test has
-been run.
+`capabilities_for(provider, version)` in `counterfoil_session/provider_capabilities.py` returns a frozen, declarative manifest.
 
-## Managed-session skill evidence in Counterfoil 0.8.0
+- A `native` capability is provider-owned and has decision `delegate`.
+- A `counterfoil` capability is Counterfoil-owned and may have decision `build`.
+- An `unsupported` capability has decision `fallback`. The caller must report the limitation or use a fresh native session. Unsupported never permits emulating the provider.
 
-The bundled `counterfoil-work-session` skill is a Counterfoil-owned, versioned input to a managed
-launch. Its installer copy and launch receipt pin exact bytes and SHA-256. For a
-project-defined skill, `selected` means the loadout requested it; `supplied` means
-Counterfoil included pinned text in the rendered launch input. Neither establishes
-provider-native discovery, loading, invocation,
-or instruction compliance. `loaded`, `called`, or `applied` requires separate exact
-provider-native evidence; when absent, activation is **unknown**. A discoverable or
-missing skill is never silently upgraded to supplied. The version-pinned provider matrix
-below is a dated adapter baseline, not a fresh 0.8.0 provider probe.
+The `verified` flag means the ownership and installed adapter surface were verified. It does not claim successful model behavior. Cross-runtime private-context isolation is false for every baseline below, because no A-private -> B sentinel test has been run.
 
-Managed work-session start and finish are Counterfoil-owned local Git/lifecycle operations.
-The application neither owns provider history nor treats provider exit as finish. A
-local-only finish says nothing about a remote; remote-required publication requires its
-own checked non-force push and receipt. Authenticated Work/project inspector pages
-show bounded local projection and source coverage, not model cognition or delivery.
+## Managed-session skill evidence
+
+The bundled `counterfoil-work-session` skill is a Counterfoil-owned, versioned input to a managed launch. Its installer copy and launch receipt pin exact bytes and SHA-256.
+
+For a project-defined skill, `selected` means the loadout requested it. `supplied` means Counterfoil included pinned text in the rendered launch input. Neither establishes provider-native discovery, loading, invocation or instruction compliance. `loaded`, `called` or `applied` needs separate exact provider-native evidence. When that evidence is absent, activation is **unknown**. A discoverable or missing skill is never silently upgraded to supplied. The version-pinned provider matrix below is a dated adapter baseline, not a fresh provider probe.
+
+Managed work-session start and finish are Counterfoil-owned local Git and lifecycle operations. Counterfoil does not own provider history and does not treat provider exit as finish. A local-only finish says nothing about a remote. Remote-required publication needs its own checked non-force push and receipt. Authenticated Work and project inspector pages show bounded local projection and source coverage, not model cognition or delivery. For the overall boundary, see [limits](../concepts/limits.md).
 
 ## Installed baseline
 
-The probes were run on 2026-09-22 at `2026-09-22T00:04:36+03:00`. They invoked no
-model, login flow, authentication-state query, or provider configuration change.
+The probes ran on 2026-09-22 at `2026-09-22T00:04:36+03:00`. They invoked no model, login flow, authentication-state query or provider configuration change.
 
 | Provider | Version evidence | Installed-surface evidence | Result |
 |---|---|---|---|

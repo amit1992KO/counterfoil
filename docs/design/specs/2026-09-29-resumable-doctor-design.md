@@ -1,8 +1,9 @@
 # Resumable doctor — design
 
-Status: approved 2026-09-29. This is build 3 of 3 adopted from a review of an existing session CLI
-(internal analysis, not published). Build 1 (session finder, PR #10)
-is merged. Build 2 (skill installer, `feat/skill-installer`) provides the skill placement this
+Status: implemented · 2026-09-29 · Shipped in 0.8.0
+
+This is build 3 of 3 adopted from a review of another session CLI. Build 1 (session finder)
+is merged. Build 2 (skill installer) provides the skill placement this
 build checks and repairs.
 
 ## Problem

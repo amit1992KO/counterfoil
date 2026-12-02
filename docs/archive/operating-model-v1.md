@@ -1,4 +1,6 @@
-# General operational model
+# General operational model (legacy v1)
+
+> Archived. This describes the 0.3.1-era v1 model.
 
 > Compatibility note: the candidate, promoted and promotion vocabulary in this historical
 > portable model describes legacy v1 capsule behavior. The current runtime-v2 contract uses
@@ -7,7 +9,7 @@
 This general contract accompanies Counterfoil 0.3.1 and its separate reference kernel.
 Proposed scheduling, tool mediation and external execution capabilities below are not
 installed application features. “Must” describes a host contract, not instructions activated
-by reading this document. See [current status](implementation-status-0.3.1.md).
+by reading this document. See the [0.3.1 implementation status](implementation-status-0.3.1.md).
 
 ## 1. What becomes operational
 

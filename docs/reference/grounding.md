@@ -1,13 +1,10 @@
 # Optional claims and grounding contract
 
-The reference kernel includes an opt-in `claims-v1` contract in
-`counterfoil_harness/grounding.py`. It is a generic, local evidence contract. It does not
-encode a client, source checkout, lane vocabulary or business judgment.
+This page describes the opt-in `claims-v1` contract in the reference kernel (`counterfoil_harness/grounding.py`). It keeps source bytes, claims and deliveries connected by exact hashes, and it shows what each record shape guarantees mechanically. The contract is generic and local. It encodes no client, source checkout, lane vocabulary or business judgment.
 
 ## What it provides
 
-The contract keeps source bytes, claims, assessments, criteria, adjudications, artifacts
-and deliveries connected by immutable revisions and explicit hashes. It distinguishes:
+The contract connects source bytes, claims, assessments, criteria, adjudications, artifacts and deliveries through immutable revisions and explicit hashes. It distinguishes these shapes:
 
 | Shape | Mechanical boundary |
 |---|---|
@@ -18,27 +15,19 @@ and deliveries connected by immutable revisions and explicit hashes. It distingu
 | `adjudication` | A retained mismatch, alternative interpretation and permitted uses |
 | `artifact` / `delivery` | Exact content, reviewed hash and required coverage |
 
-The host preserves an inconclusive result as inconclusive. A model proposal cannot create
-a successful check, reviewer authorization or live delivery. A changed source creates a
-new revision and requires affected use to be reassessed.
+The host keeps an inconclusive result inconclusive. A model proposal cannot create a successful check, a reviewer authorization or a live delivery. A changed source creates a new revision, and affected use must be reassessed.
 
 ## Generic local example
 
-Use the normal reference-kernel commands with a temporary database and explicitly supplied
-source paths. The exact arguments and record fields are printed by:
+Use the normal reference-kernel commands with a temporary database and explicitly supplied source paths. These commands print the exact arguments and record fields:
 
 ```sh
 python3 -B -m counterfoil_harness --help
 python3 -B -m counterfoil_harness capture --help
 ```
 
-The adapter reads only the roots and paths supplied by the caller. It does not initialize,
-modify, execute or import a target project. A capture is an observation of selected bytes,
-not proof of the state of an external service or of model compliance.
+The adapter reads only the roots and paths the caller supplies. It does not initialize, modify, execute or import a target project. A capture observes selected bytes. It does not prove the state of an external service or model compliance.
 
 ## Limits
 
-The contract still relies on an authored domain file and semantic review. It does not
-authenticate provenance, establish causal truth, run a provider, schedule refreshes or
-authorize external actions. Use `docs/concepts/limits.md` for the full boundary and
-`docs/reference/conformance.md` for acceptance cases.
+The contract relies on an authored domain file and semantic review. It does not authenticate provenance, establish causal truth, run a provider, schedule refreshes or authorize external actions. See [limits](../concepts/limits.md) for the full boundary and [conformance](conformance.md) for acceptance cases.

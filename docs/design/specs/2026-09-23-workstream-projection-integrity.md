@@ -1,5 +1,7 @@
 # Work-scoped inspector projection integrity
 
+Status: implemented · 2026-09-23 · Shipped in 0.8.0
+
 ## Outcome
 
 The inspector's default six-workstream view describes the selected work, not a capped sample of the
