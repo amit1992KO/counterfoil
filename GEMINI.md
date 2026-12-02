@@ -5,4 +5,4 @@ Use the Counterfoil project identity named by the launch snapshot. Main uses `.c
 
 Related Counterfoil entry cards: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md)
 
-Current runtime entry and recovery: [Evergreen runtime operations](docs/EVERGREEN-RUNTIME-OPERATIONS.md).
+Current runtime entry and recovery: [Evergreen runtime operations](docs/guide/runtime-operations.md).

@@ -5,13 +5,13 @@ Use the Counterfoil project identity named by the launch snapshot. Main uses `.c
 
 Related Counterfoil entry cards: [AGENTS.md](AGENTS.md), [GEMINI.md](GEMINI.md)
 
-Current runtime entry and recovery: [Evergreen runtime operations](docs/EVERGREEN-RUNTIME-OPERATIONS.md).
+Current runtime entry and recovery: [Evergreen runtime operations](docs/guide/runtime-operations.md).
 
 ## Agent skills
 
 ### Issue tracker
 
-GitHub Issues on `cheeky-amit/counterfoil` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `amit1992KO/counterfoil` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -19,4 +19,4 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 ### Domain docs
 
-Single-context: root `CONTEXT.md` glossary plus `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: root `CONTEXT.md` glossary plus `docs/design/adr/`. See `docs/agents/domain.md`.

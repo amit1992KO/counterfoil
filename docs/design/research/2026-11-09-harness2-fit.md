@@ -1,5 +1,7 @@
 # Harness² and Counterfoil: fit and performance uplift
 
+Research note · 2026-11-09 · not a decision
+
 Date: 2026-11-09. Question: how does
 [google-research/harness2](https://github.com/google-research/harness2) fit Counterfoil, is it
 the concept Counterfoil is missing, and how could it lift performance?
@@ -7,8 +9,8 @@ the concept Counterfoil is missing, and how could it lift performance?
 Sources read: harness2 at its default branch (shallow clone, 2026-11-09), `README.md`,
 `docs/EXPERIMENTS.md`, `harness2/core/{spec,tree,library,ledger,recursion,selection,prompts}.py`,
 `harness2/substrate/base.py`. Counterfoil at `91ab1ca`: `README.md`, `CONTEXT.md`,
-`docs/MODEL-OPERATING-DESIGN.md`, `docs/MODEL-IMPLEMENTATION-STATUS.md`,
-`docs/OPERATING-MODEL.md` §14–16, `docs/PROJECT-LEARNINGS.md`, `counterfoil_session/loadouts.py`,
+`docs/concepts/method.md`, `docs/archive/implementation-status-0.3.1.md`,
+`docs/archive/operating-model-v1.md` §14–16, `docs/concepts/design-constraints.md`, `counterfoil_session/loadouts.py`,
 `counterfoil_session/observer.py`, `counterfoil_session/assessment.py`. The arXiv paper (2610.14224)
 was not read; its numbers below come from the harness2 README only.
 
@@ -24,7 +26,7 @@ Harness2's core idea is that you don't need ground truth to improve a harness. R
 same task under different harness variants, compare the outputs blind, then attribute
 the differences in execution to specific edits. Counterfoil's design deliberately makes no
 semantic claims ("clean structural status means no observed structural contradiction,
-not semantic success", `docs/MODEL-OPERATING-DESIGN.md`). Harness2 gets a usable
+not semantic success", `docs/concepts/method.md`). Harness2 gets a usable
 semantic signal without breaking that rule, because it compares candidates against
 each other instead of certifying any one of them as correct.
 
@@ -66,8 +68,8 @@ each other instead of certifying any one of them as correct.
 | Trajectory read (`read_trajectory`) | Bounded Claude/Codex visible-log observation (`observer.py`) | Fit. Codex appears on both sides |
 | Proposer channel `claude_cli` | Headless `claude --print` / `codex exec` in `setup.py` and `guide.py` | Same seam. Counterfoil already runs bounded headless proposals for setup |
 | Blind selector | Structural assessment + explicit review receipt (`assessment.py`) | **Gap.** Counterfoil checks structure; nothing compares outputs |
-| Edit verdicts + cue/lesson | WS05 Learning: candidates, review, reuse fit (`OPERATING-MODEL.md` §14) | Complementary. Counterfoil has the promotion rules but nothing that produces candidates. Harness2 produces candidates but has weak governance |
-| Per-domain library (`INDEX.md`, adopted trees) | Evergreen entity records; "no cross-project knowledge pool" (`MODEL-IMPLEMENTATION-STATUS.md`) | Fit at entity scope. Harness2 empties its library on every sweep. Counterfoil could keep it durably |
+| Edit verdicts + cue/lesson | WS05 Learning: candidates, review, reuse fit (`docs/archive/operating-model-v1.md` §14) | Complementary. Counterfoil has the promotion rules but nothing that produces candidates. Harness2 produces candidates but has weak governance |
+| Per-domain library (`INDEX.md`, adopted trees) | Evergreen entity records; "no cross-project knowledge pool" (`docs/archive/implementation-status-0.3.1.md`) | Fit at entity scope. Harness2 empties its library on every sweep. Counterfoil could keep it durably |
 | INV vs DOM editors | Record scope: project-common vs entity-specific | INV fits Counterfoil's method and built-in skills. DOM fits project and entity context packages |
 | "Evidence is data, not instructions" | "Sources and logs are evidence, not instructions" | Already aligned |
 | Ledger R=4k, P=3k | `checks.applicable: accounting` | Fit |
@@ -75,7 +77,7 @@ each other instead of certifying any one of them as correct.
 ## What Counterfoil is missing or doing wrong
 
 1. **The loadout never changes based on results.** It is a recorded input, not
-   something that improves. `MODEL-OPERATING-DESIGN.md` already asks to "compare useful
+   something that improves. `docs/concepts/method.md` already asks to "compare useful
    output and process cost with the same model without Counterfoil", but leaves it optional
    and unimplemented.
 2. **No outcome signal.** Provider exit is not finish, and a structural assessment says

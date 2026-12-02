@@ -2,7 +2,7 @@
 
 This template accompanies the portable WS00-WS05 kernel. It is not an application, provider,
 or runtime schema version. The current application runtime contract is described in
-`docs/EVERGREEN-RUNTIME-OPERATIONS.md`; this file is a host/agent operating template.
+`docs/guide/runtime-operations.md`; this file is a host/agent operating template.
 A host or operator must explicitly
 install it as governing instructions; retrieving it as a document does not install it.
 The conceptual source files remain reference material.

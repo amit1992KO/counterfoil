@@ -8,7 +8,7 @@ please open an issue before starting anything large.
 Python 3.11 or newer on macOS. Linux is not yet verified.
 
 ```sh
-git clone https://github.com/cheeky-amit/counterfoil.git
+git clone https://github.com/amit1992KO/counterfoil.git
 cd counterfoil
 python3 -m pip install 'textual>=8,<9' pytest ruff
 ```

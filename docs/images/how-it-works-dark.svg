@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="960" height="500" viewBox="0 0 960 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="how-it-works-dark-title how-it-works-dark-desc" id="how-it-works-dark-root">
+  <title id="how-it-works-dark-title">How Counterfoil works</title>
+  <desc id="how-it-works-dark-desc">Your project supplies context to Counterfoil, which previews a managed start and, once applied, launches Claude Code, Codex or Gemini CLI in an isolated Git worktree and writes a receipt of the exact bytes supplied; when you run finish, a checked integration candidate brings the work back into the project.</desc>
+  <defs>
+      <style>#how-it-works-dark-root { color: #f5f5f5; font-family: Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      #how-it-works-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      #how-it-works-dark-root .diagram-container { overflow-x: visible; }</style>
+    <marker id="how-it-works-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bfc0c0"/></marker>
+    <marker id="how-it-works-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f08a59"/></marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#2d3142"/>
+
+  <!-- zone: the disposable invocation -->
+  <rect x="656" y="168" width="272" height="120" rx="8" fill="rgba(245,245,245,0.02)" stroke="rgba(245,245,245,0.10)" stroke-width="0.8" stroke-dasharray="4,3"/>
+  <rect x="724" y="171" width="136" height="14" rx="2" fill="#2d3142"/>
+  <text x="792" y="181" fill="#949eb2" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.14em">ISOLATED WORKTREE</text>
+
+  <!-- arrows -->
+  <line x1="264" y1="236" x2="350" y2="236" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#how-it-works-dark-arrow)"/>
+  <line x1="576" y1="236" x2="670" y2="236" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#how-it-works-dark-arrow)"/>
+  <line x1="464" y1="200" x2="464" y2="114" stroke="#f08a59" stroke-width="1.4" marker-end="url(#how-it-works-dark-arrow-accent)"/>
+  <line x1="792" y1="272" x2="792" y2="354" stroke="#bfc0c0" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#how-it-works-dark-arrow)"/>
+  <path d="M 672,388 H 160 Q 152,388 152,380 V 274" fill="none" stroke="#bfc0c0" stroke-width="1.2" marker-end="url(#how-it-works-dark-arrow)"/>
+
+  <!-- arrow labels -->
+  
+  <rect x="272" y="214" width="72" height="14" rx="2" fill="#2d3142"/>
+  <text x="308.0" y="225" fill="#949eb2" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">SUPPLIES</text>
+  
+  <rect x="588" y="214" width="72" height="14" rx="2" fill="#2d3142"/>
+  <text x="624.0" y="225" fill="#949eb2" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">LAUNCHES</text>
+  
+  <rect x="472" y="149" width="56" height="14" rx="2" fill="#2d3142"/>
+  <text x="476" y="160" fill="#949eb2" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="start" letter-spacing="0.06em">WRITES</text>
+  
+  <rect x="800" y="307" width="104" height="14" rx="2" fill="#2d3142"/>
+  <text x="804" y="318" fill="#949eb2" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="start" letter-spacing="0.06em">YOU RUN FINISH</text>
+  
+  <rect x="372" y="366" width="88" height="14" rx="2" fill="#2d3142"/>
+  <text x="416.0" y="377" fill="#949eb2" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.06em">INTEGRATES</text>
+
+  <!-- nodes -->
+  
+  <rect x="40" y="200" width="224" height="72" rx="6" fill="#2d3142"/>
+  <rect x="40" y="200" width="224" height="72" rx="6" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="1"/>
+  <rect x="48" y="206" width="36" height="12" rx="2" fill="none" stroke="#bfc0c0" stroke-opacity="0.4" stroke-width="0.8"/>
+  <text x="66.0" y="215" fill="#bfc0c0" fill-opacity="0.85" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">REPO</text>
+  <text x="152" y="240" fill="#f5f5f5" font-size="14" font-weight="600" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">Your project</text>
+  <text x="152" y="256" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">Git main · .counterfoil/</text>
+  
+  <rect x="352" y="200" width="224" height="72" rx="6" fill="#2d3142"/>
+  <rect x="352" y="200" width="224" height="72" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+  <rect x="360" y="206" width="36" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-opacity="0.4" stroke-width="0.8"/>
+  <text x="378.0" y="215" fill="#f5f5f5" fill-opacity="0.85" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+  <text x="464" y="240" fill="#f5f5f5" font-size="14" font-weight="600" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">Counterfoil</text>
+  <text x="464" y="256" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">preview → apply</text>
+  
+  <rect x="672" y="200" width="240" height="72" rx="6" fill="#2d3142"/>
+  <rect x="672" y="200" width="240" height="72" rx="6" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+  <rect x="680" y="206" width="48" height="12" rx="2" fill="none" stroke="rgba(245,245,245,0.30)" stroke-opacity="0.4" stroke-width="0.8"/>
+  <text x="704.0" y="215" fill="#bfc0c0" fill-opacity="0.85" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">NATIVE</text>
+  <text x="792" y="240" fill="#f5f5f5" font-size="14" font-weight="600" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">Claude Code · Codex · Gemini</text>
+  <text x="792" y="256" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">own auth, tools, history</text>
+  
+  <rect x="352" y="40" width="224" height="72" rx="6" fill="#2d3142"/>
+  <rect x="352" y="40" width="224" height="72" rx="6" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+  <rect x="360" y="46" width="42" height="12" rx="2" fill="none" stroke="#f08a59" stroke-opacity="0.4" stroke-width="0.8"/>
+  <text x="381.0" y="55" fill="#f08a59" fill-opacity="0.85" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">PROOF</text>
+  <text x="464" y="80" fill="#f5f5f5" font-size="14" font-weight="600" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">Receipt</text>
+  <text x="464" y="96" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">exact supplied bytes</text>
+  
+  <rect x="672" y="356" width="240" height="64" rx="6" fill="#2d3142"/>
+  <rect x="672" y="356" width="240" height="64" rx="6" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+  <rect x="680" y="362" width="36" height="12" rx="2" fill="none" stroke="#f5f5f5" stroke-opacity="0.4" stroke-width="0.8"/>
+  <text x="698.0" y="371" fill="#f5f5f5" fill-opacity="0.85" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">STEP</text>
+  <text x="792" y="392" fill="#f5f5f5" font-size="14" font-weight="600" font-family="Geist, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" text-anchor="middle">Checked finish</text>
+  <text x="792" y="408" fill="#bfc0c0" font-size="11" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">integration candidate</text>
+
+  <!-- callout -->
+  <text x="600" y="72" fill="#f08a59" font-size="15" font-style="italic" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif">Proves what was supplied,</text>
+  <text x="600" y="92" fill="#f08a59" font-size="15" font-style="italic" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif">never that it was read.</text>
+
+  <!-- legend -->
+  <line x1="40" y1="448" x2="920" y2="448" stroke="rgba(245,245,245,0.10)" stroke-width="0.8"/>
+  <text x="40" y="472" fill="#bfc0c0" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" letter-spacing="0.14em">LEGEND</text>
+  <rect x="120" y="464" width="16" height="10" rx="2" fill="rgba(245,245,245,0.05)" stroke="#bfc0c0" stroke-width="1"/>
+  <text x="144" y="472" fill="#bfc0c0" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">your repository</text>
+  <rect x="264" y="464" width="16" height="10" rx="2" fill="#393e53" stroke="#f5f5f5" stroke-width="1"/>
+  <text x="288" y="472" fill="#bfc0c0" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">counterfoil step</text>
+  <rect x="424" y="464" width="16" height="10" rx="2" fill="rgba(245,245,245,0.03)" stroke="rgba(245,245,245,0.30)" stroke-width="1"/>
+  <text x="448" y="472" fill="#bfc0c0" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">provider cli</text>
+  <rect x="600" y="464" width="16" height="10" rx="2" fill="rgba(240,138,89,0.10)" stroke="#f08a59" stroke-width="1"/>
+  <text x="624" y="472" fill="#bfc0c0" font-size="10" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">the receipt</text>
+</svg>

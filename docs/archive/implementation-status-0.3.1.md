@@ -1,4 +1,7 @@
-# Current implementation status
+# Implementation status at 0.3.1
+
+> Archived. This records the 0.3.1 release. Current checks are in
+> [verification](../reference/verification.md).
 
 Application and package release: **0.3.1**. New projects pin method **2.1.0**;
 existing project methods remain pinned until explicit application or upgrade. The stable
@@ -19,8 +22,8 @@ existing project methods remain pinned until explicit application or upgrade. Th
   retain their launch snapshot; edits affect later launches.
 - Authenticated loopback inspector with separate viewing and next-launch assignment.
 
-The [interface](../counterfoil_session/INTERFACE.md) is the exact implementation contract;
-[verification](VERIFICATION.md) identifies the evidence supporting these statements.
+The [interface](../../counterfoil_session/INTERFACE.md) is the exact implementation contract;
+[verification](../reference/verification.md) identifies the evidence supporting these statements.
 Ordinary local use does not depend on completing any experimental host milestone.
 
 ## What is not established
@@ -35,7 +38,7 @@ cross-project knowledge pool or process sandbox is implemented. Gemini/custom na
 are unsupported. Current connector/source health must be checked in the actual authorized
 host; read-only compatibility can preserve files while still reporting missing sources.
 
-The separate [reference kernel](REFERENCE-LIMITS.md) demonstrates record gates, file
+The separate [reference kernel](../concepts/limits.md) demonstrates record gates, file
 capture and local simulated actions. It is not an enforcement layer around native providers.
-The [model design](MODEL-OPERATING-DESIGN.md) maps the six responsibilities to recorded
+The [model design](../concepts/method.md) maps the six responsibilities to recorded
 behavior and identifies the semantic acceptance still needed for actual work.

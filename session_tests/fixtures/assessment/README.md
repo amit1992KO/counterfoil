@@ -1,6 +1,6 @@
-# Synthetic check contract for Counterfoil 0.3.1
+# Synthetic check contract
 
-`structural.json` supplies fictional capability, comparison, accounting and learning
+This contract was introduced in 0.3.1. `structural.json` supplies fictional capability, comparison, accounting and learning
 inputs. [schema.json](schema.json) describes the typed check payload; runtime validation
 also enforces cross-field chronology, lineage and evidence rules. A family applies only
 when present or named in `checks.applicable`. A named family with missing input creates a

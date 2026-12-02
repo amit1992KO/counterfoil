@@ -1,8 +1,9 @@
 # Skill installer — design
 
-Status: approved 2026-09-29. This is build 2 of 3 adopted from a review of an existing session CLI
-(internal analysis, not published). Build 1
-(session finder, PR #10) is merged. Build 3 (resumable doctor) gets its own spec.
+Status: implemented · 2026-09-29 · Shipped in 0.8.0
+
+This is build 2 of 3 adopted from a review of another session CLI. Build 1
+(session finder) is merged. Build 3 (resumable doctor) gets its own spec.
 
 ## Problem
 
@@ -11,7 +12,7 @@ and supplies the skill text (`session_orchestration.py:442`). A worker started o
 never sees the skill. That includes a multiplexer pane, a headless `claude -p`, or any worker
 that binds itself with `counterfoil worker register --self`. Each provider already discovers skills
 natively from its own skills directory. Counterfoil should deliver the skill there, so discovery
-stays with the provider (the `docs/PROVIDER-CAPABILITIES.md` boundary: instruction and
+stays with the provider (the `docs/reference/provider-capabilities.md` boundary: instruction and
 configuration discovery is delegated, never recreated). Counterfoil must also never clobber a skill
 the user owns.
 
@@ -141,6 +142,6 @@ New `session_tests/test_skill_install.py` (unittest style, synthetic homes via
 
 ## Docs
 
-- `docs/COUNTERFOIL-SESSION.md`, "Install and verify": the skill placement, the outcome table in
+- `docs/guide/cli.md`, "Install and verify": the skill placement, the outcome table in
   short form, `--no-skills`, and the statement that placement is not activation.
 - `AGENTS.md` architecture list: `skill_install.py` and its tests.

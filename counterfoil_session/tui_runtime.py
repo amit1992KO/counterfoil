@@ -550,7 +550,7 @@ class RuntimeMigrationPreview:
 
 
 class RuntimeTuiPort(Protocol):
-    """Task 9 DTO boundary consumed by the TUI; implementations own service mapping."""
+    """Runtime DTO boundary consumed by the TUI; implementations own service mapping."""
 
     auth: RuntimeAuthContext
 

@@ -169,7 +169,7 @@ class RuntimeCliTests(unittest.TestCase):
             "max_page_size:100",
             "legacy v1 fallback interface",
             "never installs or repairs schema",
-            "no Task 9 route runs a provider",
+            "no runtime TUI route runs a provider",
         ):
             self.assertIn(required, interface)
 

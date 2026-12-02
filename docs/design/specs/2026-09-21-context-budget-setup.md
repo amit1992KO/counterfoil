@@ -1,5 +1,7 @@
 # Counterfoil context budget and headless project setup
 
+Status: implemented · 2026-09-21 · Shipped in 0.7.0
+
 ## Outcome
 
 An operator can see the exact size of the Counterfoil-managed prompt before a native launch and can

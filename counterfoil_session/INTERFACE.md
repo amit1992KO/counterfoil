@@ -1,4 +1,4 @@
-# Application interface — Counterfoil 0.7.0
+# Application interface
 
 Application release, independently pinned method versions and stable wire schemas are
 separate identifiers. New adoptions use method 2.1.0; existing methods remain pinned.
@@ -33,7 +33,7 @@ Frontend must use textContent / safe DOM for untrusted values, no unsafe markdow
 ### Session binding
 
 `session_binding.py` is the one rule that selects the Saved session an entry path acts on.
-Everything below is public; the operator-facing rule is in `docs/COUNTERFOIL-SESSION.md` ("Session
+Everything below is public; the operator-facing rule is in `docs/guide/cli.md` ("Session
 binding").
 
 - `BindingRequest(store, intent, environment, project=None, attached=None, explicit=None,
@@ -375,7 +375,7 @@ state or provider controls. A receipt is
 `{schema,project_id,replica_id,invocation_id,target_runtime_id,target_entity_id,expected_revision,retry_key}`.
 The canonical facade method is `RuntimeFacade.invocation_focus(InvocationFocusRequest)` and its
 mutation port is `RuntimeMutationServices.invocation_focus(InvocationFocusRequest)`. The owner
-creates the new runtime-bound invocation and terminal handoff preparation; no Task 9 route runs a provider.
+creates the new runtime-bound invocation and terminal handoff preparation; no runtime TUI route runs a provider.
 Provider executable, argv, cwd, environment, native session, prompt, permissions,
 approval, authentication, history, tool, subagent, compaction and checkpoint controls are absent.
 
@@ -468,7 +468,7 @@ Provider generation remains navigable, and late results cannot cross session ide
 
 These reports are measurements and proposals, not project work records, skill-load evidence
 or semantic acceptance. The service contract and recovery limits are in
-[the session guide](../docs/COUNTERFOIL-SESSION.md#project-local-setup-service).
+[the session guide](../docs/guide/cli.md#project-local-setup-service).
 
 ## Evidence assessment service
 

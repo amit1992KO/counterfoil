@@ -1,5 +1,7 @@
 # Counterfoil managed work-session lifecycle
 
+Status: implemented · 2026-09-23 · Shipped in 0.8.0
+
 ## Outcome
 
 A Counterfoil managed work session is one bounded attempt to complete one declared piece of work. It is

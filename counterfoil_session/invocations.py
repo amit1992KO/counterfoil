@@ -114,7 +114,7 @@ class TerminalReconciliationOutcome(StrEnum):
 
 @dataclass(frozen=True)
 class ProjectionReference:
-    """Exact Task 7 artifact authority; prompt bytes never enter invocation receipts."""
+    """Exact persisted-projection authority; prompt bytes never enter invocation receipts."""
 
     invocation_id: str
     runtime: RuntimeAddress
@@ -177,7 +177,7 @@ class ProjectionReference:
 
     @classmethod
     def materialize(cls, built: BuiltProjection, path: Path) -> Self:
-        """Publish exact persisted Task 7 bytes as a private terminal handoff file."""
+        """Publish exact persisted projection bytes as a private terminal handoff file."""
         if not isinstance(built, BuiltProjection):
             raise ValueError("built must be an exact BuiltProjection")
         receipt = built.receipt
@@ -190,7 +190,7 @@ class ProjectionReference:
         prompt_bytes = built.prompt.encode("utf-8")
         observed = hashlib.sha256(prompt_bytes).hexdigest()
         if observed != receipt.digest or len(prompt_bytes) != receipt.byte_count:
-            raise ValueError("projection bytes do not match the Task 7 receipt")
+            raise ValueError("projection bytes do not match the persisted projection receipt")
         parent = path.parent
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if parent.is_symlink() or not parent.is_dir() or parent.resolve(strict=True) != parent:
@@ -706,7 +706,7 @@ class MemoryInvocationLedger:
 
     def projection_view(self, receipt: InvocationReceipt) -> RuntimeReadView:
         if self._projection_view_resolver is None:
-            raise ValueError("memory ledger has no Task 7 projection authority")
+            raise ValueError("memory ledger has no persisted projection authority")
         view = self._projection_view_resolver(receipt)
         if not isinstance(view, RuntimeReadView):
             raise ValueError("projection authority did not return a RuntimeReadView")
@@ -733,7 +733,7 @@ _LEDGER_SCHEMA = (
 
 
 class RuntimeStoreInvocationLedger:
-    """Durable Task 8 ledger using the authoritative replica-bound RuntimeStore."""
+    """Durable invocation ledger using the authoritative replica-bound RuntimeStore."""
 
     def __init__(self, store: RuntimeStore) -> None:
         if not isinstance(store, RuntimeStore):
@@ -897,7 +897,7 @@ class RuntimeStoreInvocationLedger:
             (receipt.projection.projection_id,),
         ).fetchone()
         if row is None:
-            raise ValueError("Invocation requires a Task 7 persisted projection")
+            raise ValueError("Invocation requires a persisted projection")
         prompt_bytes = row["prompt_text"].encode("utf-8")
         if (
             row["runtime_id"],
@@ -916,7 +916,9 @@ class RuntimeStoreInvocationLedger:
             receipt.projection.byte_count,
             receipt.projection.digest,
         ) or hashlib.sha256(prompt_bytes).hexdigest() != receipt.projection.digest:
-            raise ValueError("Invocation projection authority does not match Task 7")
+            raise ValueError(
+                "Invocation projection authority does not match the persisted projection"
+            )
 
     @staticmethod
     def _same_attribution(current: InvocationReceipt, replacement: InvocationReceipt) -> bool:

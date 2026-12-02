@@ -1626,7 +1626,7 @@ class ExistingRuntimeReads:
 
 
 class ExplicitRuntimeMutations:
-    """Explicit-write adapter for stable core services plus an injectable Task 8 port."""
+    """Explicit-write adapter for core services plus an injectable invocation-ledger port."""
 
     def __init__(
         self,

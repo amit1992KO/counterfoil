@@ -1,7 +1,8 @@
 # Session finder and repository fingerprint — design
 
-Status: approved 2026-09-29. Build 1 of 3 adopted from a review of an existing session CLI
-(internal analysis, not published). Builds 2
+Status: implemented · 2026-09-29 · Shipped in 0.8.0
+
+Build 1 of 3 adopted from a review of another session CLI. Builds 2
 (skill installer) and 3 (resumable doctor) get their own specs.
 
 ## Problem
@@ -144,5 +145,5 @@ New `session_tests/test_native_sessions.py` and `session_tests/test_repo_fingerp
 
 ## Docs
 
-- `docs/COUNTERFOIL-SESSION.md`, "Workers started outside Counterfoil": `--self` and confidence.
+- `docs/guide/cli.md`, "Workers started outside Counterfoil": `--self` and confidence.
 - `AGENTS.md` architecture list: the two new modules and their tests.

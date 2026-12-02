@@ -1,5 +1,7 @@
 # Counterfoil workspace, internal projects, and loadouts
 
+Status: implemented · 2026-09-23 · Shipped in 0.8.0
+
 ## Outcome
 
 Counterfoil opens on a workspace overview rather than a saved-session list. The overview reports the

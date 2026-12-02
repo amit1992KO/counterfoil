@@ -781,7 +781,7 @@ class RuntimeStore:
             raise ValueError("Runtime provider-work schema is incomplete or incompatible")
 
     def ensure_projection_schema(self) -> None:
-        """Install/backfill Task 7 once; marked stores take only the cheap identity path."""
+        """Install/backfill persisted projections once; marked stores take the cheap path."""
         if self._projection_schema_ready:
             return
         with self.transaction() as database:

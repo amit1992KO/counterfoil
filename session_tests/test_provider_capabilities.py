@@ -158,7 +158,7 @@ class ProviderCapabilitiesTests(unittest.TestCase):
                         self.assertTrue(capability.verified)
                         self.assertEqual(
                             capability.proof.official_source,
-                            "docs/superpowers/specs/"
+                            "docs/design/specs/"
                             "2026-09-21-evergreen-entity-runtimes-design.md"
                             "#provider-native-ownership",
                         )

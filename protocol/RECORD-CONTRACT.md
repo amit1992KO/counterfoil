@@ -2,7 +2,7 @@
 
 This is the separate reference-kernel **legacy v1** contract shipped alongside the portable
 kernel, not the installed v2 runtime primitive schema. The default legacy mode and opt-in
-[claims-v1 contract](../docs/GROUNDING-INCREMENT.md), have distinct record shapes. The latter includes source, claim, assessment, criterion,
+[claims-v1 contract](../docs/reference/grounding.md), have distinct record shapes. The latter includes source, claim, assessment, criterion,
 check, adjudication and delivery. Work contracts are immutable;
 material dependencies cannot cross between legacy and claims-v1 work.
 
